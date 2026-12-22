@@ -243,6 +243,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     <Box x={24} y={30} w={366}>
      <Label size={25} bold color={p.ink}>Trofy no GitHub</Label>
      <Label size={18} color={p.muted} style={{lineHeight:28,marginTop:12}}>Encontre o código-fonte, baixe novas versões e relate problemas.</Label>
+     <Label translate={false} size={16} bold color={p.accent} style={{marginTop:24}}>Fork: github.com/flamer-xo/Trofy</Label>
     </Box>
    </Panel>
    <Panel x={454} y={77} w={520} h={484} p={p}>
@@ -250,7 +251,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     <Box x={75} y={54} w={370} h={370} c="#FFFFFF" style={{borderRadius:14,overflow:"hidden"}}>
      <Image source={githubQr} resizeMode="contain" style={{width:370,height:370}}/>
     </Box>
-    <Box x={22} y={434} w={476}><Label translate={false} size={19} bold color={p.accent} style={{textAlign:"center"}}>github.com/flamer-xo/Trofy</Label></Box>
+    <Box x={22} y={434} w={476}><Label translate={false} size={19} bold color={p.accent} style={{textAlign:"center"}}>github.com/eudanh/Trofy</Label></Box>
    </Panel>
   </Panel>}
   {section==="hidden"&&<Panel w={998} h={585} p={p}>
