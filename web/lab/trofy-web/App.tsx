@@ -1,6 +1,7 @@
 import {imageError,imageLoaded} from "./image-errors";
 import {useAlbumMedia} from "./album-media";
 import {DiagnosticsPage} from "./DiagnosticsPage";
+import {CustomGamesManager} from "./CustomGames";
 import {MediaPlayer} from "./MediaPlayer";
 import {installDiagnostics,observedFetch,recordDiagnostic} from "./diagnostics";
 import { WebLocale, WebLanguageSelect, useWebLanguage, useWebLocale, type WebLanguage, type Translate } from "./web-language";
@@ -29,6 +30,7 @@ const icons = {
   sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5",
   moon: "M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35z",
   pencil: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z",
+  plus: "M12 5v14M5 12h14",
 };
 
 export function Icon({ name }: { name: keyof typeof icons }) {
@@ -42,6 +44,7 @@ export function WebWordmark() {
 const pages = [
   { id: "inicio", label: "Início", icon: "home" },
   { id: "biblioteca", label: "Biblioteca", icon: "library" },
+  { id: "custom", label: "Custom", icon: "plus" },
   { id: "trofeus", label: "Troféus", icon: "trophy" },
   { id: "galeria", label: "Galeria", icon: "gallery" },
 ] as const;
@@ -98,7 +101,13 @@ function Progress({ game, percent = false }: { game: Game; percent?: boolean }) 
   </div>;
 }
 
-const formatHours = (hours: number, language: WebLanguage) => `${new Intl.NumberFormat(language, { maximumFractionDigits: 1 }).format(hours)} h`;
+const formatHours = (hours: number, language: WebLanguage) => {
+  const totalMin = Math.round(Math.max(0, hours) * 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (!m) return `${new Intl.NumberFormat(language).format(h)} h`;
+  return h ? `${new Intl.NumberFormat(language).format(h)} h ${m} min` : `${m} min`;
+};
 const hoursLabel = (game: Game, language: WebLanguage, t: Translate) => game.timeKnown === false ? t("Tempo indisponível") : t("{time} jogadas", { time: formatHours(game.hours, language) });
 
 function GameCard({ game, open }: { game: Game; open: () => void }) {
@@ -258,10 +267,51 @@ function EditableGameTitle({ game, heading, id, live, onRenamed }: {
   </div>;
 }
 
-function Details({ selection, captureGameTitle, trophies, mediaCount, close, showGallery, redesign, live, onGameTitleChange }: {
+function PlaytimeEditor({ game, live, onSaved }: { game: Game; live: boolean; onSaved?: () => void }) {
+  const curMin = game.timeKnown === false ? 0 : Math.round(Math.max(0, game.hours) * 60);
+  const [hours, setHours] = useState(String(Math.floor(curMin / 60)));
+  const [mins, setMins] = useState(String(curMin % 60));
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    const nextMin = game.timeKnown === false ? 0 : Math.round(Math.max(0, game.hours) * 60);
+    setHours(String(Math.floor(nextMin / 60)));
+    setMins(String(nextMin % 60));
+    setMsg("");
+  }, [game.id, game.hours, game.timeKnown]);
+  if (!live) return null;
+  async function save(reset: boolean) {
+    setBusy(true);
+    setMsg("");
+    const total = Math.min(6000000, Math.max(0, (parseInt(hours || "0", 10) || 0) * 60 + (parseInt(mins || "0", 10) || 0)));
+    try {
+      const res = await observedFetch(`/api/playtime/${encodeURIComponent(game.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reset ? { reset: true } : { minutes: total }),
+      }, reset ? "playtime-reset" : "playtime-save");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setMsg(reset ? "Reset to system playtime." : "Playtime saved.");
+      onSaved?.();
+    } catch {
+      setMsg("Could not save playtime.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="playtime-inline">
+    <label>Hours <input type="number" min={0} max={99999} value={hours} disabled={busy} onChange={e => setHours(e.target.value)} /></label>
+    <label>Min <input type="number" min={0} max={59} value={mins} disabled={busy} onChange={e => setMins(e.target.value)} /></label>
+    <button type="button" className="secondary-btn" disabled={busy} onClick={() => void save(false)}>Save</button>
+    {!game.custom && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void save(true)}>Reset to System Playtime</button>}
+    {msg && <small>{msg}</small>}
+  </div>;
+}
+
+function Details({ selection, captureGameTitle, trophies, mediaCount, close, showGallery, redesign, live, onGameTitleChange, onCatalogRefresh }: {
   selection: Selection; captureGameTitle?: string; trophies: readonly WebTrophy[]; mediaCount: number;
   close: () => void; showGallery: (id: string) => void; redesign: boolean; live: boolean;
-  onGameTitleChange?: (gameId: string, title: string) => void;
+  onGameTitleChange?: (gameId: string, title: string) => void; onCatalogRefresh?: () => void;
 }) {
   const { t, language } = useWebLocale();
   const ref = useRef<HTMLDialogElement>(null);
@@ -281,26 +331,27 @@ function Details({ selection, captureGameTitle, trophies, mediaCount, close, sho
       </div>
     </> : <>
       <div className="game-hero-banner">
-        {selection.game.art && <img className="game-hero-bg" src={selection.game.art} alt="" onLoad={imageLoaded} onError={imageError} />}
+        {(selection.game.background || selection.game.art) && <img className="game-hero-bg" src={selection.game.background || selection.game.art} alt="" onLoad={imageLoaded} onError={imageError} />}
       </div>
       <div className="dialog-body game-details game-details-hero">
         <div className="game-detail-heading">
           <div className="game-detail-art"><img src={selection.game.art} alt="" onLoad={imageLoaded} onError={imageError} /></div>
-          <div><p className="eyebrow">{[t(selection.game.genre), selection.game.platform].filter(Boolean).join(" · ")}</p>
+          <div><p className="eyebrow">{[t(selection.game.genre), selection.game.platform, selection.game.custom ? "Custom" : ""].filter(Boolean).join(" · ")}</p>
             <EditableGameTitle game={selection.game} heading="h2" id="detail-title" live={live} onRenamed={onGameTitleChange} />
-            {!selection.game.platform && <p className="muted">{t(selection.game.description)}</p>}</div>
+            {(!selection.game.platform || selection.game.custom) && selection.game.description && <p className="muted">{t(selection.game.description)}</p>}</div>
         </div>
         <div className="game-stat-panel">
           {redesign && <h3>{t("Estatísticas gerais")}</h3>}
-          <div className="game-metrics"><span><Icon name="clock" /> {hoursLabel(selection.game, language, t)}</span>{selection.game.total>0&&<span><Icon name="trophy" /> {t("{earned} de {total} troféus", selection.game)}</span>}</div>
+          <div className="game-metrics"><span><Icon name="clock" /> {hoursLabel(selection.game, language, t)}{selection.game.playtimeOverridden ? " (edited)" : ""}</span>{selection.game.total>0&&<span><Icon name="trophy" /> {t("{earned} de {total} troféus", selection.game)}</span>}</div>
+          <PlaytimeEditor game={selection.game} live={live} onSaved={onCatalogRefresh} />
           <Progress game={selection.game} percent />
           {trophies.length > 0 && <TrophyBreakdown trophies={trophies} />}
         </div>
-        <div className="game-detail-actions">
-          <button className={redesign ? "detail-gallery" : "primary"} onClick={() => showGallery(selection.game.id)}><Icon name="gallery" /> {t("Ver mídias do jogo")}{redesign && <span>{mediaCount} {mediaCount === 1 ? t("captura") : t("capturas")}</span>}</button>
-          <a className="secondary-btn" href={gameTrophiesLink(selection.game.id)}><Icon name="trophy" /> {t("Ver todos os troféus")}</a>
-        </div>
-        {trophies.length ? <TrophyList trophies={trophies} /> : redesign && <p className="empty">{t("Lista de troféus indisponível para este jogo.")}</p>}
+        {(!selection.game.custom || (selection.game.total > 0 && !selection.game.trophyDuplicate)) && <div className="game-detail-actions">
+          {!selection.game.custom && <button className={redesign ? "detail-gallery" : "primary"} onClick={() => showGallery(selection.game.id)}><Icon name="gallery" /> {t("Ver mídias do jogo")}{redesign && <span>{mediaCount} {mediaCount === 1 ? t("captura") : t("capturas")}</span>}</button>}
+          {(!selection.game.custom || selection.game.total > 0) && <a className="secondary-btn" href={gameTrophiesLink(selection.game.id)}><Icon name="trophy" /> {t("Ver todos os troféus")}</a>}
+        </div>}
+        {trophies.length ? <TrophyList trophies={trophies} /> : selection.game.custom ? <p className="empty">{selection.game.trophyDuplicate ? "Linked trophy set is already shown on a real library game." : "Custom game slot (view-only)."}</p> : redesign && <p className="empty">{t("Lista de troféus indisponível para este jogo.")}</p>}
       </div>
     </>}
   </dialog>;
@@ -317,7 +368,7 @@ export interface WebCatalog {
 type CapturePage = { captures: Capture[]; next: string };
 type CaptureState = { game: string; captures: Capture[]; next: string; status: "loading" | "ready" | "error" };
 
-type AppProps = { catalog: WebCatalog; redesign?: boolean; live?: boolean; onGameTitleChange?: (gameId: string, title: string) => void };
+type AppProps = { catalog: WebCatalog; redesign?: boolean; live?: boolean; onGameTitleChange?: (gameId: string, title: string) => void; onCatalogRefresh?: () => void };
 
 export function App(props: AppProps) {
   useEffect(installDiagnostics,[]);
@@ -325,7 +376,7 @@ export function App(props: AppProps) {
   return <LocalizedApp {...props} locale={locale} />;
 }
 
-export function LocalizedApp({ catalog, redesign = false, live = false, locale, onGameTitleChange }: AppProps & {
+export function LocalizedApp({ catalog, redesign = false, live = false, locale, onGameTitleChange, onCatalogRefresh }: AppProps & {
   locale: ReturnType<typeof useWebLanguage>;
 }) {
   const { t, language, setLanguage } = locale;
@@ -348,7 +399,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   if (page === "trofeus") trophyGameFilter.current = gameFilter;
   const isUnlinked = gameFilter === "_unlinked";
   const requestedGame = live && page === "galeria"
-    ? (isUnlinked ? "_unlinked" : gameFilter !== "all" && games.some(game => game.id === gameFilter) ? gameFilter : "")
+    ? (isUnlinked ? "_unlinked" : gameFilter !== "all" && games.some(game => game.id === gameFilter && !game.custom) ? gameFilter : "")
     : "";
   const album=useAlbumMedia(requestedGame,isUnlinked?[]:captures,!!requestedGame,media==="video");
   const activeCaptures=requestedGame?album:undefined;
@@ -387,14 +438,21 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   const featured = lastPlayed ?? games[0];
   const heroTitle = lastPlayed || demo ? t("Último jogo") : t("Jogo em destaque");
   const visibleGames = games.filter(game => game.title.toLocaleLowerCase(language).includes(query.trim().toLocaleLowerCase(language)));
-  if (sort === "hours") visibleGames.sort((a, b) => b.hours - a.hours);
+  if (sort === "recent") visibleGames.sort((a, b) => {
+    const ad = /^\d{4}-\d{2}-\d{2}/.test(a.lastPlayed ?? "") ? a.lastPlayed! : "";
+    const bd = /^\d{4}-\d{2}-\d{2}/.test(b.lastPlayed ?? "") ? b.lastPlayed! : "";
+    if (ad !== bd) return bd.localeCompare(ad);
+    if (a.custom && b.custom) return (a.order ?? 0) - (b.order ?? 0);
+    return 0;
+  });
+  if (sort === "hours") visibleGames.sort((a, b) => (b.timeKnown === false ? -1 : b.hours) - (a.timeKnown === false ? -1 : a.hours));
   if (sort === "title") visibleGames.sort((a, b) => a.title.localeCompare(b.title, language));
   if (sort === "trophies") visibleGames.sort((a, b) => b.earned - a.earned);
   const capturesForGame = requestedGame ? activeCaptures?.captures ?? [] : isUnlinked ? [] : captures.filter(capture => gameFilter === "all" || gameFilter === capture.gameId);
   const visibleCaptures = capturesForGame.filter(capture => media === "all" || media === capture.kind);
   const knownTimes = games.filter(game => game.timeKnown !== false && Number.isFinite(game.hours));
   const totalHours = knownTimes.length ? formatHours(knownTimes.reduce((total, game) => total + game.hours, 0), language) : "—";
-  const totalTrophies = games.reduce((total, game) => total + game.earned, 0);
+  const totalTrophies = games.reduce((total, game) => total + (game.trophyDuplicate ? 0 : game.earned), 0);
   const gameTitles = new Map(games.map(game => [game.id, game.title]));
   const captureLabel = (gameId: string) => gameId === "_unlinked" ? t("Fora de jogos") : gameTitles.get(gameId);
   const renderCapture = (capture: Capture) => <CaptureCard key={capture.id} capture={capture} redesign={redesign} gameTitle={captureLabel(capture.gameId)} open={() => setSelection({ capture })} />;
@@ -428,6 +486,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     </div></header>
     <main className={redesign ? "layout" : "layout app-layout"} ref={content}>
       {page==="diagnostico"&&<DiagnosticsPage/>}
+      {page==="custom"&&<CustomGamesManager live={live && !demo} onChanged={() => onCatalogRefresh?.()} />}
       {visited.has("trofeus") && <div hidden={page !== "trofeus"}>
         <TrophyBrowser catalog={catalog} gameFilter={trophyGameFilter.current} />
       </div>}
@@ -439,16 +498,19 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         <a href={gameReturn.current} className="trophy-back"><Icon name="back" />{t("Voltar")}</a>
         <div className="game-detail-heading">
           <div className="game-detail-art"><img src={openedGame.art} alt="" onLoad={imageLoaded} onError={imageError} /></div>
-          <div><p className="eyebrow">{openedGame.platform}</p><EditableGameTitle game={openedGame} heading="h1" live={live && !demo} onRenamed={onGameTitleChange} /></div>
+          <div><p className="eyebrow">{[openedGame.platform, openedGame.custom ? "Custom" : ""].filter(Boolean).join(" · ")}</p><EditableGameTitle game={openedGame} heading="h1" live={live && !demo} onRenamed={onGameTitleChange} /></div>
         </div>
         {openedGame.description && <p className="trophy-description">{t(openedGame.description)}</p>}
-        <p className="game-time"><Icon name="clock" />{hoursLabel(openedGame, language, t)}</p>
+        <p className="game-time"><Icon name="clock" />{hoursLabel(openedGame, language, t)}{openedGame.playtimeOverridden ? " (edited)" : ""}</p>
+        <PlaytimeEditor game={openedGame} live={live && !demo} onSaved={onCatalogRefresh} />
         <Progress game={openedGame} percent />
-        <div className="game-page-actions">
-          <a className="primary" href={gameTrophiesLink(openedGame.id)}><Icon name="trophy" />{t("Ver todos os troféus")}</a>
-          <a className="trophy-back" href={`#galeria?jogo=${encodeURIComponent(openedGame.id)}`}><Icon name="gallery" />{t("Ver mídias do jogo")}</a>
-        </div>
-        <TrophyBreakdown trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} />
+        {(!openedGame.custom || (openedGame.total > 0 && !openedGame.trophyDuplicate)) && <div className="game-page-actions">
+          {(!openedGame.custom || openedGame.total > 0) && <a className="primary" href={gameTrophiesLink(openedGame.id)}><Icon name="trophy" />{t("Ver todos os troféus")}</a>}
+          {!openedGame.custom && <a className="trophy-back" href={`#galeria?jogo=${encodeURIComponent(openedGame.id)}`}><Icon name="gallery" />{t("Ver mídias do jogo")}</a>}
+        </div>}
+        {openedGame.custom && !(openedGame.total > 0 && !openedGame.trophyDuplicate)
+          ? <p className="empty">{openedGame.trophyDuplicate ? "Linked trophy set is already shown on a real library game." : "Custom game slot (view-only)."}</p>
+          : <TrophyBreakdown trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} />}
       </article> : <p className="empty">{t("Nenhum jogo encontrado. Tente outro nome.")}</p>)}
       {visited.has("inicio") && <div hidden={page !== "inicio"}>
         {redesign
@@ -525,6 +587,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         mediaCount={"game" in liveSelection ? captures.filter(capture => capture.gameId === liveSelection.game.id).length : 0}
         captureGameTitle={"capture" in liveSelection ? captureLabel(liveSelection.capture.gameId) : undefined}
         onGameTitleChange={onGameTitleChange}
+        onCatalogRefresh={onCatalogRefresh}
         close={() => setSelection(current => current === selection ? null : current)} showGallery={id => {
         setSelection(current => current === selection ? null : current);
         setMedia("all");

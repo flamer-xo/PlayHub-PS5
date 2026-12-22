@@ -22,14 +22,14 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   // At most two first pages, never recurse through the collection. Mounted
   // behind the splash, so useful previews can start before the first reveal.
   // Existing bounded page/image LRUs retain results when leaving this screen.
-  const first = useCollectionPage("media", key, "", s.mode === "live");
-  const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live");
+  const first = useCollectionPage("media", key, "", s.mode === "live" && !latest?.custom);
+  const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live" && !s.games[1]?.custom);
   const visibleIds=new Set(s.games.map(g=>g.id));
   const recent = recentMemories(momentLimit, s.memories, first.value?.memories ?? [], second.value?.memories ?? []).filter(m=>visibleIds.has(m.gameId));
   const pageCount = Math.max(1, Math.ceil(recent.length / 3));
   const currentPage = Math.min(momentPage, pageCount - 1);
   const memories = recent.slice(currentPage * 3, currentPage * 3 + 3);
-  const latestDetails=useCollectionPage("game",key,"",s.mode==="live"&&latest?.detailLoaded===false);
+  const latestDetails=useCollectionPage("game",key,"",s.mode==="live"&&!latest?.custom&&latest?.detailLoaded===false);
   const homeSnapshot = {...s,trophies:[...(latestDetails.value?.trophies.filter(t => visibleIds.has(t.gameId))??[]),...s.trophies]};
   const trophy = highlightedTrophy(homeSnapshot);
   const source = homeArt?.source;

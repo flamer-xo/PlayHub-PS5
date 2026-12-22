@@ -67,6 +67,7 @@ int main(int argc,char** argv){
         &&!trofy::reader_request_frame(request,"TFD3",sizeof(trofy::PageWireRequest))
 #ifdef TROFY_DISK_HELPER
         &&!trofy::reader_request_frame(request,"TFS4",4096)
+        &&!trofy::reader_request_frame(request,"TFS5",1024)
 #endif
 #ifdef TROFY_WEB_HELPER
         &&!trofy::reader_request_frame(request,"TFW1",1)
@@ -128,6 +129,27 @@ int main(int argc,char** argv){
         trofy::ReaderFrame frame{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(answer.size()),0};
         return send(&frame,sizeof frame)&&send(answer.data(),answer.size())?0:1;
     }
+    if(!memcmp(request.magic,"TFS5",4)){
+        std::string body(request.amount,'\0');auto q=body.data();size_t remaining=body.size();
+        while(remaining&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;auto n=read(STDIN_FILENO,q,remaining);if(n<=0)return 1;q+=n;remaining-=n;}
+        if(remaining||sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile)return 1;
+        auto parsed=trofy::CatalogJson::parse(body,nullptr,false);
+        std::string answer="{\"stored\":false}";
+        if(parsed.is_object()&&parsed.contains("id")&&parsed["id"].is_string()){
+            const auto id=parsed["id"].get<std::string>();
+            const bool reset=parsed.value("reset",false);
+            const std::int64_t minutes=parsed.contains("minutes")&&parsed["minutes"].is_number_integer()?parsed["minutes"].get<std::int64_t>():-1;
+            std::int64_t saved_min=0;
+            const bool ok=trofy::initialize_store(request.profile)&&(reset||minutes>=0)&&trofy::set_playtime_override(id,minutes,reset,saved_min)==200;
+            if(ok){
+                trofy::CatalogJson resp={{"stored",true},{"id",id},{"reset",reset}};
+                if(!reset)resp["minutes"]=saved_min;
+                answer=resp.dump();
+            }
+        }
+        trofy::ReaderFrame frame{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(answer.size()),0};
+        return send(&frame,sizeof frame)&&send(answer.data(),answer.size())?0:1;
+    }
     // Read the remaining request body before potentially slower folder fsyncs.
 #endif
     std::atomic<bool> canceled{false};
@@ -164,6 +186,11 @@ int main(int argc,char** argv){
                 std::size_t required=0;
                 if(source.format=="jxr")(void)trofy::original_jxr(source.bytes,image,batch.pixel_budget/4,&required);
                 else if(source.format=="dds")(void)trofy::original_dds(source.bytes,image,batch.pixel_budget/4,&required);
+                else if(source.format=="custom-png"||source.format=="custom-jpg"){
+                    const unsigned max_w=kind=="background"?1280u:512u;
+                    const unsigned max_h=kind=="background"?720u:512u;
+                    (void)trofy::custom_raster(source.bytes,image,max_w,max_h,batch.pixel_budget/4,&required);
+                }
                 else (void)trofy::original_raster(source.bytes,image,batch.pixel_budget/4,&required);
                 if(required>batch.pixel_budget/4)failure=3;
 #ifdef TROFY_DISK_HELPER

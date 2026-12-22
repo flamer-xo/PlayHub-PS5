@@ -250,7 +250,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     <Box x={75} y={54} w={370} h={370} c="#FFFFFF" style={{borderRadius:14,overflow:"hidden"}}>
      <Image source={githubQr} resizeMode="contain" style={{width:370,height:370}}/>
     </Box>
-    <Box x={22} y={434} w={476}><Label translate={false} size={19} bold color={p.accent} style={{textAlign:"center"}}>github.com/eudanh/Trofy</Label></Box>
+    <Box x={22} y={434} w={476}><Label translate={false} size={19} bold color={p.accent} style={{textAlign:"center"}}>github.com/flamer-xo/Trofy</Label></Box>
    </Panel>
   </Panel>}
   {section==="hidden"&&<Panel w={998} h={585} p={p}>

@@ -13,6 +13,7 @@ constexpr std::size_t original_source_limit=16*1024*1024;
 constexpr std::size_t original_cache_budget=192*1024*1024;
 constexpr std::size_t original_transport_budget=96*1024*1024;
 bool original_raster(const std::vector<unsigned char>&,OriginalImage&,std::size_t max_pixels=original_image_pixels,std::size_t* required_pixels=nullptr);
+bool custom_raster(const std::vector<unsigned char>&,OriginalImage&,unsigned max_w,unsigned max_h,std::size_t max_pixels=original_image_pixels,std::size_t* required_pixels=nullptr);
 constexpr unsigned thumbnail_side=256;
 constexpr unsigned hero_thumbnail_side=512;
 constexpr unsigned trophy_thumbnail_side=128;

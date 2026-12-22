@@ -135,4 +135,60 @@ bool original_raster(const std::vector<unsigned char>& png,OriginalImage& result
     }
     stbi_image_free(source);result.width=w;result.height=h;return true;
 }
+bool custom_raster(const std::vector<unsigned char>& raw,OriginalImage& result,unsigned max_w,unsigned max_h,std::size_t max_pixels,std::size_t* required_pixels){
+    result={};constexpr unsigned char signature[]={137,80,78,71,13,10,26,10};
+    if(required_pixels)*required_pixels=0;
+    if(!max_w||!max_h)return false;
+    bool jpeg=raw.size()>=3&&raw[0]==255&&raw[1]==216&&raw[2]==255;
+    if(raw.size()<33||raw.size()>4*1024*1024||(!jpeg&&std::memcmp(raw.data(),signature,8)))return false;
+    int w=0,h=0,c=0;
+    if(!stbi_info_from_memory(raw.data(),static_cast<int>(raw.size()),&w,&h,&c)||w<1||h<1||w>4096||h>4096)return false;
+    unsigned dst_w=static_cast<unsigned>(w),dst_h=static_cast<unsigned>(h);
+    if(dst_w>max_w){dst_h=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_h)*max_w+dst_w/2)/dst_w));dst_w=max_w;}
+    if(dst_h>max_h){dst_w=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_w)*max_h+dst_h/2)/dst_h));dst_h=max_h;}
+    const std::size_t out_pixels=std::size_t(dst_w)*dst_h;
+    if(required_pixels)*required_pixels=out_pixels;
+    if(out_pixels>max_pixels)return false;
+    decode_limit=80*1024*1024;
+    auto source=stbi_load_from_memory(raw.data(),static_cast<int>(raw.size()),&w,&h,&c,4);
+    decode_limit=12*1024*1024;
+    if(!source)return false;
+    result.argb.resize(out_pixels);
+    bool opaque=true;
+    if(dst_w==static_cast<unsigned>(w)&&dst_h==static_cast<unsigned>(h)){
+        for(std::size_t i=0;i<out_pixels;i++){
+            auto p=source+i*4;unsigned a=p[3];if(a<255)opaque=false;
+            result.argb[i]=(a<<24)|(((p[0]*a+127)/255)<<16)|(((p[1]*a+127)/255)<<8)|((p[2]*a+127)/255);
+        }
+    }else{
+        const unsigned sw=static_cast<unsigned>(w),sh=static_cast<unsigned>(h);
+        for(unsigned y=0;y<dst_h;y++){
+            unsigned sy0=static_cast<unsigned>(std::uint64_t(y)*sh/dst_h);
+            unsigned sy1=std::max(sy0+1u,static_cast<unsigned>((std::uint64_t(y+1)*sh+dst_h-1)/dst_h));
+            if(sy1>sh)sy1=sh;
+            for(unsigned x=0;x<dst_w;x++){
+                unsigned sx0=static_cast<unsigned>(std::uint64_t(x)*sw/dst_w);
+                unsigned sx1=std::max(sx0+1u,static_cast<unsigned>((std::uint64_t(x+1)*sw+dst_w-1)/dst_w));
+                if(sx1>sw)sx1=sw;
+                std::uint64_t aa=0,rr=0,gg=0,bb=0,cnt=0;
+                for(unsigned sy=sy0;sy<sy1;sy++){
+                    for(unsigned sx=sx0;sx<sx1;sx++){
+                        auto p=source+(std::size_t(sy)*sw+sx)*4;unsigned a=p[3];
+                        aa+=a;rr+=p[0]*a;gg+=p[1]*a;bb+=p[2]*a;cnt++;
+                    }
+                }
+                const unsigned a=static_cast<unsigned>((aa+cnt/2)/cnt);
+                if(a<255)opaque=false;
+                const std::uint64_t denom=cnt*255ULL;
+                result.argb[std::size_t(y)*dst_w+x]=(a<<24)
+                    |(static_cast<unsigned>((rr+denom/2)/denom)<<16)
+                    |(static_cast<unsigned>((gg+denom/2)/denom)<<8)
+                    |static_cast<unsigned>((bb+denom/2)/denom);
+            }
+        }
+    }
+    stbi_image_free(source);
+    result.width=dst_w;result.height=dst_h;result.opaque=opaque;
+    return true;
+}
 }

@@ -313,7 +313,7 @@ export function Artwork({
   radius?: number;
   fit?: "cover" | "contain";
 }) {
-  const original = useOriginalArt("cover", game.id, /^(PPSA|CUSA)\d{5}$/.test(game.id));
+  const original = useOriginalArt("cover", game.id, /^(PPSA|CUSA|CUST)\d{5}$/.test(game.id));
   const source = original ?? game.cover ?? art[`${game.id}_${kind}` as keyof typeof art];
   if (!source) return <View style={{ width, height, borderRadius: radius, backgroundColor: "#293A50", alignItems: "center", justifyContent: "center" }}><Icon name="game" size={Math.min(56, height / 2)} color="#B7C9DD" /></View>;
   return (
@@ -486,7 +486,7 @@ export function TrophyStrip({
   );
 }
 export function TrophyArtwork({ trophy, p, size = 62 }: { trophy: Trophy; p: Colors; size?: number }) {
-  const original = useOriginalArt("trophy", trophy.id, trophy.earned && trophy.stateKnown !== false && /^(PPSA|CUSA)\d{5}-\d{4}$/.test(trophy.id));
+  const original = useOriginalArt("trophy", trophy.id, trophy.earned && trophy.stateKnown !== false && /^(PPSA|CUSA|CUST)\d{5}-\d{4}$/.test(trophy.id));
   const source = original ?? trophy.icon;
   if (trophy.earned && trophy.stateKnown !== false && source) return (
     <Image source={source} resizeMode="contain" style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: p.soft }} />
@@ -593,7 +593,7 @@ export function MemoryTile({
 }
 
 export function GameBackdrop({ game, p, cachedSource }: { game: Game; p: Colors; cachedSource?: string }) {
-  const original = useOriginalArt("background", game.id, !cachedSource && /^(PPSA|CUSA)\d{5}$/.test(game.id));
+  const original = useOriginalArt("background", game.id, !cachedSource && /^(PPSA|CUSA|CUST)\d{5}$/.test(game.id) && (!game.custom || game.hasBackground !== false));
   const source = cachedSource ?? original ?? art[`${game.id}_hero` as keyof typeof art];
   if (!source) return null;
   return <Box w={1600} h={900}>

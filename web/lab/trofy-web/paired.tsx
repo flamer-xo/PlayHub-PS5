@@ -136,7 +136,11 @@ function PairedApp() {
       return next;
     });
   }
-  if(catalog)return <LocalizedApp catalog={catalog} redesign={redesign} live locale={locale} onGameTitleChange={renameGame}/>;
+  function refreshCatalog() {
+    lastCatalogJson.current = null;
+    setAttempt(value => value + 1);
+  }
+  if(catalog)return <LocalizedApp catalog={catalog} redesign={redesign} live locale={locale} onGameTitleChange={renameGame} onCatalogRefresh={refreshCatalog}/>;
   return <PairingScreen locale={locale} error={error} checking={checking} busy={busy} onSubmit={pair}
     retry={unavailable?()=>{setChecking(true);setAttempt(value=>value+1);}:undefined}/>;
 }

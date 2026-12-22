@@ -13,7 +13,21 @@ inline CatalogJson parse_catalog(const std::string& bytes){
     auto callback=[&](int depth,CatalogJson::parse_event_t,CatalogJson&){if(depth>24||++nodes>200000)valid=false;return valid;};
     auto value=CatalogJson::parse(bytes,callback,false);return valid&&!value.is_discarded()?value:CatalogJson{};
 }
-inline bool catalog_title(const std::string& id){return id.size()==9&&(id.substr(0,4)=="PPSA"||id.substr(0,4)=="CUSA")&&id.find_first_not_of("0123456789",4)==std::string::npos;}
+inline bool real_catalog_title(const std::string& id){return id.size()==9&&(id.substr(0,4)=="PPSA"||id.substr(0,4)=="CUSA")&&id.find_first_not_of("0123456789",4)==std::string::npos;}
+inline bool custom_catalog_title(const std::string& id){return id.size()==9&&id.substr(0,4)=="CUST"&&id.find_first_not_of("0123456789",4)==std::string::npos;}
+inline bool catalog_title(const std::string& id){return real_catalog_title(id)||custom_catalog_title(id);}
+inline bool valid_custom_image_name(const std::string& name){
+    if(name.size()<5||name.size()>80||name[0]=='.')return false;
+    if(name.find('/')!=std::string::npos||name.find('\\')!=std::string::npos||name.find("..")!=std::string::npos)return false;
+    for(unsigned char c:name){
+        if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'))return false;
+    }
+    auto dot=name.rfind('.');
+    if(dot==std::string::npos||dot==0)return false;
+    auto ext=name.substr(dot+1);
+    for(auto& c:ext)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+    return ext=="png"||ext=="jpg"||ext=="jpeg";
+}
 inline bool valid_catalog(const CatalogJson& value){
     if(!value.is_object()||!value.contains("games")||!value["games"].is_array()||value["games"].size()>1024||!value.contains("trophies")||!value["trophies"].is_array()||value["trophies"].size()>4096)return false;
     if(value.contains("cacheProfile")&&!value["cacheProfile"].is_number_unsigned())return false;
@@ -22,7 +36,7 @@ inline bool valid_catalog(const CatalogJson& value){
     if(value.contains("_activityRevision")&&!value["_activityRevision"].is_string())return false;
     if(value.contains("_activity")){
       if(!value["_activity"].is_object()||value["_activity"].size()>1024)return false;
-      for(auto i=value["_activity"].begin();i!=value["_activity"].end();++i){const auto& a=i.value();if(!catalog_title(i.key())||!a.is_object()||!a.contains("seconds")||!a["seconds"].is_number_integer()||a["seconds"].get<double>()<0||a["seconds"].get<double>()>1e12||!a.contains("sessions")||!a["sessions"].is_number_integer()||a["sessions"].get<double>()<0||a["sessions"].get<double>()>1e7||!a.contains("lastPlayed")||!a["lastPlayed"].is_string())return false;}
+      for(auto i=value["_activity"].begin();i!=value["_activity"].end();++i){const auto& a=i.value();if(!real_catalog_title(i.key())||!a.is_object()||!a.contains("seconds")||!a["seconds"].is_number_integer()||a["seconds"].get<double>()<0||a["seconds"].get<double>()>1e12||!a.contains("sessions")||!a["sessions"].is_number_integer()||a["sessions"].get<double>()<0||a["sessions"].get<double>()>1e7||!a.contains("lastPlayed")||!a["lastPlayed"].is_string())return false;}
     }
     if(value.contains("_sessions")){
       if(!value["_sessions"].is_object()||value["_sessions"].size()>4096)return false;
@@ -30,9 +44,9 @@ inline bool valid_catalog(const CatalogJson& value){
     }
     for(const auto& g:value["games"]){
         if(!g.is_object()||!g.contains("id")||!g["id"].is_string()||!catalog_title(g["id"].get<std::string>()))return false;
-        for(auto key:{"title","lastPlayed","sourceRevision","trophyBinding"})if(g.contains(key)&&(!g[key].is_string()||g[key].get_ref<const std::string&>().size()>800))return false;
-        for(auto key:{"minutes","earned","total","unknownTrophies"})if(g.contains(key)&&(!g[key].is_number()||!std::isfinite(g[key].get<double>())||g[key].get<double>()<0||g[key].get<double>()>1e9))return false;
-        for(auto key:{"timeKnown","trophiesKnown","detailLoaded","historical","customTitle"})if(g.contains(key)&&!g[key].is_boolean())return false;
+        for(auto key:{"title","lastPlayed","sourceRevision","trophyBinding","coverFile","backgroundFile","trophyNpwrId","linked_npwr","linkedTitleId"})if(g.contains(key)&&(!g[key].is_string()||g[key].get_ref<const std::string&>().size()>800))return false;
+        for(auto key:{"minutes","systemMinutes","earned","total","unknownTrophies","order"})if(g.contains(key)&&(!g[key].is_number()||!std::isfinite(g[key].get<double>())||g[key].get<double>()<0||g[key].get<double>()>1e9))return false;
+        for(auto key:{"timeKnown","trophiesKnown","detailLoaded","historical","customTitle","custom","hasBackground","playtimeOverridden","trophyDuplicate","hasTrophies"})if(g.contains(key)&&!g[key].is_boolean())return false;
         // A known flag is a promise that merge can read the matching values.
         // Reject incomplete snapshots before they can become the old cache.
         if(g.value("timeKnown",false)&&!g.contains("minutes"))return false;
@@ -48,7 +62,7 @@ inline CatalogJson merge_catalog(const CatalogJson& old,const CatalogJson& fresh
     CatalogJson result=fresh;
     bool valid_old=valid_catalog(old)&&old.value("cacheProfile",0u)==profile;
     std::map<std::string,CatalogJson> games;
-    if(valid_old)for(auto g:old["games"]){if(!g.is_object()||!g.contains("id")||!g["id"].is_string())continue;auto id=g["id"].get<std::string>();if(catalog_title(id)){if(fresh.value("indexComplete",false))g["historical"]=true;games[id]=g;}}
+    if(valid_old)for(auto g:old["games"]){if(!g.is_object()||!g.contains("id")||!g["id"].is_string())continue;auto id=g["id"].get<std::string>();if(custom_catalog_title(id)||g.value("custom",false))continue;if(real_catalog_title(id)){if(fresh.value("indexComplete",false))g["historical"]=true;games[id]=g;}}
     std::set<std::string> fresh_trophies;
     if(fresh.contains("trophies")&&fresh["trophies"].is_array())for(const auto& t:fresh["trophies"])
         if(t.is_object()&&t.contains("gameId")&&t["gameId"].is_string())fresh_trophies.insert(t["gameId"].get<std::string>());
@@ -60,7 +74,7 @@ inline CatalogJson merge_catalog(const CatalogJson& old,const CatalogJson& fresh
             const auto& p=previous->second;
             if(g.value("title",id)==id&&p.contains("title")){g["title"]=p["title"];if(p.value("customTitle",false))g["customTitle"]=true;}
             if(catalog_date(p)>catalog_date(g)){g["lastPlayed"]=p["lastPlayed"];g["historyRetained"]=true;}
-            if((!g.value("timeKnown",false)||g.value("minutes",0.0)<p.value("minutes",0.0))&&p.value("timeKnown",false)){
+            if(!g.value("playtimeOverridden",false)&&!p.value("playtimeOverridden",false)&&(!g.value("timeKnown",false)||g.value("minutes",0.0)<p.value("minutes",0.0))&&p.value("timeKnown",false)){
                 g["minutes"]=p.value("minutes",0.0);g["timeKnown"]=true;g["historyRetained"]=true;}
             if(!g.value("trophiesKnown",false)&&p.value("trophiesKnown",false)){
                 for(auto key:{"earned","total","trophiesKnown","unknownTrophies"})if(p.contains(key))g[key]=p[key];

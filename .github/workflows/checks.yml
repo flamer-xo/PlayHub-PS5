@@ -60,6 +60,12 @@ jobs:
       - run: python3 scripts/test-runtime-shims.py
       - run: python3 scripts/test-ui-runtime.py --bundle output/native-build/generated/app.bundle.js
       - run: python3 scripts/verify-candidate.py
+      - name: Stage fork release artifacts
+        run: |
+          mkdir -p dist/fork-artifacts
+          cp dist/ps5/Trofy-PPSA09111-*.exfat dist/fork-artifacts/Trofy.exfat
+          cp dist/ps5/Trofy-*-folder.zip dist/fork-artifacts/PPSA09111.zip
+          (cd dist/fork-artifacts && sha256sum Trofy.exfat PPSA09111.zip > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: trofy-candidate
@@ -72,3 +78,12 @@ jobs:
             dist/ps5/SHA256SUMS
             output/candidate-verification.json
             output/runtime-check/results.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: trofy-ps5-build
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/fork-artifacts/Trofy.exfat
+            dist/fork-artifacts/PPSA09111.zip
+            dist/fork-artifacts/SHA256SUMS

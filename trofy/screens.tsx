@@ -45,6 +45,8 @@ export interface ScreenProps {
   homeArt?: HomeArt;
   homeMomentPage?: number;
   setHomeMomentPage?: (page: number) => void;
+  onPlaytimeChange?: (id: string, minutes: number, reset: boolean) => void;
+  onEditPlaytime?: (game: Game) => void;
 }
 export function Games({
   p,
@@ -376,7 +378,7 @@ function LocalGallery({p,s,game,show,onAlbums,onDetailEntry}: ScreenProps & {gam
   const [position,setPosition]=useState(saved??{cursors:[""],batch:0,page:0});
   useEffect(()=>setPosition(galleryPositions.get(key)??{cursors:[""],batch:0,page:0}),[key]);
   useEffect(()=>{if(key){galleryPositions.delete(key);galleryPositions.set(key,position);while(galleryPositions.size>48)galleryPositions.delete(galleryPositions.keys().next().value!);}},[key,position]);
-  const response=useCollectionPage("media",key,position.cursors[position.batch]??"",!!key&&s.mode==="live");
+  const response=useCollectionPage("media",key,position.cursors[position.batch]??"",!!key&&!chosen.custom&&s.mode==="live");
   const rows=s.mode==="live"?response.value?.memories??[]:s.memories.filter(m=>m.gameId===key);
   const list=rows.slice(position.page*2,position.page*2+2);
   const firstKey=list[0]?`memory-${list[0].id}`:null;
@@ -410,7 +412,7 @@ function LocalGallery({p,s,game,show,onAlbums,onDetailEntry}: ScreenProps & {gam
       <Label color={p.muted}>Página {position.batch*6+position.page+1}</Label>
       <Button p={p} focusKey={onDetailEntry?"detail-memory-next":undefined} focusable={!onDetailEntry||canNext} nextFocusUp={onDetailEntry?firstKey??"detail-Memórias":undefined} onPress={next}><Label color={p.accent}>Próxima</Label><Icon name="right" color={p.accent}/></Button>
     </View>
-    {(response.value||s.mode!=="live")&&!rows.length?<Label color={p.muted} style={{marginTop:24}}>Nenhuma captura acessível para este jogo e perfil.</Label>:null}
+    {(chosen.custom||response.value||s.mode!=="live")&&!rows.length?<Label color={p.muted} style={{marginTop:24}}>Nenhuma captura acessível para este jogo e perfil.</Label>:null}
     {response.error?<Label color={p.muted} style={{marginTop:24}}>Não foi possível consultar esta página de capturas.</Label>:null}
   </FocusScope>;
 }
@@ -433,7 +435,7 @@ function RecentGallery({p,s,show}:ScreenProps){
  useLayoutEffect(()=>{if(target.current!==null&&rows[target.current]){focus(`memory-${rows[target.current].id}`);target.current=null;}},[start,rows.length,focus]);
  useNavigationEvents(e=>{if(e.type==="action"&&!e.handled&&(e.action==="r2"||e.action==="l2"))move(e.action==="r2"?6:-6);if((e.type==="move"||e.type==="blocked")&&focusedKey?.startsWith("memory-")){if(e.direction==="down")move(3);if(e.direction==="up")move(-3);}});
  return <FocusScope autoFocus={false} onAction={(a:string)=>{if(a==="r2"||a==="l2"){move(a==="r2"?6:-6);return true;}if(focusedKey?.startsWith("memory-")){if(a==="down"||a==="up"){move(a==="down"?3:-3);return true;}}return false;}}>
-  {s.mode==="live"?s.games.slice(batch*4,batch*4+4).map(g=><RecentMediaSource key={g.id} id={g.id} receive={receive}/>):null}
+  {s.mode==="live"?s.games.slice(batch*4,batch*4+4).filter(g=>!g.custom).map(g=><RecentMediaSource key={g.id} id={g.id} receive={receive}/>):null}
   <Title p={p}>Sua galeria</Title><Label color={p.muted}>Capturas e clipes recentes · ↓ Navegar · L2 / R2 Rolar</Label>
   <View style={{flexDirection:"row",flexWrap:"wrap",gap:14,marginTop:18}}>
    {list.map((m,i)=><View key={m.id} onFocus={()=>setOffset(start+i)}><MemoryTile memory={m} onFocus={()=>setOffset(start+i)} p={p} width={422} height={160} onPress={()=>show(m,list)} navigation={{nextFocusUp:`memory-${m.id}`,nextFocusDown:`memory-${m.id}`,nextFocusLeft:`memory-${list[i%3?i-1:i].id}`,nextFocusRight:`memory-${list[i%3<2&&i+1<list.length?i+1:i].id}`}}/></View>)}
@@ -487,8 +489,10 @@ export function GameSummary({
   game,
   setTab,
   inspect,
+  onEditPlaytime,
 }: ScreenProps & { game: Game; setTab: (tab: string) => void }) {
-  const details=useCollectionPage("game",game.id,"",s.trophies.filter(t=>t.gameId===game.id).length<game.total);
+  const showTrophies = (!game.custom || (game.total > 0 && !game.trophyDuplicate));
+  const details=useCollectionPage("game",game.id,"",(!game.custom||game.hasTrophies===true)&&s.trophies.filter(t=>t.gameId===game.id).length<game.total);
   const trophies=details.value?.trophies??s.trophies;
   useNavigationSound(["detail-","milestone-"],game.id,true,true);
   return (
@@ -497,10 +501,10 @@ export function GameSummary({
       <Panel x={438} w={852} h={370} p={p}>
         <Box x={32} y={24} w={788}>
           <Label size={14} color={p.accent}>
-            {game.platform} · SUA JORNADA
+            {game.custom ? `${game.platform} · CUSTOM` : `${game.platform} · SUA JORNADA`}
           </Label>
           <Label size={36} bold color={p.ink} style={{ marginTop: 12 }}>
-            {gameHours(game)} jogadas
+            {gameHours(game)} jogadas{game.playtimeOverridden ? " *" : ""}
           </Label>
           <Label size={24} color={p.ink} style={{ marginTop: 8 }}>
             {trophyCount(game)} troféus
@@ -512,20 +516,31 @@ export function GameSummary({
             {game.total ? `${percent(game)}%${game.trophiesKnown === false ? " confirmado" : " da coleção"}` : "Progresso indisponível"} · Última sessão: {playedDate(game.lastPlayed)}
           </Label>
           <Label translate={false} size={18} color={p.muted} style={{ marginTop: 18 }}>
-            {generatedGameDescription(game.description)}
+            {game.custom ? game.description : generatedGameDescription(game.description)}
           </Label>
-          <Button
-            p={p}
-            focusKey="detail-summary-content" nextFocusUp="detail-Resumo"
-            onPress={() => { playSectionTone(cue.record); setTab("Troféus"); }}
-            style={{ marginTop: 18, alignSelf: "flex-start" }}
-          >
-            <Label color={p.accent}>Ver conquistas</Label>
-            <Icon name="arrow" color={p.accent} />
-          </Button>
+          <View style={{ flexDirection: "row", gap: 14, marginTop: 18, alignItems: "center" }}>
+            {showTrophies ? <Button
+              p={p}
+              focusKey="detail-summary-content" nextFocusUp="detail-Resumo"
+              onPress={() => { playSectionTone(cue.record); setTab("Troféus"); }}
+            >
+              <Label color={p.accent}>Ver conquistas</Label>
+              <Icon name="arrow" color={p.accent} />
+            </Button> : <Label translate={false} size={15} color={p.muted}>
+              {game.trophyDuplicate ? "Linked trophy set is already shown on a real game." : "View-only custom slot. Manage in Trofy Web."}
+            </Label>}
+            {s.mode === "live" && onEditPlaytime ? <Button
+              p={p}
+              focusKey="detail-edit-playtime" nextFocusUp="detail-Resumo"
+              onPress={() => { playSectionTone(cue.record); onEditPlaytime(game); }}
+            >
+              <Icon name="clock" color={p.accent} />
+              <Label color={p.ink}>Edit Playtime</Label>
+            </Button> : null}
+          </View>
         </Box>
       </Panel>
-      <Box y={388} w={1290}>
+      {showTrophies ? <Box y={388} w={1290}>
         <Title p={p}>Seus marcos</Title>
         <View style={{ flexDirection: "row", gap: 20 }}>
           {trophies
@@ -560,7 +575,7 @@ export function GameSummary({
               </Button>
             ))}
         </View>
-      </Box>
+      </Box> : null}
     </>
   );
 }

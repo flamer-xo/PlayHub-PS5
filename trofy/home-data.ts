@@ -36,12 +36,13 @@ export function collectionMetrics(s: Snapshot) {
   const available = s.mode !== "unavailable";
   const timeKnown = s.mode === "demo" || s.games.some((g) => g.timeKnown === true);
   const trophiesKnown = s.mode === "demo" || s.games.some((g) => g.total > 0 || g.trophiesKnown === true);
-  const platinums = new Set(s.trophies.filter(t => t.earned && t.stateKnown !== false && t.tier === "platinum").map(t => t.id)).size;
+  const duplicateIds = new Set(s.games.filter(g => g.trophyDuplicate).map(g => g.id));
+  const platinums = new Set(s.trophies.filter(t => !duplicateIds.has(t.gameId) && t.earned && t.stateKnown !== false && t.tier === "platinum").map(t => t.id)).size;
   const platinumKnown = platinums > 0 || (trophiesKnown && !s.detailsDeferred && !s.games.some(g => g.detailLoaded === false));
   return [
     { icon: "game", value: available ? String(s.games.length) : "—", label: "jogos" },
     { icon: "clock", value: available && timeKnown ? hours(s.games.reduce((n, g) => n + (g.timeKnown === false ? 0 : g.minutes), 0)) : "—", label: "jogadas" },
-    { icon: "trophy", value: available && trophiesKnown ? String(s.games.reduce((n, g) => n + g.earned, 0)) : "—", label: "troféus" },
+    { icon: "trophy", value: available && trophiesKnown ? String(s.games.reduce((n, g) => n + (g.trophyDuplicate ? 0 : g.earned), 0)) : "—", label: "troféus" },
     { icon: "trophy", value: available && platinumKnown ? String(platinums) : "—", label: "platinas" },
   ];
 }

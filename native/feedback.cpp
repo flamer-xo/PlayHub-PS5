@@ -223,7 +223,7 @@ JSValue light(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     bool enabled=JS_ToBool(ctx,argv[1]);auto title=JS_ToCString(ctx,argv[0]);if(!title)return JS_FALSE;
     std::string value(title);JS_FreeCString(ctx,title);
     if(!enabled){lighting=false;light_title.clear();pad->set_light_bar(0,0,64);return JS_TRUE;}
-    if(value.size()!=9||value.find_first_not_of("0123456789",4)!=std::string::npos||(value.substr(0,4)!="PPSA"&&value.substr(0,4)!="CUSA"))return JS_FALSE;
+    if(value.size()!=9||value.find_first_not_of("0123456789",4)!=std::string::npos||(value.substr(0,4)!="PPSA"&&value.substr(0,4)!="CUSA"&&value.substr(0,4)!="CUST"))return JS_FALSE;
     // Cover pixels may still be loading on entry. Establish blue immediately
     // instead of leaving the system's neutral/white light in that interval.
     if(!lighting)pad->set_light_bar(0,32,128);

@@ -69,6 +69,23 @@ std::string web_unlinked_captures(const Roots&,unsigned,const std::set<std::stri
     return R"({"memories":[],"mediaMore":false,"mediaCursor":""})";
 }
 bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}
+int rename_game_title(unsigned,const std::string&,const std::string& title,std::string& out_title){out_title=title;return 200;}
+std::string load_custom_games_json(){auto raw=contents("custom_games.json");return raw.empty()?"{\"schemaVersion\":1,\"games\":[]}":raw;}
+std::string custom_games_revision(){auto raw=contents("custom_games.json");return raw.empty()?"absent":std::to_string(raw.size());}
+int create_custom_game(const std::string& body,std::string& out_game){out_game=body;return 201;}
+int update_custom_game(const std::string&,const std::string& body,std::string& out_game){out_game=body;return 200;}
+int delete_custom_game(const std::string&){return 200;}
+int reorder_custom_games(const std::string& body,std::string& out_list){out_list=body;return 200;}
+std::string load_playtime_overrides_json(){auto raw=contents("playtime_overrides.json");return raw.empty()?"{\"schemaVersion\":1,\"overrides\":{}}":raw;}
+std::string playtime_overrides_revision(){auto raw=contents("playtime_overrides.json");return raw.empty()?"absent":std::to_string(raw.size());}
+int set_playtime_override(const std::string&,std::int64_t minutes,bool reset,std::int64_t& out_minutes){out_minutes=reset?0:minutes;return 200;}
+std::string web_trophy_sets(const Roots&,unsigned){return "{\"sets\":[],\"partial\":false}";}
+std::string web_linked_trophies(const Roots&,unsigned,const std::string&,const std::string&){return "{}";}
+int save_custom_media(const std::string& id,const std::string& kind,const unsigned char*,std::size_t size,std::string& out_filename){
+    if(size>2*1024*1024)return 413;
+    out_filename=id+(kind=="cover"?"_cover.png":"_bg.jpg");
+    return 200;
+}
 bool original_jxr(const std::vector<unsigned char>& bytes,OriginalImage& image,std::size_t,std::size_t*){
     if(bytes!=std::vector<unsigned char>{'J','X','R'})return false;
     image={2,2,{0xffff0000u,0xff00ff00u,0xff0000ffu,0xffffffffu},true};

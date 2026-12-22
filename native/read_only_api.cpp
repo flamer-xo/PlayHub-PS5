@@ -217,6 +217,64 @@ JSValue web_qr_image(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv) {
     qr_next^=1;
     return JS_NewString(ctx,name);
 }
+std::mutex playtime_mutex;
+pthread_t playtime_worker{};
+bool playtime_joinable=false;
+std::atomic<bool> playtime_cancel{false},playtime_running{false};
+std::string playtime_payload,playtime_result;
+bool playtime_ready=false;
+void* run_playtime_job(void*){
+    std::string body;unsigned profile=static_cast<unsigned>(startup_user);
+    {std::lock_guard<std::mutex> lock(playtime_mutex);body=playtime_payload;}
+    auto reply=trofy::read_through_loader(profile,playtime_cancel,3000,{"","playtime",body});
+    {std::lock_guard<std::mutex> lock(playtime_mutex);playtime_result=reply.size()<=1024?std::move(reply):"{\"stored\":false}";playtime_ready=true;}
+    playtime_running=false;
+    return nullptr;
+}
+bool valid_playtime_id(const std::string& id){
+    if(id.size()!=9||id.find_first_not_of("0123456789",4)!=std::string::npos)return false;
+    auto prefix=id.substr(0,4);
+    return prefix=="PPSA"||prefix=="CUSA"||prefix=="CUST";
+}
+JSValue queue_playtime(JSContext* ctx,const std::string& body){
+    if(startup_user==-1||body.empty()||body.size()>1024||playtime_running.exchange(true))return JS_FALSE;
+    if(playtime_joinable){pthread_join(playtime_worker,nullptr);playtime_joinable=false;}
+    playtime_cancel=false;
+    {std::lock_guard<std::mutex> lock(playtime_mutex);playtime_payload=body;playtime_result.clear();playtime_ready=false;}
+    pthread_attr_t attr;int rc=-1;
+    if(pthread_attr_init(&attr)==0){
+        if(pthread_attr_setstacksize(&attr,1024*1024)==0)rc=pthread_create(&playtime_worker,&attr,run_playtime_job,nullptr);
+        pthread_attr_destroy(&attr);
+    }else rc=pthread_create(&playtime_worker,nullptr,run_playtime_job,nullptr);
+    if(rc!=0){playtime_running=false;return JS_FALSE;}
+    playtime_joinable=true;
+    return JS_NewBool(ctx,1);
+}
+JSValue playtime_set(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
+    if(argc!=2||!JS_IsString(argv[0]))return JS_FALSE;
+    const char* raw=JS_ToCString(ctx,argv[0]);if(!raw)return JS_FALSE;
+    std::string id(raw);JS_FreeCString(ctx,raw);
+    double mins=0;if(JS_ToFloat64(ctx,&mins,argv[1])!=0||!valid_playtime_id(id)||!(mins>=0&&mins<=6000000))return JS_FALSE;
+    long long rounded=static_cast<long long>(mins+0.5);
+    std::string body=std::string("{\"id\":\"")+id+"\",\"minutes\":"+std::to_string(rounded)+"}";
+    return queue_playtime(ctx,body);
+}
+JSValue playtime_reset(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
+    if(argc!=1||!JS_IsString(argv[0]))return JS_FALSE;
+    const char* raw=JS_ToCString(ctx,argv[0]);if(!raw)return JS_FALSE;
+    std::string id(raw);JS_FreeCString(ctx,raw);
+    if(!valid_playtime_id(id))return JS_FALSE;
+    std::string body=std::string("{\"id\":\"")+id+"\",\"reset\":true}";
+    return queue_playtime(ctx,body);
+}
+JSValue playtime_poll(JSContext* ctx,JSValueConst,int,JSValueConst*){
+    std::string raw;
+    {std::lock_guard<std::mutex> lock(playtime_mutex);if(!playtime_ready)return JS_NULL;playtime_ready=false;raw.swap(playtime_result);}
+    if(raw.empty())return JS_NULL;
+    auto parsed=JS_ParseJSON(ctx,raw.data(),raw.size(),"trofy.playtime");
+    if(JS_IsException(parsed)){JS_FreeValue(ctx,JS_GetException(ctx));return JS_NULL;}
+    return parsed;
+}
 #endif
 JSValue exit_app(JSContext*, JSValueConst, int, JSValueConst*) {
     exit_requested = true;
@@ -315,6 +373,11 @@ void ps5_react_install_host_api(JSContext* ctx) {
     JS_SetPropertyStr(ctx,updater,"cancel",JS_NewCFunction(ctx,update_cancel_fn,"cancel",0));
     JS_SetPropertyStr(ctx,updater,"apply",JS_NewCFunction(ctx,update_apply,"apply",0));
     JS_SetPropertyStr(ctx,global,"__trofyUpdate",updater);
+    JSValue playtime=JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx,playtime,"set",JS_NewCFunction(ctx,playtime_set,"set",2));
+    JS_SetPropertyStr(ctx,playtime,"reset",JS_NewCFunction(ctx,playtime_reset,"reset",1));
+    JS_SetPropertyStr(ctx,playtime,"poll",JS_NewCFunction(ctx,playtime_poll,"poll",0));
+    JS_SetPropertyStr(ctx,global,"__trofyPlaytime",playtime);
 #endif
     JS_FreeValue(ctx, global);
     // Deliberately no fs, network, archives, packages, browser, power, relaunch,
@@ -324,6 +387,7 @@ void trofy_stop_web_launch() {
 #ifdef TROFY_LOCAL_READER
     web_cancel=true;if(web_joinable){pthread_join(web_worker,nullptr);web_joinable=false;}
     update_cancel=true;if(update_joinable){pthread_join(update_worker,nullptr);update_joinable=false;}
+    playtime_cancel=true;if(playtime_joinable){pthread_join(playtime_worker,nullptr);playtime_joinable=false;}
 #endif
 }
 bool ps5_react_exit_requested() { return exit_requested; }

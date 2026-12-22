@@ -1,6 +1,8 @@
 // Trofy-owned persistence only. Never accepts a filesystem path from JavaScript.
 #pragma once
+#include <cstddef>
 #include <string>
+#include <vector>
 #include "artwork.hpp"
 namespace trofy {
 const char* store_mode();
@@ -15,10 +17,21 @@ std::string public_catalog(const std::string&);
 std::string update_catalog(unsigned profile,const std::string& fresh);
 std::string cached_preferences(unsigned profile);
 bool save_preferences(unsigned profile,const std::string& value);
+std::string load_custom_games_json();
+std::string custom_games_revision();
+std::string load_playtime_overrides_json();
+std::string playtime_overrides_revision();
+int set_playtime_override(const std::string& id,std::int64_t minutes,bool reset,std::int64_t& out_minutes);
+bool read_custom_media(const std::string& filename,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev);
 #ifdef TROFY_WEB_HELPER
 int web_profile_lease(unsigned profile);
 std::string cached_catalog_revision(unsigned profile);
 int rename_game_title(unsigned profile,const std::string& id,const std::string& title,std::string& out_title);
+int create_custom_game(const std::string& body_json,std::string& out_game_json);
+int update_custom_game(const std::string& id,const std::string& body_json,std::string& out_game_json);
+int delete_custom_game(const std::string& id);
+int reorder_custom_games(const std::string& body_json,std::string& out_list_json);
+int save_custom_media(const std::string& id,const std::string& kind,const unsigned char* bytes,std::size_t size,std::string& out_filename);
 #endif
 bool cached_artwork(unsigned profile,const std::string& kind,const std::string& title,OriginalImage& image,std::size_t budget);
 bool save_artwork(unsigned profile,const std::string& kind,const std::string& title,const OriginalImage& image);

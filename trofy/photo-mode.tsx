@@ -27,13 +27,13 @@ export function PhotoMode({game,s,background,close}:{game:Game;s:Snapshot;backgr
  function switchStyle(){update({photoStyle:photoStyles[(photoStyles.indexOf(style)+1)%photoStyles.length]});}
  useLayoutEffect(()=>{focus(editing?"photo-edit":"photo-stage");},[editing,focus]);
  useNavigationEvents(e=>{if(editing&&focusedKey?.startsWith("photo-")&&(e.type==="move"||e.type==="blocked")&&e.direction)change(e.direction);});
- const page=useCollectionPage("game",game.id,"",s.mode==="live"&&game.detailLoaded===false);
+ const page=useCollectionPage("game",game.id,"",s.mode==="live"&&(!game.custom||game.hasTrophies===true)&&game.detailLoaded===false);
  const found=page.value?.games.find(g=>g.id===game.id);
  const value=found?{...game,...found,minutes:game.minutes,timeKnown:game.timeKnown}:game;
  const {medals,platinum,complete}=photoHighlights(value,page.value?.trophies??s.trophies);
- const localTitle=/^(PPSA|CUSA)\d{5}$/.test(game.id);
+ const localTitle=/^(PPSA|CUSA|CUST)\d{5}$/.test(game.id);
  const bundledBackground=art[`${game.id}_hero` as keyof typeof art];
- const original=useOriginalArtState("background",game.id,!background&&!bundledBackground&&localTitle);
+ const original=useOriginalArtState("background",game.id,!background&&!bundledBackground&&localTitle&&(!game.custom||game.hasBackground!==false));
  const wallpaperSource=background??original.source??bundledBackground;
  const awaitingBackground=!wallpaperSource&&!!original.pending;
  const cover=useOriginalArtState("cover",game.id,!wallpaperSource&&!awaitingBackground&&localTitle);

@@ -7,8 +7,8 @@ export interface HomeArt { source?: string; pending: boolean; wallpaper: boolean
 // Keeps exactly one hero referenced. Other images remain in the bounded LRU.
 export function useHomeArt(game?: Game): HomeArt {
   const key = game?.id ?? "";
-  const native = /^(PPSA|CUSA)\d{5}$/.test(key);
-  const background = useOriginalArtState("background", key, native);
+  const native = /^(PPSA|CUSA|CUST)\d{5}$/.test(key);
+  const background = useOriginalArtState("background", key, native && (!game?.custom || game.hasBackground !== false));
   const cover = useOriginalArtState("cover", key, native && !background.pending && !background.source);
   const bundled = art[`${key}_hero` as keyof typeof art];
   return {

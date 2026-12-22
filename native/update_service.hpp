@@ -11,7 +11,7 @@ namespace trofy {
 #endif
 
 constexpr const char* default_update_manifest_url=
-    "https://github.com/eudanh/Trofy-updates/releases/latest/download/Trofy-update.json";
+    "https://github.com/flamer-xo/Trofy/releases/latest/download/Trofy-update.json";
 
 struct SemVer {
     unsigned major=0,minor=0,patch=0;

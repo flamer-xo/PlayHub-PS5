@@ -50,6 +50,7 @@ import {cue,ExperienceProvider,useExperience,getHolidayMusicStartedAt,playIfQuie
 import {SeasonalSnow} from "./seasonal-snow";
 import {Settings,type SettingsSection} from "./settings";
 import {PinEditorModal} from "./web-settings";
+import {PlaytimeEditorModal} from "./playtime-editor";
 import {MediaViewer} from "./media-viewer";
 import {useAppUpdate,formatMegabytes} from "./update";
 import config from "./app.json";
@@ -90,6 +91,7 @@ function TrofyApp() {
   const [photoVisible,setPhotoVisible]=useState(false);
   const [pinEditorOpen,setPinEditorOpen]=useState(false);
   const [confirmApplyOpen,setConfirmApplyOpen]=useState(false);
+  const [editPlaytimeGame,setEditPlaytimeGame]=useState<Game|null>(null);
   const [libraryPage, setLibraryPage] = useState(0);
   const [homeMomentPage, setHomeMomentPage] = useState(0);
   const [page, setPage] = useState<Page>("home"),
@@ -109,7 +111,7 @@ function TrofyApp() {
     [detailTab, setDetailTab] = useState("Resumo");
   const appUpdate=useAppUpdate({
     currentVersion:appVersion,
-    autoCheck:true,
+    autoCheck:false,
     startupReady:!opening,
     inUpdateSettings:page==="settings"&&settingsSection==="update",
     onApplying:()=>{(globalThis as {__ps5ReactNative?:{exit?:()=>void}}).__ps5ReactNative?.exit?.();},
@@ -147,8 +149,8 @@ function TrofyApp() {
   const latest=snapshot.games[0];
   const live=snapshot.mode==="live";
   const trackOpening=opening||artworkLimitMiB()>=192;
-  const galleryOpening=useCollectionPage("media",latest?.id??"","",live&&trackOpening);
-  const latestDetails=useCollectionPage("game",latest?.id??"","",live&&trackOpening&&latest?.detailLoaded===false);
+  const galleryOpening=useCollectionPage("media",latest?.id??"","",live&&trackOpening&&!latest?.custom);
+  const latestDetails=useCollectionPage("game",latest?.id??"","",live&&trackOpening&&!latest?.custom&&latest?.detailLoaded===false);
   const initialTrophies=useTrophyWindow(snapshot,undefined,"all","Todas",0);
   const openingAssets:OpeningAsset[]=trackOpening?(()=>{
     const featured=highlightedTrophy({...snapshot,trophies:[...(latestDetails.value?.trophies.filter(t=>t.gameId===latest?.id)??[]),...snapshot.trophies]});
@@ -156,8 +158,8 @@ function TrofyApp() {
     const trophies=[...initialTrophies.list,...(featured?[featured]:[])].filter(t=>t.earned&&t.stateKnown!==false);
     const previews=(galleryOpening.value?.memories??snapshot.memories).filter(item=>item.gameId===latest?.id).slice(0,4);
     return [
-      ...[...new Set(covers.map(g=>g.id))].filter(id=>/^(PPSA|CUSA)\d{5}$/.test(id)).map(id=>({kind:"cover" as const,id})),
-      ...[...new Set(trophies.map(t=>t.id))].filter(id=>/^(PPSA|CUSA)\d{5}-\d{4}$/.test(id)).map(id=>({kind:"trophy" as const,id})),
+      ...[...new Set(covers.map(g=>g.id))].filter(id=>/^(PPSA|CUSA|CUST)\d{5}$/.test(id)).map(id=>({kind:"cover" as const,id})),
+      ...[...new Set(trophies.map(t=>t.id))].filter(id=>/^(PPSA|CUSA|CUST)\d{5}-\d{4}$/.test(id)).map(id=>({kind:"trophy" as const,id})),
       ...previews.filter(m=>!m.artKey&&!homePreviews.ids.has(m.id)).map(m=>({kind:"mediaThumb" as const,id:m.id})),
     ];
   })():[];
@@ -266,6 +268,7 @@ function TrofyApp() {
       setImageList([]);
       return true;
     }
+    if (editPlaytimeGame) { playSectionTone(cue.back); setEditPlaytimeGame(null); return true; }
     if (trophy) { playSectionTone(cue.back); setTrophy(null); return true; }
     if (selected) {
       playSectionTone(cue.back);
@@ -289,7 +292,7 @@ function TrofyApp() {
   }
   function tabs(action: string) {
     if (showUpdatePopup || showHolidayNotice) return true;
-    if (keyboard || image || trophy || opening) return false;
+    if (keyboard || image || trophy || opening || editPlaytimeGame) return false;
     if(action==="touchpad"){playSectionTone(cue.record);go("settings",{silent:true});return true;}
     if (action !== "l1" && action !== "r1") return false;
     if (selected) {
@@ -317,6 +320,22 @@ function TrofyApp() {
     playSectionTone(cue.record);
     setTrophy(item);
   }
+  function handlePlaytimeSaved(id: string, minutes: number, reset: boolean) {
+    const patch = (snap: Snapshot): Snapshot => ({
+      ...snap,
+      games: snap.games.map((g) => {
+        if (g.id !== id) return g;
+        if (reset) {
+          const sys = typeof g.systemMinutes === "number" ? g.systemMinutes : 0;
+          return { ...g, minutes: sys, timeKnown: sys > 0 || !g.custom, playtimeOverridden: false };
+        }
+        return { ...g, minutes, timeKnown: true, playtimeOverridden: !g.custom };
+      }),
+    });
+    localSnapshot.current = patch(localSnapshot.current);
+    setSnapshot(patch);
+    setSelected((cur) => cur && cur.id === id ? patch({ ...rawSnapshot, games: [cur] }).games[0] : cur);
+  }
   const props: ScreenProps = {
     p,
     s: snapshot,
@@ -330,6 +349,8 @@ function TrofyApp() {
     homeArt,
     homeMomentPage,
     setHomeMomentPage,
+    onPlaytimeChange: handlePlaytimeSaved,
+    onEditPlaytime: setEditPlaytimeGame,
   };
   const trophyProps = {
     ...props,
@@ -475,6 +496,7 @@ function TrofyApp() {
         </Footer>:null}
         {keyboard?<SearchKeyboard p={p} initial={query} submit={text=>{closeSearch();setQuery(text);go("games");}} close={closeSearch}
           shoulder={action=>{if(action==="l1"){closeSearch();goToTab("stats");}}}/>:null}
+        {editPlaytimeGame ? <PlaytimeEditorModal p={p} game={editPlaytimeGame} onClose={() => setEditPlaytimeGame(null)} onSaved={(id, minutes, reset) => handlePlaytimeSaved(id, minutes, reset)} /> : null}
         {trophy ? <TrophyDetail trophy={trophy} snapshot={snapshot} p={p} show={openImage} close={() => { playSectionTone(cue.back); setTrophy(null); }} /> : null}
         {image ? (
           <MediaViewer

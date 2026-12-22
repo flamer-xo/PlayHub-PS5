@@ -6,11 +6,11 @@ import { messages } from "../trofy/locales.ts";
 
 test("update preferences persist auto-check and bounded dismissed version", () => {
   const defaults = normalizePreferences(null);
-  assert.equal(defaults.updateAutoCheck, true);
+  assert.equal(defaults.updateAutoCheck, false);
   assert.equal(defaults.dismissedUpdateVersion, undefined);
 
-  const saved = normalizePreferences({ updateAutoCheck: false, dismissedUpdateVersion: "0.3.46" });
-  assert.equal(saved.updateAutoCheck, false);
+  const saved = normalizePreferences({ updateAutoCheck: true, dismissedUpdateVersion: "0.3.46" });
+  assert.equal(saved.updateAutoCheck, true);
   assert.equal(saved.dismissedUpdateVersion, "0.3.46");
 
   for (const bad of ["../0.3.46", "0.3.46-beta", "latest", 123, "v0.3.46"]) {

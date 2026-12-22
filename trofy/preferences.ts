@@ -28,7 +28,7 @@ export function normalizePreferences(value:unknown):Preferences {
   return {theme:"blue",motion:p.motion!==false,momentLimit:3,haptic:vibration?0:-1,light:p.light!==false,vibration,soundEnabled,soundVolume,sound:soundEnabled?3:-1,
     holidayTheme:p.holidayTheme!==false,holidayNoticeSeen:p.holidayNoticeSeen===true,
     language:p.language==="pt-BR"||p.language==="en"||p.language==="es"||p.language==="fr"||p.language==="de"||p.language==="it"||p.language==="ru"||p.language==="ko"||p.language==="zh-CN"||p.language==="ja"?p.language:"auto",
-    updateAutoCheck:p.updateAutoCheck!==false,
+    updateAutoCheck:p.updateAutoCheck===true,
     ...(dismissed?{dismissedUpdateVersion:dismissed}:{}),
     hiddenGames:hiddenGameIds(p.hiddenGames),photoStyle:savedPhotoStyle==="cinematic"?"cinematic":savedPhotoStyle==="editorial"||savedPhotoStyle==="diagonal"?"editorial":"ceramic",
     ...(validWeb ? {web:{enabled:true,automatic:true,pin:web.pin,

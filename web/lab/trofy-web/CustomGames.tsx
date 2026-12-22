@@ -1,0 +1,512 @@
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { observedFetch } from "./diagnostics";
+import "./custom-games.css";
+
+export interface CustomGameSlot {
+  id: string;
+  title: string;
+  platform: "PS5" | "PS4";
+  genre: string;
+  description: string;
+  order: number;
+  lastPlayed: string;
+  coverFile: string;
+  backgroundFile: string;
+  minutes?: number;
+  linked_npwr?: string;
+  trophyNpwrId?: string;
+  updatedAt?: string;
+}
+
+interface TrophySetInfo {
+  npwrId: string;
+  title: string;
+  platform: "PS5" | "PS4";
+  earned: number;
+  total: number;
+  unknown: number;
+  platinumEarned: boolean;
+  status: "unlinked" | "library" | "custom";
+  matchedGameId: string;
+  formatUnsupported: boolean;
+}
+
+interface CustomGameStore {
+  schemaVersion: number;
+  updatedAt?: string;
+  games: CustomGameSlot[];
+}
+
+interface Draft {
+  title: string;
+  platform: "PS5" | "PS4";
+  genre: string;
+  description: string;
+  lastPlayed: string;
+  hours: string;
+  mins: string;
+  linkedNpwr: string;
+}
+
+const emptyDraft: Draft = {
+  title: "",
+  platform: "PS5",
+  genre: "",
+  description: "",
+  lastPlayed: "",
+  hours: "0",
+  mins: "0",
+  linkedNpwr: "",
+};
+
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+const NPWR_RE = /^NPWR\d{5}_\d{2}$/;
+
+function formatMinutes(total?: number): string {
+  const m = Math.max(0, Math.round(total ?? 0));
+  if (!m) return "";
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h}h ${rem}m` : `${h}h`;
+}
+
+async function resizeImage(file: File, maxW: number, maxH: number, keepPng: boolean): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    let w = bitmap.width;
+    let h = bitmap.height;
+    if (w > maxW) {
+      h = Math.max(1, Math.round((h * maxW) / w));
+      w = maxW;
+    }
+    if (h > maxH) {
+      w = Math.max(1, Math.round((w * maxH) / h));
+      h = maxH;
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    const mime = keepPng && file.type === "image/png" ? "image/png" : "image/jpeg";
+    const quality = maxW <= 512 ? 0.85 : 0.82;
+    let blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, mime, quality));
+    if (blob && blob.size > MAX_UPLOAD_BYTES && mime === "image/png") {
+      blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.84));
+    }
+    if (!blob || blob.size === 0 || blob.size > MAX_UPLOAD_BYTES) {
+      throw new Error("Image exceeds 2 MiB limit after resize");
+    }
+    return blob;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+export function CustomGamesManager({ live, onChanged }: { live: boolean; onChanged: () => void }) {
+  const [slots, setSlots] = useState<CustomGameSlot[]>([]);
+  const [trophySets, setTrophySets] = useState<TrophySetInfo[]>([]);
+  const [loading, setLoading] = useState(live);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [bgFile, setBgFile] = useState<File | null>(null);
+  const [rev, setRev] = useState(0);
+
+  async function refresh() {
+    if (!live) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      const [gamesRes, setsRes] = await Promise.all([
+        observedFetch("/api/custom-games", { cache: "no-store" }, "custom-games-list"),
+        observedFetch("/api/trophy-sets", { cache: "no-store" }, "trophy-sets-list").catch(() => null),
+      ]);
+      if (!gamesRes.ok) throw new Error(`HTTP ${gamesRes.status}`);
+      const data: CustomGameStore = await gamesRes.json();
+      setSlots(Array.isArray(data.games) ? data.games : []);
+      if (setsRes && setsRes.ok) {
+        const sdata: { sets?: TrophySetInfo[] } = await setsRes.json();
+        setTrophySets(Array.isArray(sdata.sets) ? sdata.sets : []);
+      }
+      setRev(r => r + 1);
+    } catch {
+      setError("Could not load custom games from the PS5.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, [live]);
+
+  function resetForm() {
+    setEditingId(null);
+    setDraft(emptyDraft);
+    setCoverFile(null);
+    setBgFile(null);
+  }
+
+  function startEdit(slot: CustomGameSlot) {
+    const totalM = Math.max(0, Math.round(slot.minutes ?? 0));
+    setEditingId(slot.id);
+    setDraft({
+      title: slot.title,
+      platform: slot.platform === "PS4" ? "PS4" : "PS5",
+      genre: slot.genre ?? "",
+      description: slot.description ?? "",
+      lastPlayed: slot.lastPlayed ?? "",
+      hours: String(Math.floor(totalM / 60)),
+      mins: String(totalM % 60),
+      linkedNpwr: slot.linked_npwr || slot.trophyNpwrId || "",
+    });
+    setCoverFile(null);
+    setBgFile(null);
+    setError("");
+    setNotice("");
+  }
+
+  async function uploadAsset(id: string, kind: "cover" | "background", file: File) {
+    const isCover = kind === "cover";
+    const resized = await resizeImage(file, isCover ? 512 : 1280, isCover ? 512 : 720, isCover);
+    const endpoint = `/api/custom-games/${encodeURIComponent(id)}/upload-${kind}`;
+    const response = await observedFetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": resized.type || "application/octet-stream" },
+      body: resized,
+    }, `custom-upload-${kind}`);
+    if (!response.ok) throw new Error(`Upload failed (${response.status})`);
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!live || busy) return;
+    const title = draft.title.trim();
+    if (!title) {
+      setError("Game title is required.");
+      return;
+    }
+    const npwr = draft.linkedNpwr.trim().toUpperCase();
+    if (npwr && !NPWR_RE.test(npwr)) {
+      setError("Linked NPWR must match NPWR00000_00 or be empty.");
+      return;
+    }
+    const h = Math.max(0, parseInt(draft.hours || "0", 10) || 0);
+    const m = Math.max(0, parseInt(draft.mins || "0", 10) || 0);
+    const minutes = Math.min(6000000, h * 60 + m);
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = {
+        title,
+        platform: draft.platform,
+        genre: draft.genre.trim(),
+        description: draft.description.trim(),
+        lastPlayed: draft.lastPlayed.trim(),
+        minutes,
+        linked_npwr: npwr,
+      };
+      const url = editingId ? `/api/custom-games/${encodeURIComponent(editingId)}` : "/api/custom-games";
+      const response = await observedFetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }, editingId ? "custom-games-update" : "custom-games-create");
+      if (!response.ok) throw new Error(`Save failed (${response.status})`);
+      const saved: CustomGameSlot = await response.json();
+      if (coverFile) await uploadAsset(saved.id, "cover", coverFile);
+      if (bgFile) await uploadAsset(saved.id, "background", bgFile);
+      setNotice(editingId ? `Saved ${saved.title}.` : `Added ${saved.title} (${saved.id}).`);
+      resetForm();
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save custom game.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function quickCreateFromSet(set: TrophySetInfo) {
+    if (!live || busy || set.formatUnsupported || !set.npwrId) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await observedFetch("/api/custom-games", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: set.title && set.title !== set.npwrId ? set.title : set.npwrId,
+          platform: "PS5",
+          linked_npwr: set.npwrId,
+        }),
+      }, "custom-games-quick-create");
+      if (!response.ok) throw new Error(`Create failed (${response.status})`);
+      const saved: CustomGameSlot = await response.json();
+      setNotice(`Created ${saved.title} (${saved.id}) linked to ${set.npwrId}.`);
+      await refresh();
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create custom slot.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearImage(slot: CustomGameSlot, kind: "cover" | "background") {
+    if (!live || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const response = await observedFetch(`/api/custom-games/${encodeURIComponent(slot.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(kind === "cover" ? { clearCover: true } : { clearBackground: true }),
+      }, "custom-games-clear-image");
+      if (!response.ok) throw new Error("Failed");
+      setNotice(`Removed ${kind} for ${slot.title}.`);
+      await refresh();
+      onChanged();
+    } catch {
+      setError(`Could not remove ${kind}.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeSlot(slot: CustomGameSlot) {
+    if (!live || busy) return;
+    if (!window.confirm(`Delete custom game "${slot.title}" (${slot.id})?`)) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await observedFetch(`/api/custom-games/${encodeURIComponent(slot.id)}/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      }, "custom-games-delete");
+      if (!response.ok) throw new Error("Failed");
+      if (editingId === slot.id) resetForm();
+      setNotice(`Deleted ${slot.title}.`);
+      await refresh();
+      onChanged();
+    } catch {
+      setError("Could not delete custom game.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveSlot(index: number, delta: number) {
+    const target = index + delta;
+    if (!live || busy || target < 0 || target >= slots.length) return;
+    const next = [...slots];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    setBusy(true);
+    setError("");
+    try {
+      const response = await observedFetch("/api/custom-games/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: next.map(item => item.id) }),
+      }, "custom-games-reorder");
+      if (!response.ok) throw new Error("Failed");
+      setSlots(next.map((item, idx) => ({ ...item, order: idx })));
+      setNotice("Order updated.");
+      onChanged();
+    } catch {
+      setError("Could not reorder custom games.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const pickFile = (setter: (file: File | null) => void) => (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0] ?? null;
+    if (file && !/^image\/(png|jpeg)$/.test(file.type)) {
+      setError("Please choose a PNG or JPG image.");
+      event.target.value = "";
+      return;
+    }
+    setter(file);
+  };
+
+  const orphanPs5 = trophySets.filter(s => s.platform === "PS5" && !s.formatUnsupported && s.status === "unlinked");
+  const ps4Sets = trophySets.filter(s => s.platform === "PS4" || s.formatUnsupported);
+
+  return (
+    <section className="custom-panel" aria-label="Custom Games">
+      <div className="custom-toolbar">
+        <div>
+          <p className="eyebrow">Global storage · /data/trofy/</p>
+          <h1>Custom Games</h1>
+          <p className="custom-note">
+            Stored globally in <code>custom_games.json</code> and <code>custom_covers/</code> (FTP-compatible). Covers resize to 512×512 and backgrounds to 1280×720.
+          </p>
+        </div>
+        {live && <button type="button" className="secondary-btn" disabled={busy || loading} onClick={() => void refresh()}>Refresh</button>}
+      </div>
+
+      {!live && <p className="custom-note">Connect to your PS5 over Wi-Fi to add, edit, reorder, or upload images for custom game slots.</p>}
+      {error && <p className="custom-error" role="alert">{error}</p>}
+      {notice && <p className="custom-ok" role="status">{notice}</p>}
+
+      {live && (
+        <form className="custom-form" onSubmit={submit}>
+          <h3>{editingId ? `Edit ${editingId}` : "Add Custom Game"}</h3>
+          <div className="custom-form-grid">
+            <label className="custom-field">
+              Title *
+              <input type="text" required maxLength={120} value={draft.title} disabled={busy}
+                onChange={e => setDraft({ ...draft, title: e.target.value })} placeholder="e.g. Bloodborne" />
+            </label>
+            <label className="custom-field">
+              Platform
+              <select value={draft.platform} disabled={busy}
+                onChange={e => setDraft({ ...draft, platform: e.target.value === "PS4" ? "PS4" : "PS5" })}>
+                <option value="PS5">PS5</option>
+                <option value="PS4">PS4</option>
+              </select>
+            </label>
+            <label className="custom-field">
+              Genre
+              <input type="text" maxLength={60} value={draft.genre} disabled={busy}
+                onChange={e => setDraft({ ...draft, genre: e.target.value })} placeholder="Action RPG" />
+            </label>
+            <label className="custom-field">
+              Last Played (YYYY-MM-DD)
+              <input type="text" maxLength={40} value={draft.lastPlayed} disabled={busy}
+                onChange={e => setDraft({ ...draft, lastPlayed: e.target.value })} placeholder="2024-08-14" />
+            </label>
+            <label className="custom-field">
+              Playtime Hours
+              <input type="number" min={0} max={99999} value={draft.hours} disabled={busy}
+                onChange={e => setDraft({ ...draft, hours: e.target.value })} />
+            </label>
+            <label className="custom-field">
+              Playtime Minutes
+              <input type="number" min={0} max={59} value={draft.mins} disabled={busy}
+                onChange={e => setDraft({ ...draft, mins: e.target.value })} />
+            </label>
+          </div>
+          <div className="custom-form-grid">
+            <label className="custom-field">
+              Link PS5 Trophy Set (read-only trophy2)
+              <select value={trophySets.some(s => !s.formatUnsupported && s.npwrId === draft.linkedNpwr.toUpperCase()) ? draft.linkedNpwr.toUpperCase() : ""}
+                disabled={busy}
+                onChange={e => {
+                  const v = e.target.value;
+                  const match = trophySets.find(s => s.npwrId === v);
+                  setDraft({
+                    ...draft,
+                    linkedNpwr: v,
+                    title: !draft.title && match && match.title !== match.npwrId ? match.title : draft.title,
+                  });
+                }}>
+                <option value="">None / View-Only</option>
+                {trophySets.map((s, idx) => {
+                  const tag = s.formatUnsupported
+                    ? "PS4 (read-only / coming soon)"
+                    : s.status === "library" ? `Already in Library (${s.matchedGameId})`
+                    : s.status === "custom" ? `Linked (${s.matchedGameId})`
+                    : "Unlinked / Orphan";
+                  const label = s.formatUnsupported
+                    ? `${s.npwrId || "PS4 DB"} · ${tag}`
+                    : `${s.npwrId} · ${s.title} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
+                  return <option key={`${s.npwrId || "db"}-${idx}`} value={s.npwrId} disabled={s.formatUnsupported}>{label}</option>;
+                })}
+              </select>
+            </label>
+            <label className="custom-field">
+              Manual NPWR ID (optional)
+              <input type="text" maxLength={12} value={draft.linkedNpwr} disabled={busy}
+                onChange={e => setDraft({ ...draft, linkedNpwr: e.target.value.toUpperCase() })} placeholder="NPWR12345_00" />
+            </label>
+          </div>
+          <label className="custom-field">
+            Description (optional)
+            <textarea maxLength={400} value={draft.description} disabled={busy}
+              onChange={e => setDraft({ ...draft, description: e.target.value })} placeholder="Short note shown in the game summary." />
+          </label>
+          <div className="custom-form-grid">
+            <label className="custom-field">
+              Cover Image (PNG/JPG, max 512×512)
+              <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={pickFile(setCoverFile)} />
+            </label>
+            <label className="custom-field">
+              Background Image (optional PNG/JPG, max 1280×720)
+              <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={pickFile(setBgFile)} />
+            </label>
+          </div>
+          <div className="custom-actions">
+            <button type="submit" className="primary" disabled={busy}>{editingId ? "Save Changes" : "Add Game"}</button>
+            {editingId && <button type="button" className="secondary-btn" disabled={busy} onClick={resetForm}>Cancel</button>}
+          </div>
+        </form>
+      )}
+
+      {live && orphanPs5.length > 0 && (
+        <div className="custom-orphans">
+          <h3>Unlinked PS5 Trophy Sets ({orphanPs5.length})</h3>
+          {orphanPs5.map(s => (
+            <div key={s.npwrId} className="custom-orphan-row">
+              <span><strong>{s.title}</strong> · <small>{s.npwrId} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
+              <button type="button" className="secondary-btn" disabled={busy} onClick={() => void quickCreateFromSet(s)}>Create Slot</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {live && ps4Sets.length > 0 && (
+        <p className="custom-note">Detected {ps4Sets.length} PS4 trophy folder(s): PS4 (read-only / coming soon).</p>
+      )}
+
+      {loading ? <p className="empty">Loading custom games…</p> : !slots.length ? (
+        <p className="empty">No custom games yet. Add one above or place entries in /data/trofy/custom_games.json.</p>
+      ) : (
+        <div className="custom-list">
+          {slots.map((slot, index) => {
+            const ver = ((Number(slot.id.slice(4)) || 0).toString(16).padStart(5, "0") + (rev & 0xfff).toString(16).padStart(3, "0")).slice(-8);
+            const coverSrc = slot.coverFile ? `/api/cover/${encodeURIComponent(slot.id)}?v=${ver}` : "";
+            const bgSrc = slot.backgroundFile ? `/api/background/${encodeURIComponent(slot.id)}?v=${ver}` : "";
+            const npwr = slot.linked_npwr || slot.trophyNpwrId || "";
+            const ptime = formatMinutes(slot.minutes);
+            return (
+              <article key={slot.id} className="custom-row">
+                <div className="custom-thumb">
+                  {coverSrc ? <img src={coverSrc} alt="" onError={e => { e.currentTarget.hidden = true; }} /> : <span>{slot.platform}</span>}
+                </div>
+                <div className="custom-meta">
+                  <strong>{slot.title}</strong>
+                  <small>{slot.id} · {slot.platform}{ptime ? ` · ${ptime}` : ""}{npwr ? ` · ${npwr}` : ""}{slot.genre ? ` · ${slot.genre}` : ""}{slot.lastPlayed ? ` · ${slot.lastPlayed}` : ""}</small>
+                  {slot.description && <small>{slot.description}</small>}
+                  {bgSrc && <img className="custom-bg-preview" src={bgSrc} alt="" onError={e => { e.currentTarget.hidden = true; }} />}
+                </div>
+                <div className="custom-actions">
+                  <button type="button" className="secondary-btn" disabled={busy || index === 0} onClick={() => void moveSlot(index, -1)} aria-label={`Move ${slot.title} up`}>↑</button>
+                  <button type="button" className="secondary-btn" disabled={busy || index === slots.length - 1} onClick={() => void moveSlot(index, 1)} aria-label={`Move ${slot.title} down`}>↓</button>
+                  <button type="button" className="secondary-btn" disabled={busy} onClick={() => startEdit(slot)}>Edit</button>
+                  {slot.coverFile && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void clearImage(slot, "cover")}>Clear Cover</button>}
+                  {slot.backgroundFile && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void clearImage(slot, "background")}>Clear BG</button>}
+                  <button type="button" className="secondary-btn custom-danger" disabled={busy} onClick={() => void removeSlot(slot)}>Delete</button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -24,6 +24,15 @@ export interface Game {
   earned: number;
   total: number;
   platinum?: boolean;
+  custom?: boolean;
+  order?: number;
+  hasBackground?: boolean;
+  background?: string;
+  systemMinutes?: number;
+  playtimeOverridden?: boolean;
+  linked_npwr?: string;
+  hasTrophies?: boolean;
+  trophyDuplicate?: boolean;
 }
 
 export interface Capture {

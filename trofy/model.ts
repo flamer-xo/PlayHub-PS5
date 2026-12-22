@@ -16,6 +16,13 @@ export interface Game {
   detailLoaded?: boolean;
   historical?: boolean;
   historyRetained?: boolean;
+  custom?: boolean;
+  order?: number;
+  hasBackground?: boolean;
+  systemMinutes?: number;
+  playtimeOverridden?: boolean;
+  hasTrophies?: boolean;
+  trophyDuplicate?: boolean;
 }
 export interface Trophy {
   id: string;
@@ -193,7 +200,10 @@ export function complete(g: Game) { return g.total > 0 && g.trophiesKnown !== fa
 export function gameHours(g: Game) { return g.timeKnown === false ? "—" : g.minutes > 0 && g.minutes < 60 ? `${Math.floor(g.minutes)} min` : hours(g.minutes); }
 export function trophyCount(g: Game) { return g.total > 0 ? `${g.earned} / ${g.total}${g.trophiesKnown === false ? " · parcial" : ""}` : "—"; }
 export function hours(n: number) {
-  return `${Math.floor(n / 60)} h`;
+  const total = Math.max(0, Math.floor(n));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m > 0 ? `${h} h ${m} min` : `${h} h`;
 }
 // Native timestamps remain unchanged for ordering. Format only at display time;
 // do not depend on Intl/locale data that may be absent in the console runtime.

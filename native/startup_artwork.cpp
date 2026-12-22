@@ -10,7 +10,7 @@ namespace {
 struct Asset {std::string name;std::vector<std::uint16_t> pixels;};
 std::vector<Asset> assets;
 bool title_id(const std::string& id){
-    if(id.size()!=9||(id.compare(0,4,"PPSA")&&id.compare(0,4,"CUSA")))return false;
+    if(id.size()!=9||(id.compare(0,4,"PPSA")&&id.compare(0,4,"CUSA")&&id.compare(0,4,"CUST")))return false;
     return id.find_first_not_of("0123456789",4)==std::string::npos;
 }
 }

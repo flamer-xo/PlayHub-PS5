@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {normalizePreferences} from "../trofy/preferences.ts";
 test("final defaults replace all experimental settings, preserving hidden games and photo model",()=>{
  const p=normalizePreferences({theme:"night",motion:false,momentLimit:12,haptic:4,light:false,sound:-1,hiddenGames:["PPSA00001","PPSA00001","../bad"],photoStyle:"cinematic"});
- assert.deepEqual(p,{theme:"blue",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,language:"auto",updateAutoCheck:true,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
+ assert.deepEqual(p,{theme:"blue",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
  assert.deepEqual(normalizePreferences({...p,sound:0,haptic:2,photoStyle:"ceramic"}),{...p,photoStyle:"ceramic"});
  assert.equal(normalizePreferences({photoStyle:"diagonal"}).photoStyle,"editorial");
  assert.equal(normalizePreferences({photoStyle:"editorial"}).photoStyle,"editorial");
