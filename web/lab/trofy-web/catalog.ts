@@ -31,8 +31,12 @@ export interface Game {
   systemMinutes?: number;
   playtimeOverridden?: boolean;
   linked_npwr?: string;
+  linkedCaptureTitleId?: string;
   hasTrophies?: boolean;
   trophyDuplicate?: boolean;
+  unknownTrophies?: number;
+  hiddenCount?: number;
+  trophyCounts?: { platinum: number; gold: number; silver: number; bronze: number };
 }
 
 export interface Capture {
@@ -40,6 +44,8 @@ export interface Capture {
   gameId: string;
   title: string;
   kind: "photo" | "video";
+  format?: string;
+  hdr?: boolean;
   preview: string;
   source: string;
   downloadSource?: string;
@@ -49,7 +55,7 @@ export interface Capture {
   trophyIds?: readonly string[];
 }
 
-export type WebTrophy = Trophy & { earnedAt?: string };
+export type WebTrophy = Trophy & { earnedAt?: string; hidden?: boolean };
 
 export const games: Game[] = [
   { id: "atlas", title: "Atlas das Nuvens", genre: "Aventura", description: "Trace novas rotas por um arquipélago suspenso entre nuvens e observatórios esquecidos.", art: atlasPreview, hours: 28, earned: 18, total: 36 },

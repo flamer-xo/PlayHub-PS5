@@ -44,9 +44,14 @@ inline bool valid_catalog(const CatalogJson& value){
     }
     for(const auto& g:value["games"]){
         if(!g.is_object()||!g.contains("id")||!g["id"].is_string()||!catalog_title(g["id"].get<std::string>()))return false;
-        for(auto key:{"title","lastPlayed","sourceRevision","trophyBinding","coverFile","backgroundFile","trophyNpwrId","linked_npwr","linkedTitleId"})if(g.contains(key)&&(!g[key].is_string()||g[key].get_ref<const std::string&>().size()>800))return false;
-        for(auto key:{"minutes","systemMinutes","earned","total","unknownTrophies","order"})if(g.contains(key)&&(!g[key].is_number()||!std::isfinite(g[key].get<double>())||g[key].get<double>()<0||g[key].get<double>()>1e9))return false;
-        for(auto key:{"timeKnown","trophiesKnown","detailLoaded","historical","customTitle","custom","hasBackground","playtimeOverridden","trophyDuplicate","hasTrophies"})if(g.contains(key)&&!g[key].is_boolean())return false;
+        for(auto key:{"title","lastPlayed","sourceRevision","trophyBinding","coverFile","backgroundFile","trophyNpwrId","linked_npwr","linkedTitleId","linkedCaptureTitleId"})if(g.contains(key)&&(!g[key].is_string()||g[key].get_ref<const std::string&>().size()>800))return false;
+        for(auto key:{"minutes","systemMinutes","earned","total","unknownTrophies","hiddenCount","order"})if(g.contains(key)&&(!g[key].is_number()||!std::isfinite(g[key].get<double>())||g[key].get<double>()<0||g[key].get<double>()>1e9))return false;
+        for(auto key:{"timeKnown","trophiesKnown","detailLoaded","historical","customTitle","custom","hasBackground","playtimeOverridden","trophyDuplicate","hasTrophies","platinum"})if(g.contains(key)&&!g[key].is_boolean())return false;
+        if(g.contains("trophyCounts")){
+            const auto& tc=g["trophyCounts"];
+            if(!tc.is_object())return false;
+            for(auto k:{"platinum","gold","silver","bronze"})if(tc.contains(k)&&(!tc[k].is_number_integer()||tc[k].get<double>()<0||tc[k].get<double>()>1e6))return false;
+        }
         // A known flag is a promise that merge can read the matching values.
         // Reject incomplete snapshots before they can become the old cache.
         if(g.value("timeKnown",false)&&!g.contains("minutes"))return false;

@@ -123,12 +123,33 @@ function GameCard({ game, open }: { game: Game; open: () => void }) {
   </button>;
 }
 
+function isHdrCapture(capture: Capture): boolean {
+  return Boolean(capture.hdr || capture.format === "jxr" || /\.jxr$/i.test(capture.fileName));
+}
+
+function CaptureImage({ capture, className, alt = "" }: { capture: Capture; className?: string; alt?: string }) {
+  const [failed, setFailed] = useState(false);
+  const hdr = isHdrCapture(capture);
+  useEffect(() => { setFailed(false); }, [capture.id, capture.preview]);
+  if (failed) {
+    return <div className={className ? `${className} hdr-fallback` : "hdr-fallback"} style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "6px", width: "100%", height: "100%", minHeight: "140px", padding: "12px", textAlign: "center", background: "rgba(255,255,255,0.05)", color: "inherit", opacity: 0.88 }}>
+      <Icon name="gallery" />
+      <strong>{hdr ? "HDR · .jxr" : capture.kind === "video" ? "Video Clip" : "Preview unavailable"}</strong>
+      <small>{hdr ? "Download to view full HDR" : capture.fileName}</small>
+    </div>;
+  }
+  return <img className={className} src={capture.preview} alt={alt} loading="lazy"
+    onLoad={imageLoaded}
+    onError={() => setFailed(true)} />;
+}
+
 function CaptureCard({ capture, gameTitle, open, redesign }: { capture: Capture; gameTitle?: string; open: () => void; redesign: boolean }) {
   const { t, language } = useWebLocale();
+  const hdr = isHdrCapture(capture);
   return <button className="capture-card" onClick={open}>
     <div className="capture-art">
-      <img src={capture.preview} alt="" loading="lazy" onLoad={imageLoaded} onError={imageError} />
-      <span className="media-tag"><Icon name={capture.kind === "video" ? "play" : "gallery"} />{capture.kind === "video" ? capture.duration ?? t("Clipe") : t("Foto")}</span>
+      <CaptureImage capture={capture} />
+      <span className="media-tag"><Icon name={capture.kind === "video" ? "play" : "gallery"} />{capture.kind === "video" ? capture.duration ?? t("Clipe") : hdr ? "HDR .jxr" : t("Foto")}</span>
     </div>
     <div className="card-body"><span className="card-title truncate">{t(capture.title)}</span>{redesign ? <>
       {gameTitle && <span className="muted truncate">{gameTitle}</span>}
@@ -145,40 +166,48 @@ const unlocked = (trophy: WebTrophy) => trophy.stateKnown !== false && trophy.ea
 const pending = (trophy: WebTrophy) => trophy.stateKnown !== false && !trophy.earned;
 const dateLabel = (date: string, language: WebLanguage) => Number.isFinite(Date.parse(date)) ? new Intl.DateTimeFormat(language, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(date)) : date;
 
-function TrophyBreakdown({ trophies }: { trophies: readonly WebTrophy[] }) {
-  const { t, language } = useWebLocale();
+function TrophyBreakdown({ trophies, counts }: { trophies: readonly WebTrophy[]; counts?: Game["trophyCounts"] }) {
+  const { t } = useWebLocale();
   const earned = trophies.filter(unlocked);
+  const useCounts = earned.length === 0 && counts;
   return <div className="trophy-tiers" aria-label={t("Troféus conquistados por categoria")}>
     {trophyTiers.map(([tier, label]) => <div className="tier-tile" data-tier={tier} key={tier}>
-      <Icon name="trophy" /><strong>{earned.filter(trophy => trophy.tier === tier).length}</strong><span>{t(label)}</span>
+      <Icon name="trophy" /><strong>{useCounts ? (counts?.[tier] ?? 0) : earned.filter(trophy => trophy.tier === tier).length}</strong><span>{t(label)}</span>
     </div>)}
   </div>;
 }
 
 function TrophyList({ trophies }: { trophies: readonly WebTrophy[] }) {
   const { t, language } = useWebLocale();
-  const [filter, setFilter] = useState<"earned" | "pending" | "all">("earned");
+  const [filter, setFilter] = useState<"earned" | "pending" | "hidden" | "all">("earned");
   const earned = trophies.filter(unlocked).sort((a, b) => (b.earnedAt ?? "").localeCompare(a.earnedAt ?? ""));
   const waiting = trophies.filter(pending);
-  const rows = filter === "all" ? [...earned, ...waiting, ...trophies.filter(trophy => trophy.stateKnown === false)] : filter === "earned" ? earned.slice(0, 4) : waiting;
+  const hiddenList = trophies.filter(trophy => Boolean(trophy.hidden));
+  const unknownList = trophies.filter(trophy => trophy.stateKnown === false);
+  const rows = filter === "all" ? [...earned, ...waiting, ...unknownList]
+    : filter === "earned" ? earned
+    : filter === "hidden" ? hiddenList
+    : waiting;
   return <section className="trophy-list" aria-labelledby="trophy-list-heading">
     <div className="trophy-list-header">
       <h3 id="trophy-list-heading">{t("Relação de troféus")}</h3>
       <div className="filters" role="group" aria-label={t("Filtrar troféus")}>
-        <button aria-pressed={filter === "earned"} onClick={() => setFilter("earned")}>{t("Conquistados")}</button>
+        <button aria-pressed={filter === "earned"} onClick={() => setFilter("earned")}>{t("Conquistados")} ({earned.length})</button>
         <button aria-pressed={filter === "pending"} onClick={() => setFilter("pending")}>{t("Pendentes")} ({waiting.length})</button>
+        {hiddenList.length > 0 && <button aria-pressed={filter === "hidden"} onClick={() => setFilter("hidden")}>Hidden ({hiddenList.length})</button>}
+        <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>{t("Todas")} ({trophies.length})</button>
       </div>
     </div>
+    {unknownList.length > 0 && <p className="muted">{unknownList.length} trophy state(s) could not be verified from TRPTITLE.DAT.</p>}
     {rows.length ? <ul>{rows.map(trophy => <li key={trophy.id}>
       <span className="tier-tile" data-tier={trophy.tier}>{trophy.icon ? <img src={trophy.icon} alt="" loading="lazy" onLoad={imageLoaded} onError={imageError} /> : <Icon name="trophy" />}</span>
-      <div><a className="trophy-title-link" href={trophyLink(trophy.id)}><strong>{trophy.title}</strong></a><span className="tier-tag" data-tier={trophy.tier}>{t(tierLabels[trophy.tier])}</span>
+      <div><a className="trophy-title-link" href={trophyLink(trophy.id)}><strong>{trophy.title}</strong></a><span className="tier-tag" data-tier={trophy.tier}>{t(tierLabels[trophy.tier])}</span>{trophy.hidden && <span className="tier-tag">Hidden</span>}
         {trophy.description && <p>{trophy.description}</p>}
         <small>{trophy.stateKnown === false ? t("Estado indisponível") : trophy.earned
           ? trophy.earnedAt ? t("Conquistado em {date}", { date: dateLabel(trophy.earnedAt, language) }) : t("Conquistado") : t("A conquistar")}</small>
       </div>
       {unlocked(trophy) && <Icon name="check" />}
     </li>)}</ul> : <p className="empty">{t("Nenhum troféu neste filtro.")}</p>}
-    {filter !== "all" && rows.length < trophies.length && <button className="trophy-all" onClick={() => setFilter("all")}>{t("Ver todos os troféus")}</button>}
   </section>;
 }
 
@@ -322,7 +351,7 @@ function Details({ selection, captureGameTitle, trophies, mediaCount, close, sho
     {"capture" in selection ? <>
       {selection.capture.kind === "video"
         ? <MediaPlayer capture={selection.capture}/>
-        : <img className="dialog-photo" src={selection.capture.preview} alt={t(selection.capture.title)} onLoad={imageLoaded} onError={imageError} />}
+        : <CaptureImage className="dialog-photo" capture={selection.capture} alt={t(selection.capture.title)} />}
       <div className="dialog-body">
         <div><p className="eyebrow">{captureGameTitle}</p><h2 id="detail-title">{t(selection.capture.title)}</h2><p className="muted">{dateLabel(selection.capture.date, language)}</p>
           {trophies.map(trophy => <a className="linked-trophy" key={trophy.id} href={trophyLink(trophy.id)}><span className="tier-tile" data-tier={trophy.tier}><Icon name="trophy" /></span><div><small>{t("Troféu vinculado")}</small><strong>{trophy.title} · {t(tierLabels[trophy.tier])}</strong></div></a>)}
@@ -345,13 +374,13 @@ function Details({ selection, captureGameTitle, trophies, mediaCount, close, sho
           <div className="game-metrics"><span><Icon name="clock" /> {hoursLabel(selection.game, language, t)}{selection.game.playtimeOverridden ? " (edited)" : ""}</span>{selection.game.total>0&&<span><Icon name="trophy" /> {t("{earned} de {total} troféus", selection.game)}</span>}</div>
           <PlaytimeEditor game={selection.game} live={live} onSaved={onCatalogRefresh} />
           <Progress game={selection.game} percent />
-          {trophies.length > 0 && <TrophyBreakdown trophies={trophies} />}
+          {(trophies.length > 0 || selection.game.trophyCounts) && <TrophyBreakdown trophies={trophies} counts={selection.game.trophyCounts} />}
         </div>
-        {(!selection.game.custom || (selection.game.total > 0 && !selection.game.trophyDuplicate)) && <div className="game-detail-actions">
-          {!selection.game.custom && <button className={redesign ? "detail-gallery" : "primary"} onClick={() => showGallery(selection.game.id)}><Icon name="gallery" /> {t("Ver mídias do jogo")}{redesign && <span>{mediaCount} {mediaCount === 1 ? t("captura") : t("capturas")}</span>}</button>}
+        {(!selection.game.custom || selection.game.total > 0 || selection.game.linkedCaptureTitleId || mediaCount > 0) && <div className="game-detail-actions">
+          {(!selection.game.custom || Boolean(selection.game.linkedCaptureTitleId) || mediaCount > 0) && <button className={redesign ? "detail-gallery" : "primary"} onClick={() => showGallery(selection.game.id)}><Icon name="gallery" /> {t("Ver mídias do jogo")}{redesign && <span>{mediaCount} {mediaCount === 1 ? t("captura") : t("capturas")}</span>}</button>}
           {(!selection.game.custom || selection.game.total > 0) && <a className="secondary-btn" href={gameTrophiesLink(selection.game.id)}><Icon name="trophy" /> {t("Ver todos os troféus")}</a>}
         </div>}
-        {trophies.length ? <TrophyList trophies={trophies} /> : selection.game.custom ? <p className="empty">{selection.game.trophyDuplicate ? "Linked trophy set is already shown on a real library game." : "Custom game slot (view-only)."}</p> : redesign && <p className="empty">{t("Lista de troféus indisponível para este jogo.")}</p>}
+        {trophies.length ? <TrophyList trophies={trophies} /> : selection.game.custom ? <p className="empty">{selection.game.linked_npwr ? "No trophy progress found for linked NPWR ID." : "Custom game slot (view-only)."}</p> : redesign && <p className="empty">{t("Lista de troféus indisponível para este jogo.")}</p>}
       </div>
     </>}
   </dialog>;
@@ -399,7 +428,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   if (page === "trofeus") trophyGameFilter.current = gameFilter;
   const isUnlinked = gameFilter === "_unlinked";
   const requestedGame = live && page === "galeria"
-    ? (isUnlinked ? "_unlinked" : gameFilter !== "all" && games.some(game => game.id === gameFilter && !game.custom) ? gameFilter : "")
+    ? (isUnlinked ? "_unlinked" : gameFilter !== "all" && games.some(game => game.id === gameFilter) ? gameFilter : "")
     : "";
   const album=useAlbumMedia(requestedGame,isUnlinked?[]:captures,!!requestedGame,media==="video");
   const activeCaptures=requestedGame?album:undefined;
@@ -504,13 +533,13 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         <p className="game-time"><Icon name="clock" />{hoursLabel(openedGame, language, t)}{openedGame.playtimeOverridden ? " (edited)" : ""}</p>
         <PlaytimeEditor game={openedGame} live={live && !demo} onSaved={onCatalogRefresh} />
         <Progress game={openedGame} percent />
-        {(!openedGame.custom || (openedGame.total > 0 && !openedGame.trophyDuplicate)) && <div className="game-page-actions">
+        {(!openedGame.custom || openedGame.total > 0 || openedGame.linkedCaptureTitleId) && <div className="game-page-actions">
           {(!openedGame.custom || openedGame.total > 0) && <a className="primary" href={gameTrophiesLink(openedGame.id)}><Icon name="trophy" />{t("Ver todos os troféus")}</a>}
-          {!openedGame.custom && <a className="trophy-back" href={`#galeria?jogo=${encodeURIComponent(openedGame.id)}`}><Icon name="gallery" />{t("Ver mídias do jogo")}</a>}
+          {(!openedGame.custom || Boolean(openedGame.linkedCaptureTitleId)) && <a className="trophy-back" href={`#galeria?jogo=${encodeURIComponent(openedGame.id)}`}><Icon name="gallery" />{t("Ver mídias do jogo")}</a>}
         </div>}
-        {openedGame.custom && !(openedGame.total > 0 && !openedGame.trophyDuplicate)
-          ? <p className="empty">{openedGame.trophyDuplicate ? "Linked trophy set is already shown on a real library game." : "Custom game slot (view-only)."}</p>
-          : <TrophyBreakdown trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} />}
+        {openedGame.custom && !(openedGame.total > 0) && !openedGame.trophyCounts
+          ? <p className="empty">{openedGame.linked_npwr ? "No trophy progress found for linked NPWR ID." : "Custom game slot (view-only)."}</p>
+          : <TrophyBreakdown trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} counts={openedGame.trophyCounts} />}
       </article> : <p className="empty">{t("Nenhum jogo encontrado. Tente outro nome.")}</p>)}
       {visited.has("inicio") && <div hidden={page !== "inicio"}>
         {redesign

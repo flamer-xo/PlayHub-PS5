@@ -15,6 +15,7 @@ export interface CustomGameSlot {
   minutes?: number;
   linked_npwr?: string;
   trophyNpwrId?: string;
+  linkedCaptureTitleId?: string;
   updatedAt?: string;
 }
 
@@ -31,6 +32,21 @@ interface TrophySetInfo {
   formatUnsupported: boolean;
 }
 
+interface ConsoleTitleInfo {
+  titleId: string;
+  title: string;
+  platform: "PS5" | "PS4";
+  npwrId: string;
+  npwrPlatform?: "PS5" | "PS4";
+  hasCaptures: boolean;
+  hasIcon: boolean;
+  hasBackground: boolean;
+  inLibrary: boolean;
+  earned: number;
+  total: number;
+  platinum: boolean;
+}
+
 interface CustomGameStore {
   schemaVersion: number;
   updatedAt?: string;
@@ -38,6 +54,7 @@ interface CustomGameStore {
 }
 
 interface Draft {
+  originalTitleId: string;
   title: string;
   platform: "PS5" | "PS4";
   genre: string;
@@ -46,9 +63,11 @@ interface Draft {
   hours: string;
   mins: string;
   linkedNpwr: string;
+  linkedCaptureTitleId: string;
 }
 
 const emptyDraft: Draft = {
+  originalTitleId: "",
   title: "",
   platform: "PS5",
   genre: "",
@@ -57,10 +76,12 @@ const emptyDraft: Draft = {
   hours: "0",
   mins: "0",
   linkedNpwr: "",
+  linkedCaptureTitleId: "",
 };
 
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const NPWR_RE = /^NPWR\d{5}_\d{2}$/;
+const TITLE_ID_RE = /^(PPSA|CUSA)\d{5}$/;
 
 function formatMinutes(total?: number): string {
   const m = Math.max(0, Math.round(total ?? 0));
@@ -107,6 +128,7 @@ async function resizeImage(file: File, maxW: number, maxH: number, keepPng: bool
 export function CustomGamesManager({ live, onChanged }: { live: boolean; onChanged: () => void }) {
   const [slots, setSlots] = useState<CustomGameSlot[]>([]);
   const [trophySets, setTrophySets] = useState<TrophySetInfo[]>([]);
+  const [consoleTitles, setConsoleTitles] = useState<ConsoleTitleInfo[]>([]);
   const [loading, setLoading] = useState(live);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -125,9 +147,10 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     setLoading(true);
     setError("");
     try {
-      const [gamesRes, setsRes] = await Promise.all([
+      const [gamesRes, setsRes, titlesRes] = await Promise.all([
         observedFetch("/api/custom-games", { cache: "no-store" }, "custom-games-list"),
         observedFetch("/api/trophy-sets", { cache: "no-store" }, "trophy-sets-list").catch(() => null),
+        observedFetch("/api/console-titles", { cache: "no-store" }, "console-titles-list").catch(() => null),
       ]);
       if (!gamesRes.ok) throw new Error(`HTTP ${gamesRes.status}`);
       const data: CustomGameStore = await gamesRes.json();
@@ -135,6 +158,10 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
       if (setsRes && setsRes.ok) {
         const sdata: { sets?: TrophySetInfo[] } = await setsRes.json();
         setTrophySets(Array.isArray(sdata.sets) ? sdata.sets : []);
+      }
+      if (titlesRes && titlesRes.ok) {
+        const tdata: { titles?: ConsoleTitleInfo[] } = await titlesRes.json();
+        setConsoleTitles(Array.isArray(tdata.titles) ? tdata.titles : []);
       }
       setRev(r => r + 1);
     } catch {
@@ -159,6 +186,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     const totalM = Math.max(0, Math.round(slot.minutes ?? 0));
     setEditingId(slot.id);
     setDraft({
+      originalTitleId: slot.linkedCaptureTitleId || "",
       title: slot.title,
       platform: slot.platform === "PS4" ? "PS4" : "PS5",
       genre: slot.genre ?? "",
@@ -167,11 +195,28 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
       hours: String(Math.floor(totalM / 60)),
       mins: String(totalM % 60),
       linkedNpwr: slot.linked_npwr || slot.trophyNpwrId || "",
+      linkedCaptureTitleId: slot.linkedCaptureTitleId || "",
     });
     setCoverFile(null);
     setBgFile(null);
     setError("");
     setNotice("");
+  }
+
+  function applyOriginalTitle(titleId: string) {
+    const match = consoleTitles.find(item => item.titleId === titleId);
+    if (!match) {
+      setDraft({ ...draft, originalTitleId: titleId });
+      return;
+    }
+    setDraft({
+      ...draft,
+      originalTitleId: match.titleId,
+      title: draft.title.trim() ? draft.title : (match.title && match.title !== match.titleId ? match.title : draft.title),
+      platform: match.platform === "PS4" ? "PS4" : "PS5",
+      linkedNpwr: match.npwrId || draft.linkedNpwr,
+      linkedCaptureTitleId: match.titleId,
+    });
   }
 
   async function uploadAsset(id: string, kind: "cover" | "background", file: File) {
@@ -199,6 +244,11 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
       setError("Linked NPWR must match NPWR00000_00 or be empty.");
       return;
     }
+    const capId = draft.linkedCaptureTitleId.trim().toUpperCase();
+    if (capId && !TITLE_ID_RE.test(capId)) {
+      setError("Linked Capture Title ID must match PPSA00000 or CUSA00000, or be empty.");
+      return;
+    }
     const h = Math.max(0, parseInt(draft.hours || "0", 10) || 0);
     const m = Math.max(0, parseInt(draft.mins || "0", 10) || 0);
     const minutes = Math.min(6000000, h * 60 + m);
@@ -214,6 +264,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
         lastPlayed: draft.lastPlayed.trim(),
         minutes,
         linked_npwr: npwr,
+        linkedCaptureTitleId: capId,
       };
       const url = editingId ? `/api/custom-games/${encodeURIComponent(editingId)}` : "/api/custom-games";
       const response = await observedFetch(url, {
@@ -242,13 +293,15 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     setError("");
     setNotice("");
     try {
+      const matchingTitle = consoleTitles.find(t => t.npwrId === set.npwrId);
       const response = await observedFetch("/api/custom-games", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           title: set.title && set.title !== set.npwrId ? set.title : set.npwrId,
-          platform: "PS5",
+          platform: set.platform === "PS4" ? "PS4" : "PS5",
           linked_npwr: set.npwrId,
+          linkedCaptureTitleId: matchingTitle?.titleId ?? "",
         }),
       }, "custom-games-quick-create");
       if (!response.ok) throw new Error(`Create failed (${response.status})`);
@@ -343,8 +396,9 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     setter(file);
   };
 
-  const orphanPs5 = trophySets.filter(s => s.platform === "PS5" && !s.formatUnsupported && s.status === "unlinked");
-  const ps4Sets = trophySets.filter(s => s.platform === "PS4" || s.formatUnsupported);
+  const orphanSets = trophySets.filter(s => !s.formatUnsupported && s.status === "unlinked");
+  const unsupportedPs4Sets = trophySets.filter(s => s.platform === "PS4" && s.formatUnsupported);
+  const selectedConsoleTitle = consoleTitles.find(item => item.titleId === draft.originalTitleId);
 
   return (
     <section className="custom-panel" aria-label="Custom Games">
@@ -353,7 +407,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           <p className="eyebrow">Global storage · /data/trofy/</p>
           <h1>Custom Games</h1>
           <p className="custom-note">
-            Stored globally in <code>custom_games.json</code> and <code>custom_covers/</code> (FTP-compatible). Covers resize to 512×512 and backgrounds to 1280×720.
+            Stored globally in <code>custom_games.json</code> and <code>custom_covers/</code> (FTP-compatible). Covers resize to 512×512 and backgrounds to 1280×720. User screenshots can also live in <code>custom_gallery/&lt;CUSTID&gt;/</code>.
           </p>
         </div>
         {live && <button type="button" className="secondary-btn" disabled={busy || loading} onClick={() => void refresh()}>Refresh</button>}
@@ -366,6 +420,45 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
       {live && (
         <form className="custom-form" onSubmit={submit}>
           <h3>{editingId ? `Edit ${editingId}` : "Add Custom Game"}</h3>
+          <div className="custom-form-grid">
+            <label className="custom-field">
+              Original Title ID (console scan)
+              <select value={consoleTitles.some(t => t.titleId === draft.originalTitleId) ? draft.originalTitleId : ""}
+                disabled={busy}
+                onChange={e => applyOriginalTitle(e.target.value)}>
+                <option value="">Select discovered PPSA / CUSA title…</option>
+                {consoleTitles.map(item => {
+                  const flags = [
+                    item.npwrId ? `${item.npwrPlatform || item.platform} ${item.earned}/${item.total}` : "",
+                    item.hasCaptures ? "Captures" : "",
+                    item.hasIcon || item.hasBackground ? "Art" : "",
+                  ].filter(Boolean).join(" · ");
+                  return <option key={item.titleId} value={item.titleId}>
+                    {item.titleId} · {item.title}{flags ? ` · ${flags}` : ""}
+                  </option>;
+                })}
+              </select>
+            </label>
+            <label className="custom-field">
+              Linked Capture Title ID (optional)
+              <input type="text" maxLength={9} value={draft.linkedCaptureTitleId} disabled={busy}
+                onChange={e => setDraft({ ...draft, linkedCaptureTitleId: e.target.value.toUpperCase() })} placeholder="PPSA01411 / CUSA00000" />
+            </label>
+          </div>
+          {selectedConsoleTitle && (selectedConsoleTitle.hasIcon || selectedConsoleTitle.hasBackground) && (
+            <div className="custom-art-hint" style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "10px" }}>
+              {selectedConsoleTitle.hasIcon && (
+                <img src={`/api/title-art/${encodeURIComponent(selectedConsoleTitle.titleId)}/cover`} alt=""
+                  style={{ width: "44px", height: "44px", borderRadius: "8px", objectFit: "cover" }}
+                  onError={e => { e.currentTarget.hidden = true; }} />
+              )}
+              <small className="custom-note" style={{ margin: 0 }}>
+                System artwork detected for <code>{selectedConsoleTitle.titleId}</code>
+                {selectedConsoleTitle.npwrId ? ` · Trophy set ${selectedConsoleTitle.npwrId}` : ""}
+                {selectedConsoleTitle.hasCaptures ? " · Captures found" : ""}
+              </small>
+            </div>
+          )}
           <div className="custom-form-grid">
             <label className="custom-field">
               Title *
@@ -403,7 +496,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           </div>
           <div className="custom-form-grid">
             <label className="custom-field">
-              Link PS5 Trophy Set (read-only trophy2)
+              Link Trophy Set (PS5 trophy2 / PS4 read-only)
               <select value={trophySets.some(s => !s.formatUnsupported && s.npwrId === draft.linkedNpwr.toUpperCase()) ? draft.linkedNpwr.toUpperCase() : ""}
                 disabled={busy}
                 onChange={e => {
@@ -412,19 +505,20 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                   setDraft({
                     ...draft,
                     linkedNpwr: v,
+                    platform: match ? (match.platform === "PS4" ? "PS4" : "PS5") : draft.platform,
                     title: !draft.title && match && match.title !== match.npwrId ? match.title : draft.title,
                   });
                 }}>
                 <option value="">None / View-Only</option>
                 {trophySets.map((s, idx) => {
                   const tag = s.formatUnsupported
-                    ? "PS4 (read-only / coming soon)"
-                    : s.status === "library" ? `Already in Library (${s.matchedGameId})`
+                    ? "PS4 (encrypted / unavailable)"
+                    : s.status === "library" ? `In Library (${s.matchedGameId})`
                     : s.status === "custom" ? `Linked (${s.matchedGameId})`
                     : "Unlinked / Orphan";
                   const label = s.formatUnsupported
                     ? `${s.npwrId || "PS4 DB"} · ${tag}`
-                    : `${s.npwrId} · ${s.title} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
+                    : `${s.platform} · ${s.npwrId} · ${s.title} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
                   return <option key={`${s.npwrId || "db"}-${idx}`} value={s.npwrId} disabled={s.formatUnsupported}>{label}</option>;
                 })}
               </select>
@@ -457,20 +551,20 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
         </form>
       )}
 
-      {live && orphanPs5.length > 0 && (
+      {live && orphanSets.length > 0 && (
         <div className="custom-orphans">
-          <h3>Unlinked PS5 Trophy Sets ({orphanPs5.length})</h3>
-          {orphanPs5.map(s => (
+          <h3>Unlinked Trophy Sets ({orphanSets.length})</h3>
+          {orphanSets.map(s => (
             <div key={s.npwrId} className="custom-orphan-row">
-              <span><strong>{s.title}</strong> · <small>{s.npwrId} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
+              <span><strong>{s.title}</strong> · <small>{s.platform} · {s.npwrId} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
               <button type="button" className="secondary-btn" disabled={busy} onClick={() => void quickCreateFromSet(s)}>Create Slot</button>
             </div>
           ))}
         </div>
       )}
 
-      {live && ps4Sets.length > 0 && (
-        <p className="custom-note">Detected {ps4Sets.length} PS4 trophy folder(s): PS4 (read-only / coming soon).</p>
+      {live && unsupportedPs4Sets.length > 0 && (
+        <p className="custom-note">Detected {unsupportedPs4Sets.length} unreadable/encrypted PS4 trophy folder(s); skipped safely.</p>
       )}
 
       {loading ? <p className="empty">Loading custom games…</p> : !slots.length ? (
@@ -482,6 +576,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
             const coverSrc = slot.coverFile ? `/api/cover/${encodeURIComponent(slot.id)}?v=${ver}` : "";
             const bgSrc = slot.backgroundFile ? `/api/background/${encodeURIComponent(slot.id)}?v=${ver}` : "";
             const npwr = slot.linked_npwr || slot.trophyNpwrId || "";
+            const cap = slot.linkedCaptureTitleId || "";
             const ptime = formatMinutes(slot.minutes);
             return (
               <article key={slot.id} className="custom-row">
@@ -490,7 +585,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                 </div>
                 <div className="custom-meta">
                   <strong>{slot.title}</strong>
-                  <small>{slot.id} · {slot.platform}{ptime ? ` · ${ptime}` : ""}{npwr ? ` · ${npwr}` : ""}{slot.genre ? ` · ${slot.genre}` : ""}{slot.lastPlayed ? ` · ${slot.lastPlayed}` : ""}</small>
+                  <small>{slot.id} · {slot.platform}{ptime ? ` · ${ptime}` : ""}{npwr ? ` · ${npwr}` : ""}{cap ? ` · Cap:${cap}` : ""}{slot.genre ? ` · ${slot.genre}` : ""}{slot.lastPlayed ? ` · ${slot.lastPlayed}` : ""}</small>
                   {slot.description && <small>{slot.description}</small>}
                   {bgSrc && <img className="custom-bg-preview" src={bgSrc} alt="" onError={e => { e.currentTarget.hidden = true; }} />}
                 </div>

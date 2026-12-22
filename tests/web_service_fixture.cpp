@@ -81,6 +81,10 @@ std::string playtime_overrides_revision(){auto raw=contents("playtime_overrides.
 int set_playtime_override(const std::string&,std::int64_t minutes,bool reset,std::int64_t& out_minutes){out_minutes=reset?0:minutes;return 200;}
 std::string web_trophy_sets(const Roots&,unsigned){return "{\"sets\":[],\"partial\":false}";}
 std::string web_linked_trophies(const Roots&,unsigned,const std::string&,const std::string&){return "{}";}
+std::string web_console_titles(const Roots&,unsigned){return "{\"titles\":[],\"partial\":false}";}
+std::string web_custom_gallery(const Roots&,unsigned,const std::string&,std::size_t){return "{\"memories\":[]}";}
+std::string web_linked_capture_page(const Roots&,unsigned,const std::string&,const std::string&,const std::string&,const std::string&,const std::string&){return "{\"memories\":[],\"mediaMore\":false}";}
+std::string web_trophy_state_stamp(const Roots&,unsigned,const std::vector<std::string>&){return "";}
 int save_custom_media(const std::string& id,const std::string& kind,const unsigned char*,std::size_t size,std::string& out_filename){
     if(size>2*1024*1024)return 413;
     out_filename=id+(kind=="cover"?"_cover.png":"_bg.jpg");

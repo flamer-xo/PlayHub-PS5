@@ -23,6 +23,10 @@ export interface Game {
   playtimeOverridden?: boolean;
   hasTrophies?: boolean;
   trophyDuplicate?: boolean;
+  platinum?: boolean;
+  hiddenCount?: number;
+  trophyCounts?: { platinum: number; gold: number; silver: number; bronze: number };
+  linkedCaptureTitleId?: string;
 }
 export interface Trophy {
   id: string;
@@ -32,6 +36,7 @@ export interface Trophy {
   tier: Tier;
   earned: boolean;
   stateKnown?: boolean;
+  hidden?: boolean;
   icon?: string;
 }
 export interface Memory {

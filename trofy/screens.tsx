@@ -378,7 +378,7 @@ function LocalGallery({p,s,game,show,onAlbums,onDetailEntry}: ScreenProps & {gam
   const [position,setPosition]=useState(saved??{cursors:[""],batch:0,page:0});
   useEffect(()=>setPosition(galleryPositions.get(key)??{cursors:[""],batch:0,page:0}),[key]);
   useEffect(()=>{if(key){galleryPositions.delete(key);galleryPositions.set(key,position);while(galleryPositions.size>48)galleryPositions.delete(galleryPositions.keys().next().value!);}},[key,position]);
-  const response=useCollectionPage("media",key,position.cursors[position.batch]??"",!!key&&!chosen.custom&&s.mode==="live");
+  const response=useCollectionPage("media",key,position.cursors[position.batch]??"",!!key&&s.mode==="live");
   const rows=s.mode==="live"?response.value?.memories??[]:s.memories.filter(m=>m.gameId===key);
   const list=rows.slice(position.page*2,position.page*2+2);
   const firstKey=list[0]?`memory-${list[0].id}`:null;
@@ -412,7 +412,7 @@ function LocalGallery({p,s,game,show,onAlbums,onDetailEntry}: ScreenProps & {gam
       <Label color={p.muted}>Página {position.batch*6+position.page+1}</Label>
       <Button p={p} focusKey={onDetailEntry?"detail-memory-next":undefined} focusable={!onDetailEntry||canNext} nextFocusUp={onDetailEntry?firstKey??"detail-Memórias":undefined} onPress={next}><Label color={p.accent}>Próxima</Label><Icon name="right" color={p.accent}/></Button>
     </View>
-    {(chosen.custom||response.value||s.mode!=="live")&&!rows.length?<Label color={p.muted} style={{marginTop:24}}>Nenhuma captura acessível para este jogo e perfil.</Label>:null}
+    {(response.value||s.mode!=="live")&&!rows.length?<Label color={p.muted} style={{marginTop:24}}>Nenhuma captura acessível para este jogo e perfil.</Label>:null}
     {response.error?<Label color={p.muted} style={{marginTop:24}}>Não foi possível consultar esta página de capturas.</Label>:null}
   </FocusScope>;
 }
@@ -435,7 +435,7 @@ function RecentGallery({p,s,show}:ScreenProps){
  useLayoutEffect(()=>{if(target.current!==null&&rows[target.current]){focus(`memory-${rows[target.current].id}`);target.current=null;}},[start,rows.length,focus]);
  useNavigationEvents(e=>{if(e.type==="action"&&!e.handled&&(e.action==="r2"||e.action==="l2"))move(e.action==="r2"?6:-6);if((e.type==="move"||e.type==="blocked")&&focusedKey?.startsWith("memory-")){if(e.direction==="down")move(3);if(e.direction==="up")move(-3);}});
  return <FocusScope autoFocus={false} onAction={(a:string)=>{if(a==="r2"||a==="l2"){move(a==="r2"?6:-6);return true;}if(focusedKey?.startsWith("memory-")){if(a==="down"||a==="up"){move(a==="down"?3:-3);return true;}}return false;}}>
-  {s.mode==="live"?s.games.slice(batch*4,batch*4+4).filter(g=>!g.custom).map(g=><RecentMediaSource key={g.id} id={g.id} receive={receive}/>):null}
+  {s.mode==="live"?s.games.slice(batch*4,batch*4+4).map(g=><RecentMediaSource key={g.id} id={g.id} receive={receive}/>):null}
   <Title p={p}>Sua galeria</Title><Label color={p.muted}>Capturas e clipes recentes · ↓ Navegar · L2 / R2 Rolar</Label>
   <View style={{flexDirection:"row",flexWrap:"wrap",gap:14,marginTop:18}}>
    {list.map((m,i)=><View key={m.id} onFocus={()=>setOffset(start+i)}><MemoryTile memory={m} onFocus={()=>setOffset(start+i)} p={p} width={422} height={160} onPress={()=>show(m,list)} navigation={{nextFocusUp:`memory-${m.id}`,nextFocusDown:`memory-${m.id}`,nextFocusLeft:`memory-${list[i%3?i-1:i].id}`,nextFocusRight:`memory-${list[i%3<2&&i+1<list.length?i+1:i].id}`}}/></View>)}

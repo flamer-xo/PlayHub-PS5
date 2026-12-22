@@ -29,7 +29,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,index,setIndex,filter,
   return ()=>onPhotoVisibilityChange?.(false);
  },[photoVisible,onPhotoVisibilityChange]);
  const [holdProgress,setHoldProgress]=useState<number|null>(null);
- const platinum=new Set(s.trophies.filter(t=>t.tier==="platinum"&&t.earned&&t.stateKnown!==false).map(t=>t.gameId));
+ const platinum=new Set([...s.trophies.filter(t=>t.tier==="platinum"&&t.earned&&t.stateKnown!==false).map(t=>t.gameId),...s.games.filter(g=>g.platinum===true).map(g=>g.id)]);
  const list=s.games.filter(g=>(!filter||platinum.has(g.id))&&normalized(g.title).includes(normalized(query)));
  const pos=Math.max(0,Math.min(index,list.length-1)),current=list[pos];
  const detail=useCollectionPage("game",current?.id??"","",s.mode==="live"&&(!current?.custom||current.hasTrophies===true)&&current?.detailLoaded===false);

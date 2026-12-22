@@ -22,6 +22,12 @@ std::string web_unlinked_captures(const Roots&,unsigned,const std::set<std::stri
                                   const std::string&,std::size_t limit=36);
 std::string web_trophy_sets(const Roots&,unsigned);
 std::string web_linked_trophies(const Roots&,unsigned,const std::string& npwr,const std::string& game_id);
+std::string web_console_titles(const Roots&,unsigned);
+std::string web_custom_gallery(const Roots&,unsigned,const std::string& cust_id,std::size_t limit=36);
+std::string web_linked_capture_page(const Roots&,unsigned,const std::string& cust_id,
+                                    const std::string& linked_title_id,const std::string& cursor,
+                                    const std::string& binding,const std::string& trophies);
+std::string web_trophy_state_stamp(const Roots&,unsigned,const std::vector<std::string>& npwrs);
 #endif
 struct PageRequest {std::string game,kind,cursor;};
 std::string collect(const Roots&, unsigned profile, std::atomic<bool>& cancel, int budget_ms, const PageRequest& = {});

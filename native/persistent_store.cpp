@@ -217,6 +217,8 @@ CatalogJson normalize_custom_entry(const CatalogJson& raw,unsigned fallback_orde
     if(!valid_npwr_str(npwr))npwr.clear();
     auto linked=raw.value("linkedTitleId",std::string{});
     if(!real_catalog_title(linked))linked.clear();
+    auto linked_capture=raw.value("linkedCaptureTitleId",std::string{});
+    if(!real_catalog_title(linked_capture))linked_capture.clear();
     std::int64_t minutes=0;
     if(raw.contains("minutes")&&raw["minutes"].is_number_integer()){
         auto m=raw["minutes"].get<std::int64_t>();
@@ -227,6 +229,7 @@ CatalogJson normalize_custom_entry(const CatalogJson& raw,unsigned fallback_orde
         {"order",order},{"minutes",minutes},{"lastPlayed",last_played},
         {"coverFile",cover_file},{"backgroundFile",bg_file},
         {"linked_npwr",npwr},{"linkedTitleId",linked},
+        {"linkedCaptureTitleId",linked_capture},
         {"createdAt",raw.value("createdAt",std::string{})},
         {"updatedAt",raw.value("updatedAt",std::string{})}
     };
@@ -452,6 +455,8 @@ int create_custom_game(const std::string& body_json,std::string& out_game_json){
     auto npwr=input.value("linked_npwr",std::string{});
     if(npwr.empty())npwr=input.value("trophyNpwrId",std::string{});
     if(!npwr.empty()&&!valid_npwr_str(npwr))return 400;
+    auto linked_capture=input.value("linkedCaptureTitleId",std::string{});
+    if(!linked_capture.empty()&&!real_catalog_title(linked_capture))return 400;
     std::int64_t minutes=0;
     if(input.contains("minutes")&&input["minutes"].is_number_integer()){
         auto m=input["minutes"].get<std::int64_t>();
@@ -466,6 +471,7 @@ int create_custom_game(const std::string& body_json,std::string& out_game_json){
         {"order",max_order},{"minutes",minutes},{"lastPlayed",last_played},
         {"coverFile",""},{"backgroundFile",""},
         {"linked_npwr",npwr},{"linkedTitleId",""},
+        {"linkedCaptureTitleId",linked_capture},
         {"createdAt",ts},{"updatedAt",ts}
     };
     store["games"].push_back(entry);
@@ -512,6 +518,11 @@ int update_custom_game(const std::string& id,const std::string& body_json,std::s
             auto npwr=input.contains("linked_npwr")&&input["linked_npwr"].is_string()?input["linked_npwr"].get<std::string>():input["trophyNpwrId"].get<std::string>();
             if(!npwr.empty()&&!valid_npwr_str(npwr))return 400;
             g["linked_npwr"]=npwr;
+        }
+        if(input.contains("linkedCaptureTitleId")&&input["linkedCaptureTitleId"].is_string()){
+            auto cap=input["linkedCaptureTitleId"].get<std::string>();
+            if(!cap.empty()&&!real_catalog_title(cap))return 400;
+            g["linkedCaptureTitleId"]=cap;
         }
         if(input.contains("clearCover")&&input["clearCover"].is_boolean()&&input["clearCover"].get<bool>()){
             auto old=g.value("coverFile",std::string{});
