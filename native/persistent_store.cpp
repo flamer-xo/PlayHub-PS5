@@ -82,7 +82,10 @@ void remember_revisions(unsigned profile,const CatalogJson& j){
   if(g.value("historical",false)||revision.empty()||revision=="absent")hash=0;else for(unsigned char byte:revision){hash^=byte;hash*=1099511628211ULL;}values[g.value("id","")]=hash;}
 }
 constexpr std::size_t index_limit=4*1024*1024,disk_limit=256*1024*1024;
-constexpr std::size_t custom_json_limit=1024*1024,custom_media_upload_limit=2*1024*1024,custom_media_disk_limit=4*1024*1024,custom_covers_quota=128*1024*1024;
+constexpr std::size_t custom_json_limit=1024*1024,custom_media_disk_limit=4*1024*1024;
+#ifdef TROFY_WEB_HELPER
+constexpr std::size_t custom_media_upload_limit=2*1024*1024,custom_covers_quota=128*1024*1024;
+#endif
 constexpr unsigned custom_games_max=256;
 std::string disk_diagnostic="CACHE:UNINITIALIZED";
 struct FD {int value=-1;explicit FD(int v=-1):value(v){}~FD(){if(value>=0)close(value);}FD(const FD&)=delete;FD& operator=(const FD&)=delete;};
@@ -294,6 +297,7 @@ bool write_custom_store_locked(CatalogJson& store){
     if(root.value<0)return false;
     return write_fd_slot(root.value,"custom_games.json",bytes.data(),bytes.size(),nullptr,0,disk_limit);
 }
+#ifdef TROFY_WEB_HELPER
 std::string next_custom_id(const CatalogJson& store){
     std::set<std::string> used;
     for(const auto& g:store["games"])if(g.is_object()&&g.contains("id")&&g["id"].is_string())used.insert(g["id"].get<std::string>());
@@ -303,6 +307,7 @@ std::string next_custom_id(const CatalogJson& store){
     }
     return {};
 }
+#endif
 CatalogJson catalog(unsigned profile){auto b=read_slot(profile,"index.json",index_limit);if(b.empty())return {};auto j=parse_catalog(std::string(b.begin(),b.end()));if(!valid_catalog(j)||j.value("cacheProfile",0u)!=profile)return {};remember_revisions(profile,j);return j;}
 std::uint64_t artwork_revision(unsigned profile,const std::string& title){if(!artwork_revisions.contains(profile))(void)catalog(profile);return artwork_revisions[profile][title];}
 }
