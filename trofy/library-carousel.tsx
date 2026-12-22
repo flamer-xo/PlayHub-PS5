@@ -17,7 +17,7 @@ import type {ScreenProps} from "./screens";
 import {useCollectionPage} from "./collection-pages";
 import {ArtworkActivity,prefetchArtwork,useOriginalArtState} from "./original-art";
 type Props=ScreenProps&{onPhotoVisibilityChange?:(visible:boolean)=>void;index:number;setIndex:(i:number)=>void;filter:boolean;setFilter:(value:boolean)=>void;query:string;clearQuery:()=>void;search:()=>void;openTrophies:(g:Game)=>void};
-export function LibraryCarousel({p,s,go,open,openTrophies,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange,updateAvailable}:Props){
+export function LibraryCarousel({p,s,go,open,openTrophies,homeArt,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange,updateAvailable}:Props){
  const {focus,focusedKey}=useFocus();const {preferences,update}=useExperience();
  const [actions,setActions]=useState<Game|null>(null),[photo,setPhoto]=useState<Game|null>(null);
  const [spotlightGame,setSpotlightGame]=useState<Game|null>(null);
@@ -94,7 +94,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,index,setIndex,filter,
  }}>
   <Box w={1600} h={900} c={p.bg}>
    <ArtworkActivity active={!photo}>
-   {spotlightGame && !photo && !actions ? <GameBackdrop key={`spotlight-${spotlightGame.id}`} game={spotlightGame} p={p} /> : null}
+   {spotlightGame && !photo && !actions && !(spotlightGame.id === s.games[0]?.id && !homeArt?.wallpaper) ? <GameBackdrop key={`spotlight-${spotlightGame.id}`} game={spotlightGame} p={p} cachedSource={spotlightGame.id === s.games[0]?.id && homeArt?.wallpaper ? homeArt.source : undefined} /> : null}
    <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"} updateAvailable={updateAvailable}/>
    <Box x={180} y={100} w={600}><Label size={39} bold color={p.ink}>Sua biblioteca</Label><Label size={18} color={p.muted} style={{marginTop:5}}>{list.length} jogos{query?` · “${query}”`:""}</Label></Box>
    <Box x={1044} y={129} w={450}><View style={{flexDirection:"row",gap:14}}>
