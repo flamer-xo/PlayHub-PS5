@@ -13,33 +13,10 @@ import { art } from "./art";
 import { perimeterPath } from "./visual-geometry";
 import type { Game, Memory, Tier, Trophy } from "./model";
 import { hours, percent, complete, gameHours, trophyCount, playedDate } from "./model";
-export const palettes = {
-  blue: {
-    bg: "#F4F6F8",
-    card: "#FFFFFF",
-    ink: "#111923",
-    muted: "#596573",
-    side: "#112236",
-    sideText: "#B7C9DD",
-    accent: "#0864F7",
-    soft: "#E9EFF5",
-    line: "#D9E0E8",
-    banner: "#DCEAFE",
-  },
-  night: {
-    bg: "#000000",
-    card: "#111317",
-    ink: "#EFF5F7",
-    muted: "#A9BCC8",
-    side: "#0D171E",
-    sideText: "#B4C8D2",
-    accent: "#5799FF",
-    soft: "#1B2028",
-    line: "#303640",
-    banner: "#25434D",
-  },
-};
-export type Colors = typeof palettes.blue;
+import { tvThemes, type ThemePalette } from "./themes";
+export { tvThemes, themeList, type ThemeId, type ThemePalette } from "./themes";
+export const palettes = { ...tvThemes, night: tvThemes.oled };
+export type Colors = ThemePalette;
 export const tierLabels: Record<Tier, string> = {
   platinum: "Platina",
   gold: "Ouro",
@@ -598,7 +575,8 @@ export function GameBackdrop({ game, p, cachedSource }: { game: Game; p: Colors;
   if (!source) return null;
   return <Box w={1600} h={900}>
     <Image source={source} resizeMode="cover" style={{ width: 1600, height: 900 }} />
-    <Box w={1600} h={900} c={p.bg === palettes.blue.bg ? "#F4F6F8E8" : "#000000EB"} />
+    <Box w={1600} h={900} c={p.backdropScrim} />
+    <Box y={520} w={1600} h={380} c={p.isLight ? "#F4F6F8C0" : "#00000080"} />
   </Box>;
 }
 export function MediaBackdrop({ memory }: { memory: Memory }) {

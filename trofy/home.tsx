@@ -33,6 +33,30 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   const homeSnapshot = {...s,trophies:[...(latestDetails.value?.trophies.filter(t => visibleIds.has(t.gameId))??[]),...s.trophies]};
   const trophy = highlightedTrophy(homeSnapshot);
   const source = homeArt?.source;
+  const visibleGames = s.games;
+  const dedupedTrophies = homeSnapshot.trophies.filter(t => visibleIds.has(t.gameId) && t.earned && t.stateKnown !== false);
+  const nonDupIds = new Set(visibleGames.filter(g => !g.trophyDuplicate).map(g => g.id));
+  const tierTotals = {
+    platinum: new Set(dedupedTrophies.filter(t => nonDupIds.has(t.gameId) && t.tier === "platinum").map(t => t.id)).size,
+    gold: new Set(dedupedTrophies.filter(t => nonDupIds.has(t.gameId) && t.tier === "gold").map(t => t.id)).size,
+    silver: new Set(dedupedTrophies.filter(t => nonDupIds.has(t.gameId) && t.tier === "silver").map(t => t.id)).size,
+    bronze: new Set(dedupedTrophies.filter(t => nonDupIds.has(t.gameId) && t.tier === "bronze").map(t => t.id)).size,
+  };
+  const useCountsFallback = tierTotals.platinum + tierTotals.gold + tierTotals.silver + tierTotals.bronze === 0;
+  const wrappedTiers = useCountsFallback ? visibleGames.reduce((acc, g) => {
+    if (g.trophyDuplicate || !g.trophyCounts) return acc;
+    return {
+      platinum: acc.platinum + (g.trophyCounts.platinum || 0),
+      gold: acc.gold + (g.trophyCounts.gold || 0),
+      silver: acc.silver + (g.trophyCounts.silver || 0),
+      bronze: acc.bronze + (g.trophyCounts.bronze || 0),
+    };
+  }, { platinum: 0, gold: 0, silver: 0, bronze: 0 }) : tierTotals;
+  const gamesWithTrophies = visibleGames.filter(g => !g.trophyDuplicate && g.total > 0);
+  const avgCompletion = gamesWithTrophies.length
+    ? Math.round(gamesWithTrophies.reduce((sum, g) => sum + percent(g), 0) / gamesWithTrophies.length)
+    : 0;
+  const topPlayed = [...visibleGames].sort((a, b) => (b.timeKnown === false ? 0 : b.minutes) - (a.timeKnown === false ? 0 : a.minutes))[0];
   if (!latest) return <Box x={155} y={180}><Empty p={p} title={s.mode==="unavailable"?"Sua história começa aqui":"Nenhum jogo na sua coleção"} subtitle={s.mode==="unavailable"?"Os dados locais não estão disponíveis nesta sessão. Consulte o diagnóstico de leitura.":"Jogos ocultos podem ser restaurados nas configurações."} action="Configurações" onAction={()=>go("settings")} /></Box>;
   return <>
     <Box w={602} h={654} c={p.side} style={{ overflow: "hidden" }}>
@@ -57,8 +81,27 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
         <View style={{ width: 1, height: 26, backgroundColor: p.line, marginLeft: 12, marginRight: 12 }} />
         <Icon name="trophy" color={p.muted} /><Label size={22} color={p.ink}>{trophyCount(latest)}</Label>
       </View>
-      <View style={{ marginTop: 18 }}><Progress p={p} width={524} value={percent(latest)} /></View>
-      <Button p={p} primary focusKey="home-record" onPress={() => open(latest)} label="Ver registro do último jogo" style={{ marginTop: 26, width: 278, height: 57, borderRadius: 13, justifyContent: "center", gap: 16 }}><Icon name="arrow" color="#FFFFFF" /><Label size={21} bold color="#FFFFFF">Ver registro</Label></Button>
+      <View style={{ marginTop: 18 }}><Progress p={p} width={596} value={percent(latest)} /></View>
+      <Button p={p} primary focusKey="home-record" onPress={() => open(latest)} label="Ver registro do último jogo" style={{ marginTop: 26, width: 274, height: 57, borderRadius: 13, justifyContent: "center", gap: 14 }}><Icon name="arrow" color={p.onAccent} /><Label size={20} bold color={p.onAccent}>Ver registro</Label></Button>
+    </Box>
+    <Box x={868} y={494} w={326} h={112} c={p.card} style={{ borderWidth: 1, borderColor: p.line, borderRadius: 14, padding: 12 }}>
+      <Button p={p} onPress={() => { playSectionTone(cue.record); go("stats"); }} label="Wrapped Stats" style={{ width: 302, height: 88, padding: 0, flexDirection: "column", alignItems: "stretch", justifyContent: "space-between", gap: 4, borderWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+          <Label translate={false} size={11} bold color={p.accent} style={{ letterSpacing: 1.4 }}>WRAPPED STATS</Label>
+          <Label translate={false} size={12} bold color={p.ink}>{gamesWithTrophies.length ? `${avgCompletion}% avg` : "—"}</Label>
+        </View>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          {(["platinum", "gold", "silver", "bronze"] as const).map(tier => (
+            <View key={tier} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              <Icon name="trophy" size={14} color={tierColor[tier]} />
+              <Label translate={false} size={15} bold color={p.ink}>{wrappedTiers[tier]}</Label>
+            </View>
+          ))}
+        </View>
+        <Label translate={false} size={12} color={p.muted} lines={1}>
+          {topPlayed ? `#1 ${topPlayed.title} · ${gameHours(topPlayed)}` : `${visibleGames.length} games tracked`}
+        </Label>
+      </Button>
     </Box>
     <Box x={1218} y={208} w={336} h={380} c={p.soft} style={{ borderRadius: 20 }}>
       {trophy ? <Button p={p} onPress={() => inspect(trophy)} label={`Ver conquista: ${trophy.title}`} style={{ width: 336, height: 380, padding: 20, flexDirection: "column", justifyContent: "center", gap: 7, borderRadius: 20 }}>

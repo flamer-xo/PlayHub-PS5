@@ -13,6 +13,7 @@ import {WebSettings} from "./web-settings";
 import {UpdateSettings} from "./update-settings";
 import {useAppUpdate,type AppUpdateController} from "./update";
 import {LanguageFlag} from "./language-flags";
+import {themeList} from "./themes";
 const appVersion=config.version.split(".").map(Number).join(".");
 const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["hidden","Jogos ocultos","eyeOff"],["telegram","Telegram","telegram"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
@@ -193,24 +194,61 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
    </Box>
   </Panel>}
   {section==="interface"&&<Panel w={998} h={585} p={p}>
-   <Box x={26} y={24} w={946}>
-    <Label size={27} bold color={p.ink}>Interface</Label>
-    <View style={{marginTop:24,gap:12}}>
-     {(preferences.soundEnabled?[0,116,232,348]:[0,116,232]).map(y=><Box key={y} y={y} w={946} h={104} c={p.bg} style={{borderRadius:10,borderWidth:1,borderColor:p.line}}/>)}
-     <Slide rect={{x:0,y:focusedKey==="settings-holiday"?(preferences.soundEnabled?348:232):focusedKey==="settings-volume"?232:focusedKey==="settings-sound"?116:0,width:946,height:104}} radius={10} color={p.accent} layer={1} visible={focusedKey==="settings-reduced-motion"||focusedKey==="settings-sound"||focusedKey==="settings-volume"||focusedKey==="settings-holiday"}/>
-     <SettingToggle p={p} id="settings-reduced-motion" icon="image" title="Reduzir animações" description="Diminui o movimento do teclado e da tela de abertura."
-      enabled={!preferences.motion} change={()=>update({motion:!preferences.motion})} section="interface" down="settings-sound"/>
-     <SettingToggle p={p} id="settings-sound" icon="activity" title="Sons do aplicativo" description="Retorno sonoro ao navegar, abrir e voltar no aplicativo."
-      enabled={preferences.soundEnabled} change={()=>{
-       const next=!preferences.soundEnabled;
-       setFeedbackVolume(next,preferences.soundVolume);
-       update({soundEnabled:next});
-       if(next)playSectionTone(3);
-      }} section="interface" up="settings-reduced-motion" down={preferences.soundEnabled?"settings-volume":"settings-holiday"}/>
-     {preferences.soundEnabled?<VolumeRow p={p} level={preferences.soundVolume} onPress={()=>playSectionTone(3)}/>:null}
-     <SettingToggle p={p} id="settings-holiday" icon="bookmark" title="Tema de Natal" description="Neve caindo e gorro de Papai Noel na tela inicial."
-      enabled={preferences.holidayTheme} change={()=>update({holidayTheme:!preferences.holidayTheme,holidayNoticeSeen:true})} section="interface" up={preferences.soundEnabled?"settings-volume":"settings-sound"} down="settings-holiday"/>
+   <Box x={26} y={18} w={946}>
+    <Label size={26} bold color={p.ink}>Interface</Label>
+    <Label size={14} color={p.muted} style={{marginTop:10,marginBottom:6}}>Tema</Label>
+    <View style={{position:"relative",width:946,height:98}}>
+     {themeList.map((theme,index)=>{
+      const row=Math.floor(index/5),col=index%5;
+      const chosen=preferences.theme===theme.id;
+      const id="settings-theme-"+theme.id;
+      const active=focusedKey===id;
+      const up=row>0?"settings-theme-"+themeList[index-5].id:id;
+      const down=row===0?"settings-theme-"+themeList[index+5].id:"settings-reduced-motion";
+      const left=col>0?"settings-theme-"+themeList[index-1].id:"settings-interface";
+      const right=col<4?"settings-theme-"+themeList[index+1].id:id;
+      return <Box key={theme.id} x={col*191} y={row*52} w={182} h={44}>
+       <Button p={p} focusKey={id} label={theme.name} onPress={()=>{playTone(cue.key);update({theme:theme.id});}}
+        nextFocusLeft={left} nextFocusRight={right} nextFocusUp={up} nextFocusDown={down}
+        style={{
+         width:182,height:44,paddingTop:0,paddingBottom:0,paddingLeft:10,paddingRight:8,
+         borderRadius:10,gap:8,
+         backgroundColor:active?p.accent:chosen?p.soft:p.bg,
+         borderWidth:chosen||active?2:1,
+         borderColor:active?"#FFFFFF":chosen?p.accent:p.line,
+        }}>
+        <View style={{width:18,height:18,borderRadius:9,backgroundColor:theme.accent,borderWidth:2,borderColor:theme.bg}}/>
+        <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{theme.name}</Label>
+        {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+       </Button>
+      </Box>;
+     })}
     </View>
+    {(()=>{
+     const rowH=68,stride=76;
+     const rows=preferences.soundEnabled
+      ?["settings-reduced-motion","settings-sound","settings-volume","settings-holiday","settings-all-profiles"]
+      :["settings-reduced-motion","settings-sound","settings-holiday","settings-all-profiles"];
+     const focusedIdx=rows.indexOf(focusedKey??"");
+     return <View style={{marginTop:14,gap:8,position:"relative"}}>
+      {rows.map((r,i)=><Box key={r} y={i*stride} w={946} h={rowH} c={p.bg} style={{borderRadius:10,borderWidth:1,borderColor:p.line}}/>)}
+      <Slide rect={{x:0,y:Math.max(0,focusedIdx)*stride,width:946,height:rowH}} radius={10} color={p.accent} layer={1} visible={focusedIdx>=0}/>
+      <SettingToggle p={p} id="settings-reduced-motion" icon="image" title="Reduzir animações" description="Diminui o movimento do teclado e da tela de abertura."
+       enabled={!preferences.motion} change={()=>update({motion:!preferences.motion})} section="interface" up="settings-theme-ps2" down="settings-sound" rowHeight={rowH}/>
+      <SettingToggle p={p} id="settings-sound" icon="activity" title="Sons do aplicativo" description="Retorno sonoro ao navegar, abrir e voltar no aplicativo."
+       enabled={preferences.soundEnabled} change={()=>{
+        const next=!preferences.soundEnabled;
+        setFeedbackVolume(next,preferences.soundVolume);
+        update({soundEnabled:next});
+        if(next)playSectionTone(3);
+       }} section="interface" up="settings-reduced-motion" down={preferences.soundEnabled?"settings-volume":"settings-holiday"} rowHeight={rowH}/>
+      {preferences.soundEnabled?<VolumeRow p={p} level={preferences.soundVolume} onPress={()=>playSectionTone(3)} rowHeight={rowH}/>:null}
+      <SettingToggle p={p} id="settings-holiday" icon="bookmark" title="Tema de Natal" description="Neve caindo e gorro de Papai Noel na tela inicial."
+       enabled={preferences.holidayTheme} change={()=>update({holidayTheme:!preferences.holidayTheme,holidayNoticeSeen:true})} section="interface" up={preferences.soundEnabled?"settings-volume":"settings-sound"} down="settings-all-profiles" rowHeight={rowH}/>
+      <SettingToggle p={p} id="settings-all-profiles" icon="globe" title="Include captures & trophies from all local profiles" description="Scan hidden captures and read-only PS4 trophy DBs across local users."
+       enabled={preferences.includeAllProfiles} change={()=>update({includeAllProfiles:!preferences.includeAllProfiles})} section="interface" up="settings-holiday" down="settings-all-profiles" rowHeight={rowH}/>
+     </View>;
+    })()}
    </Box>
   </Panel>}
   {section==="telegram"&&<Panel w={998} h={585} p={p}>

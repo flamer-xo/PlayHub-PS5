@@ -63,6 +63,20 @@ inline std::string legacy_trophy_root_from_ps5(const std::string& ps5_states_roo
     return {};
 }
 
+inline std::string trophy_db_path_from_ps5(const std::string& ps5_states_root) {
+    auto root = legacy_trophy_root_from_ps5(ps5_states_root);
+    return root.empty() ? std::string{} : root + "/db/trophy_local.db";
+}
+
+inline std::string user_home_root_from_ps5(const std::string& ps5_states_root) {
+    const std::string suffix = "/trophy2/nobackup/data";
+    if (ps5_states_root.size() <= suffix.size() || !ps5_states_root.ends_with(suffix)) return {};
+    auto user_dir = ps5_states_root.substr(0, ps5_states_root.size() - suffix.size());
+    auto slash = user_dir.rfind('/');
+    if (slash == std::string::npos || slash == 0) return {};
+    return user_dir.substr(0, slash);
+}
+
 namespace detail {
 
 inline bool valid_npwr(const std::string& id) {
@@ -278,6 +292,60 @@ inline std::vector<unsigned char> extract_sfm_from_trp(const std::vector<unsigne
     return fallback;
 }
 
+inline std::vector<unsigned char> extract_icon_from_trp(const std::vector<unsigned char>& trp, int trophy_index, size_t max_bytes = 4 * 1024 * 1024) {
+    // Sony TROPHY.TRP header (64 bytes): magic 0xDCA24D00 (BE32).
+    if (trp.size() < 64 || trp.size() > 64 * 1024 * 1024) return {};
+    if (be32(trp.data()) != 0xDCA24D00u) return {};
+    const uint32_t version = be32(trp.data() + 4);
+    const uint64_t declared_size = be64(trp.data() + 8);
+    const uint32_t count = be32(trp.data() + 16);
+    const uint32_t entry_size = be32(trp.data() + 20);
+    if (version == 0 || version > 5 || declared_size != trp.size() || !count || count > 1024 || entry_size != 64) {
+        return {};
+    }
+    const size_t table_end = 64 + size_t(count) * 64;
+    if (table_end > trp.size()) return {};
+    std::string target_a, target_b;
+    if (trophy_index < 0) {
+        target_a = "ICON0.PNG";
+        target_b = "ICON0_00.PNG";
+    } else if (trophy_index < 1000) {
+        char buf_a[24]{}, buf_b[24]{};
+        std::snprintf(buf_a, sizeof buf_a, "TROP%03d.PNG", trophy_index);
+        std::snprintf(buf_b, sizeof buf_b, "TROP%04d.PNG", trophy_index);
+        target_a = buf_a;
+        target_b = buf_b;
+    } else {
+        return {};
+    }
+    std::vector<unsigned char> fallback;
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned char* r = trp.data() + 64 + size_t(i) * 64;
+        size_t len = 0;
+        while (len < 32 && r[len]) {
+            if (r[len] < 32 || r[len] > 126 || r[len] == '/' || r[len] == '\\') return {};
+            ++len;
+        }
+        if (!len) continue;
+        std::string name(reinterpret_cast<const char*>(r), len);
+        for (char& c : name) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        const uint64_t off = be64(r + 32);
+        const uint64_t sz = be64(r + 40);
+        if (off < table_end || off > trp.size() || sz > trp.size() - off || sz < 8 || sz > max_bytes) continue;
+        const unsigned char* bytes = trp.data() + off;
+        if (std::memcmp(bytes, "\x89PNG\r\n\x1a\n", 8) != 0) continue;
+        if (name == target_a) {
+            return std::vector<unsigned char>(bytes, bytes + sz);
+        }
+        if (name == target_b && fallback.empty()) {
+            fallback.assign(bytes, bytes + sz);
+        } else if (trophy_index < 0 && fallback.empty() && name.starts_with("ICON0") && name.ends_with(".PNG")) {
+            fallback.assign(bytes, bytes + sz);
+        }
+    }
+    return fallback;
+}
+
 struct UsrRecord {
     int earned = -1; // 0 locked, 1 earned, -1 unknown
     char grade = 0;  // 0 if unknown, else 'P'/'G'/'S'/'B'
@@ -398,29 +466,41 @@ inline const char* tier_name(char grade) {
 } // namespace detail
 
 template <class OpenFn>
+inline detail::SfmConfig load_sfm_config(OpenFn open_fn, const std::string& conf_root, const std::string& npwr) {
+    detail::SfmConfig sfm;
+    if (!detail::valid_npwr(npwr) || conf_root.empty()) return sfm;
+    auto dir = conf_root + "/" + npwr;
+    for (const char* name : {"TROPCONF.SFM", "TROP.SFM"}) {
+        auto raw = detail::read_bounded_file(open_fn, dir + "/" + name, 2 * 1024 * 1024);
+        if (!raw.empty()) {
+            sfm = detail::parse_sfm_xml(raw);
+            if (sfm.valid) return sfm;
+        }
+    }
+    auto trp = detail::read_bounded_file(open_fn, dir + "/TROPHY.TRP", 64 * 1024 * 1024);
+    if (!trp.empty()) {
+        auto extracted = detail::extract_sfm_from_trp(trp);
+        if (!extracted.empty()) sfm = detail::parse_sfm_xml(extracted);
+    }
+    return sfm;
+}
+
+template <class OpenFn>
+inline std::vector<unsigned char> read_trp_icon(OpenFn open_fn, const std::string& conf_root,
+                                                const std::string& npwr, int trophy_index) {
+    if (!detail::valid_npwr(npwr) || conf_root.empty()) return {};
+    auto trp = detail::read_bounded_file(open_fn, conf_root + "/" + npwr + "/TROPHY.TRP", 64 * 1024 * 1024);
+    if (trp.empty()) return {};
+    return detail::extract_icon_from_trp(trp, trophy_index);
+}
+
+template <class OpenFn>
 inline TrophySummary read_trophy_set(OpenFn open_fn, const std::string& conf_root, const std::string& data_root,
                                      const std::string& npwr, const std::string& game_id, bool need_trophies) {
     TrophySummary out;
     if (!detail::valid_npwr(npwr) || (conf_root.empty() && data_root.empty())) return out;
 
-    detail::SfmConfig sfm;
-    if (!conf_root.empty()) {
-        auto dir = conf_root + "/" + npwr;
-        for (const char* name : {"TROPCONF.SFM", "TROP.SFM"}) {
-            auto raw = detail::read_bounded_file(open_fn, dir + "/" + name, 2 * 1024 * 1024);
-            if (!raw.empty()) {
-                sfm = detail::parse_sfm_xml(raw);
-                if (sfm.valid) break;
-            }
-        }
-        if (!sfm.valid) {
-            auto trp = detail::read_bounded_file(open_fn, dir + "/TROPHY.TRP", 64 * 1024 * 1024);
-            if (!trp.empty()) {
-                auto extracted = detail::extract_sfm_from_trp(trp);
-                if (!extracted.empty()) sfm = detail::parse_sfm_xml(extracted);
-            }
-        }
-    }
+    detail::SfmConfig sfm = load_sfm_config(open_fn, conf_root, npwr);
 
     detail::UsrState usr;
     if (!data_root.empty()) {

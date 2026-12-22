@@ -41,7 +41,7 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr auto session_age=2h;
 constexpr std::size_t transfer_chunk=32768;
-constexpr char internal_status[]="TROFY-WEB-BETA/16";
+constexpr char internal_status[]="TROFY-WEB-BETA/17";
 std::mutex web_jxr;
 struct FD {
     int n=-1;
@@ -225,7 +225,16 @@ bool is_custom_upload_path(std::string_view path){
     auto rest=path.substr(prefix.size());
     if(rest.size()<10||!is_custom_id_sv(rest.substr(0,9)))return false;
     auto tail=rest.substr(9);
-    return tail=="/upload-cover"||tail=="/upload-background";
+    return tail=="/upload-cover"||tail=="/upload-background"||tail=="/upload-gallery";
+}
+bool is_backup_import_path(std::string_view method,std::string_view path){
+    return method=="POST"&&(path=="/api/backup/import"||path=="/api/backup/import?mode=merge"||path=="/api/backup/import?mode=replace");
+}
+bool is_simple_json_post(std::string_view method,std::string_view path){
+    return method=="POST"&&(path=="/api/preferences"||path=="/api/wrapped-profile");
+}
+bool is_avatar_upload_post(std::string_view method,std::string_view path){
+    return method=="POST"&&path=="/api/wrapped-avatar";
 }
 bool is_npwr_sv(std::string_view id){
     return id.size()==12&&id.starts_with("NPWR")&&id[9]=='_'&&id.find_first_not_of("0123456789",4)==9&&id.find_first_not_of("0123456789",10)==id.npos;
@@ -248,8 +257,10 @@ bool is_custom_json_post(std::string_view method,std::string_view path){
     return false;
 }
 std::uint64_t request_body_limit(std::string_view method,std::string_view path){
-    if(method=="POST"&&is_custom_upload_path(path))return 2*1024*1024;
-    if(is_custom_json_post(method,path)||is_playtime_post(method,path))return 65536;
+    if(is_backup_import_path(method,path))return 64ULL*1024*1024;
+    if(method=="POST"&&is_custom_upload_path(path))return path.ends_with("/upload-gallery")?4*1024*1024:2*1024*1024;
+    if(is_avatar_upload_post(method,path))return 2*1024*1024;
+    if(is_custom_json_post(method,path)||is_playtime_post(method,path)||is_simple_json_post(method,path))return 65536;
     return 128;
 }
 struct Request {
@@ -263,7 +274,7 @@ bool read_request(int socket,Request& out) {
     auto until=start+2s;
     std::string text;std::size_t body_start=0;std::uint64_t length=0;std::uint64_t max_body=128;
     while(Clock::now()<until&&( !text.empty() || Clock::now()<start+500ms )){
-        char buffer[8192];pollfd wait{socket,POLLIN,0};
+        char buffer[16384];pollfd wait{socket,POLLIN,0};
         if(poll(&wait,1,100)<=0)continue;
         auto count=recv(socket,buffer,sizeof buffer,MSG_DONTWAIT);
         if(count<0&&(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK))continue;
@@ -296,8 +307,8 @@ bool read_request(int socket,Request& out) {
                 if(length>max_body){out.too_large=true;return false;}
             }
             if(max_body>65536){
-                until=start+15s;
-                if(length<=2*1024*1024)text.reserve(std::min<std::size_t>(body_start+static_cast<std::size_t>(length),body_start+2*1024*1024));
+                until=max_body>4*1024*1024?start+90s:start+15s;
+                if(length<=max_body)text.reserve(std::min<std::size_t>(body_start+static_cast<std::size_t>(length),body_start+64*1024*1024));
             }
         }
         if(text.size()>=body_start+length){out.body=text.substr(body_start,static_cast<std::size_t>(length));return true;}
@@ -372,7 +383,7 @@ struct Catalog {
     bool ready=false;
 };
 Json browser_capture(Catalog& catalog,const Json& capture,std::map<std::string,std::string>& media,bool allow_unlinked=false) {
-    auto game=field(capture,"gameId",16),key=field(capture,"id",150);
+    auto game=field(capture,"gameId",16),key=field(capture,"id",240);
     const bool video=key.starts_with("video/");
     const bool custom_gal=key.starts_with("custom_gallery/");
     if((!catalog.games.contains(game)&&!(allow_unlinked&&game=="_unlinked"))||(!video&&!key.starts_with("photo/")&&!custom_gal))return nullptr;
@@ -875,8 +886,12 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     const bool rename_game=req.method=="POST"&&req.path.starts_with(title_path);
     const bool playtime_post=is_playtime_post(req.method,req.path);
     const bool custom_post=is_custom_json_post(req.method,req.path)||(is_custom_upload_path(req.path)&&req.method=="POST");
-    if((prepare||rename_game||playtime_post||custom_post)&&req.header("origin")!="http://"+authority){reply(fd,"403 Forbidden");return;}
-    if(!prepare&&!rename_game&&!playtime_post&&!custom_post&&req.method!="GET"&&req.method!="HEAD"){reply(fd,"405 Method Not Allowed");return;}
+    const bool simple_post=is_simple_json_post(req.method,req.path);
+    const bool avatar_post=is_avatar_upload_post(req.method,req.path);
+    const bool backup_import=is_backup_import_path(req.method,req.path);
+    const bool any_post=prepare||rename_game||playtime_post||custom_post||simple_post||avatar_post||backup_import;
+    if(any_post&&req.header("origin")!="http://"+authority){reply(fd,"403 Forbidden");return;}
+    if(!any_post&&req.method!="GET"&&req.method!="HEAD"){reply(fd,"405 Method Not Allowed");return;}
     const bool head=req.method=="HEAD";
     if(!req.path.starts_with("/api/")){
         for(std::size_t i=0;i<web_asset_count;i++){
@@ -890,8 +905,8 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     }
     const auto ticket_at=req.path.starts_with(download_path)?req.path.find("?ticket="):req.path.npos;
     const auto query=req.path.find('?');
-    const bool is_image_route=req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/preview/")||req.path.starts_with("/api/trophy/");
-    const bool valid_ver=query!=req.path.npos&&query+11==req.path.size()&&(req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/"))
+    const bool is_image_route=req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/preview/")||req.path.starts_with("/api/trophy/")||req.path.starts_with("/api/wrapped-avatar");
+    const bool valid_ver=query!=req.path.npos&&query+11==req.path.size()&&(req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/wrapped-avatar"))
         &&req.path.substr(query,3)=="?v="&&hex(std::string_view(req.path).substr(query+3),8);
     const bool image_retry=is_image_route&&(req.path.ends_with("?image_retry=1")||req.path.ends_with("?image_retry=2")||valid_ver);
     const auto resource=req.path.substr(0,image_retry?query:ticket_at);
@@ -902,6 +917,147 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     if(!authorized){reply(fd,"401 Unauthorized");return;}
     if(!cache.refresh(roots,profile,state.current)){reply(fd,"503 Service Unavailable");return;}
     auto& catalog=cache.value;
+    if(req.path=="/api/preferences"&&req.method=="GET"){
+        reply(fd,"200 OK",load_global_preferences_json(),"application/json",state.renew_cookie(req.header("cookie")));
+        return;
+    }
+    if(req.path=="/api/preferences"&&req.method=="POST"){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        std::string saved;
+        const int rc=save_global_preferences(profile,req.body,saved);
+        if(rc==200){cache.ready=false;cache.revision.clear();reply(fd,"200 OK",saved,"application/json",cookie_hdr);}
+        else reply(fd,rc==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+        return;
+    }
+    if(req.path=="/api/wrapped-profile"&&req.method=="GET"){
+        reply(fd,"200 OK",load_wrapped_profile_json(),"application/json",state.renew_cookie(req.header("cookie")));
+        return;
+    }
+    if(req.path=="/api/wrapped-profile"&&req.method=="POST"){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        std::string saved;
+        const int rc=save_wrapped_profile(req.body,saved);
+        reply(fd,rc==200?"200 OK":rc==400?"400 Bad Request":"500 Internal Server Error",rc==200?saved:"{}","application/json",cookie_hdr);
+        return;
+    }
+    if(resource=="/api/wrapped-avatar"&&(req.method=="GET"||req.method=="HEAD")){
+        std::vector<unsigned char> bytes;std::string fmt,rev;
+        if(!read_wrapped_avatar(bytes,fmt,rev)||bytes.empty()){reply(fd,"404 Not Found");return;}
+        const std::string etag="\""+media_id(rev)+"\"";
+        const std::string hdrs="ETag: "+etag+"\r\n"+state.renew_cookie(req.header("cookie"));
+        if(req.header("if-none-match")==etag){response_head(fd,"304 Not Modified",mime(fmt),0,hdrs,"private, max-age=0, must-revalidate");return;}
+        if(response_head(fd,"200 OK",mime(fmt),bytes.size(),hdrs,"private, max-age=0, must-revalidate")&&!head)
+            transmit(fd,bytes.data(),bytes.size(),Clock::now()+6s);
+        return;
+    }
+    if(avatar_post){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        std::string fname;
+        const int rc=save_wrapped_avatar(reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),fname);
+        if(rc==200)reply(fd,"200 OK",Json{{"avatarFile",fname}}.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
+        else reply(fd,rc==413?"413 Payload Too Large":rc==415?"415 Unsupported Media Type":rc==507?"507 Insufficient Storage":rc==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+        return;
+    }
+    if(req.path=="/api/backup/export"&&req.method=="GET"){
+        std::vector<BackupFileEntry> files;
+        if(!collect_backup_files(profile,files)){reply(fd,"500 Internal Server Error");return;}
+        auto sha_hex=[](const unsigned char* data,std::size_t n){
+            SHA256_CTX ctx;unsigned char h[32];sha256_init(&ctx);sha256_update(&ctx,data,n);sha256_final(&ctx,h);return hex_bytes(h,32);
+        };
+        Json manifest_files=Json::array();
+        for(const auto& f:files){
+            manifest_files.push_back({{"path",f.path},{"size",f.bytes.size()},{"sha256",sha_hex(f.bytes.data(),f.bytes.size())}});
+        }
+        const auto now_t=std::time(nullptr);struct tm gmt{};gmtime_r(&now_t,&gmt);
+        char date_str[16]{};if(!std::strftime(date_str,sizeof date_str,"%Y-%m-%d",&gmt))std::memcpy(date_str,"backup",7);
+        const std::string manifest=Json{{"format",1},{"createdAt",std::string(date_str)},{"files",std::move(manifest_files)}}.dump(-1,' ',false,Json::error_handler_t::replace);
+        std::uint64_t total_len=8+4+4+manifest.size()+32;
+        for(const auto& f:files)total_len+=f.bytes.size();
+        const std::string extra="Content-Disposition: attachment; filename=\"trofy-backup-"+std::string(date_str)+".tbak\"\r\n"+state.renew_cookie(req.header("cookie"));
+        if(!response_head(fd,"200 OK","application/octet-stream",total_len,extra))return;
+        SHA256_CTX total_hash;sha256_init(&total_hash);
+        const auto write_part=[&](const void* ptr,std::size_t n){
+            sha256_update(&total_hash,static_cast<const BYTE*>(ptr),n);
+            return transmit(fd,ptr,n,Clock::now()+30s);
+        };
+        const char magic[8]={'T','R','O','F','Y','B','A','K'};
+        const std::uint32_t ver=1;
+        const std::uint32_t mlen=static_cast<std::uint32_t>(manifest.size());
+        unsigned char header_buf[16];
+        std::memcpy(header_buf,magic,8);
+        for(int i=0;i<4;++i)header_buf[8+i]=static_cast<unsigned char>((ver>>(i*8))&0xFF);
+        for(int i=0;i<4;++i)header_buf[12+i]=static_cast<unsigned char>((mlen>>(i*8))&0xFF);
+        if(!write_part(header_buf,16)||!write_part(manifest.data(),manifest.size()))return;
+        for(const auto& f:files){if(!f.bytes.empty()&&!write_part(f.bytes.data(),f.bytes.size()))return;}
+        unsigned char digest[32];sha256_final(&total_hash,digest);
+        (void)transmit(fd,digest,32,Clock::now()+10s);
+        return;
+    }
+    if(backup_import){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        const bool replace_mode=req.path.ends_with("?mode=replace");
+        const auto& raw=req.body;
+        if(raw.size()<16+32||std::memcmp(raw.data(),"TROFYBAK",8)!=0){
+            reply(fd,"400 Bad Request","{\"error\":\"Invalid backup header\"}","application/json",cookie_hdr);return;
+        }
+        auto read_le32=[&](std::size_t off){
+            return std::uint32_t(static_cast<unsigned char>(raw[off]))
+                |(std::uint32_t(static_cast<unsigned char>(raw[off+1]))<<8)
+                |(std::uint32_t(static_cast<unsigned char>(raw[off+2]))<<16)
+                |(std::uint32_t(static_cast<unsigned char>(raw[off+3]))<<24);
+        };
+        const std::uint32_t ver=read_le32(8);
+        const std::uint32_t mlen=read_le32(12);
+        if(ver!=1||mlen==0||mlen>1024*1024||16+std::size_t(mlen)+32>raw.size()){
+            reply(fd,"400 Bad Request","{\"error\":\"Invalid backup manifest bounds\"}","application/json",cookie_hdr);return;
+        }
+        // Verify trailing whole-bundle SHA-256 before parsing/modifying disk.
+        SHA256_CTX check_ctx;unsigned char computed[32];
+        sha256_init(&check_ctx);
+        sha256_update(&check_ctx,reinterpret_cast<const BYTE*>(raw.data()),raw.size()-32);
+        sha256_final(&check_ctx,computed);
+        if(std::memcmp(computed,raw.data()+raw.size()-32,32)!=0){
+            reply(fd,"400 Bad Request","{\"error\":\"Backup integrity check failed\"}","application/json",cookie_hdr);return;
+        }
+        auto manifest=Json::parse(raw.data()+16,raw.data()+16+mlen,nullptr,false);
+        if(!manifest.is_object()||!manifest.contains("files")||!manifest["files"].is_array()||manifest["files"].size()>2048){
+            reply(fd,"400 Bad Request","{\"error\":\"Invalid backup manifest\"}","application/json",cookie_hdr);return;
+        }
+        std::vector<BackupFileEntry> entries;
+        std::size_t offset=16+mlen;
+        const std::size_t end_off=raw.size()-32;
+        for(const auto& item:manifest["files"]){
+            auto fpath=field(item,"path",140);
+            auto fsha=field(item,"sha256",64);
+            if(!item.contains("size")||!item["size"].is_number_unsigned()||fpath.empty()||!hex(fsha,64)){
+                reply(fd,"400 Bad Request","{\"error\":\"Malformed backup entry\"}","application/json",cookie_hdr);return;
+            }
+            const std::uint64_t fsz=item["size"].get<std::uint64_t>();
+            if(fsz==0||fsz>4*1024*1024||offset+fsz>end_off){
+                reply(fd,"400 Bad Request","{\"error\":\"Backup entry out of bounds\"}","application/json",cookie_hdr);return;
+            }
+            SHA256_CTX fctx;unsigned char fhash[32];
+            sha256_init(&fctx);
+            sha256_update(&fctx,reinterpret_cast<const BYTE*>(raw.data()+offset),static_cast<std::size_t>(fsz));
+            sha256_final(&fctx,fhash);
+            if(hex_bytes(fhash,32)!=fsha){
+                reply(fd,"400 Bad Request","{\"error\":\"Backup file checksum mismatch\"}","application/json",cookie_hdr);return;
+            }
+            BackupFileEntry entry;
+            entry.path=std::move(fpath);
+            entry.bytes.assign(reinterpret_cast<const unsigned char*>(raw.data()+offset),reinterpret_cast<const unsigned char*>(raw.data()+offset+fsz));
+            entries.push_back(std::move(entry));
+            offset+=static_cast<std::size_t>(fsz);
+        }
+        if(offset!=end_off){
+            reply(fd,"400 Bad Request","{\"error\":\"Unexpected trailing backup bytes\"}","application/json",cookie_hdr);return;
+        }
+        std::string summary;
+        const int rc=apply_backup_files(profile,entries,replace_mode,summary);
+        if(rc==200){cache.ready=false;cache.revision.clear();reply(fd,"200 OK",summary,"application/json",cookie_hdr);}
+        else reply(fd,rc==400?"400 Bad Request":"500 Internal Server Error","{\"error\":\"Backup restore failed\"}","application/json",cookie_hdr);
+        return;
+    }
     if(req.path=="/api/catalog"){
         const auto headers="ETag: "+cache.etag+"\r\n"+state.renew_cookie(req.header("cookie"));
         if(req.header("if-none-match")==cache.etag){response_head(fd,"304 Not Modified","application/json",0,headers);return;}
@@ -993,6 +1149,17 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
             const int rc=delete_custom_game(cid);
             if(rc==200){cache.ready=false;cache.revision.clear();}
             reply(fd,status_for(rc),rc==200?"{\"deleted\":true}":"{}","application/json",cookie_hdr);
+            return;
+        }
+        if(tail=="/upload-gallery"){
+            std::string fname;
+            const int rc=save_custom_gallery_image(cid,reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),fname);
+            if(rc==200){
+                cache.ready=false;cache.revision.clear();
+                reply(fd,"200 OK",Json{{"id",cid},{"file",fname}}.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
+            }else{
+                reply(fd,status_for(rc),"{}","application/json",cookie_hdr);
+            }
             return;
         }
         if(tail=="/upload-cover"||tail=="/upload-background"){
@@ -1151,7 +1318,7 @@ ServerVersion existing_server(std::uint32_t address) {
                result.ends_with("TROFY-WEB-BETA/6")||result.ends_with("TROFY-WEB-BETA/7")||result.ends_with("TROFY-WEB-BETA/8")||
                result.ends_with("TROFY-WEB-BETA/9")||result.ends_with("TROFY-WEB-BETA/10")||result.ends_with("TROFY-WEB-BETA/11")||
                result.ends_with("TROFY-WEB-BETA/12")||result.ends_with("TROFY-WEB-BETA/13")||result.ends_with("TROFY-WEB-BETA/14")||
-               result.ends_with("TROFY-WEB-BETA/15"))return ServerVersion::old;
+               result.ends_with("TROFY-WEB-BETA/15")||result.ends_with("TROFY-WEB-BETA/16"))return ServerVersion::old;
         }
     }
     return ServerVersion::absent;

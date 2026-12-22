@@ -32,6 +32,16 @@ int update_custom_game(const std::string& id,const std::string& body_json,std::s
 int delete_custom_game(const std::string& id);
 int reorder_custom_games(const std::string& body_json,std::string& out_list_json);
 int save_custom_media(const std::string& id,const std::string& kind,const unsigned char* bytes,std::size_t size,std::string& out_filename);
+int save_custom_gallery_image(const std::string& id,const unsigned char* bytes,std::size_t size,std::string& out_filename);
+std::string load_global_preferences_json();
+int save_global_preferences(unsigned profile,const std::string& body_json,std::string& out_json);
+std::string load_wrapped_profile_json();
+int save_wrapped_profile(const std::string& body_json,std::string& out_json);
+int save_wrapped_avatar(const unsigned char* bytes,std::size_t size,std::string& out_filename);
+bool read_wrapped_avatar(std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev);
+struct BackupFileEntry { std::string path; std::vector<unsigned char> bytes; };
+bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_files);
+int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& files,bool replace_mode,std::string& out_summary_json);
 #endif
 bool cached_artwork(unsigned profile,const std::string& kind,const std::string& title,OriginalImage& image,std::size_t budget);
 bool save_artwork(unsigned profile,const std::string& kind,const std::string& title,const OriginalImage& image);

@@ -28,7 +28,7 @@ html[data-design='stitch'][data-theme='dark'] {
   --shadow: none;
 }
 
-[data-design='stitch'] .primary { background: var(--action); color: #fff; border-radius: 12px; min-height: 48px; }
+[data-design='stitch'] .primary { background: var(--action); color: var(--on-accent, #fff); border-radius: 12px; min-height: 48px; }
 [data-design='stitch'] .primary:hover { background: #064fc8; }
 [data-design='stitch'] .primary:disabled { opacity: .7; cursor: wait; }
 [data-design='stitch'] .theme-toggle { border-radius: 50%; }

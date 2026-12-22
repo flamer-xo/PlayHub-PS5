@@ -1,6 +1,7 @@
 // GPL-3.0-or-later. Network test adapter. No console paths are used.
 #include "../native/web_service.hpp"
 #include "../native/artwork.hpp"
+#include "../native/persistent_store.hpp"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <fstream>
@@ -88,6 +89,21 @@ std::string web_trophy_state_stamp(const Roots&,unsigned,const std::vector<std::
 int save_custom_media(const std::string& id,const std::string& kind,const unsigned char*,std::size_t size,std::string& out_filename){
     if(size>2*1024*1024)return 413;
     out_filename=id+(kind=="cover"?"_cover.png":"_bg.jpg");
+    return 200;
+}
+int save_custom_gallery_image(const std::string&,const unsigned char*,std::size_t,std::string& out_filename){
+    out_filename="shot_1_001.png";
+    return 200;
+}
+std::string load_global_preferences_json(){return "{\"theme\":\"blue\",\"includeAllProfiles\":true}";}
+int save_global_preferences(unsigned,const std::string& body,std::string& out_json){out_json=body;return 200;}
+std::string load_wrapped_profile_json(){return "{\"displayName\":\"\",\"avatarFile\":\"\"}";}
+int save_wrapped_profile(const std::string& body,std::string& out_json){out_json=body;return 200;}
+int save_wrapped_avatar(const unsigned char*,std::size_t,std::string& out_filename){out_filename="wrapped_avatar.png";return 200;}
+bool read_wrapped_avatar(std::vector<unsigned char>&,std::string&,std::string&){return false;}
+bool collect_backup_files(unsigned,std::vector<BackupFileEntry>& out_files){out_files.clear();return true;}
+int apply_backup_files(unsigned,const std::vector<BackupFileEntry>&,bool replace_mode,std::string& out_summary_json){
+    out_summary_json=std::string("{\"ok\":true,\"mode\":\"")+(replace_mode?"replace":"merge")+"\",\"addedGames\":0,\"addedOverrides\":0,\"restoredFiles\":0,\"skippedFiles\":0,\"snapshotSaved\":true}";
     return 200;
 }
 bool original_jxr(const std::vector<unsigned char>& bytes,OriginalImage& image,std::size_t,std::size_t*){

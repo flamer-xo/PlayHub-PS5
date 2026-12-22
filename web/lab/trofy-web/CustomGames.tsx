@@ -396,6 +396,34 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     setter(file);
   };
 
+  async function uploadGalleryShot(slot: CustomGameSlot, event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !live || busy) return;
+    if (!/^image\/(png|jpeg)$/.test(file.type)) {
+      setError("Please choose a PNG or JPG screenshot.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const resized = await resizeImage(file, 1920, 1080, false);
+      const res = await observedFetch(`/api/custom-games/${encodeURIComponent(slot.id)}/upload-gallery`, {
+        method: "POST",
+        headers: { "Content-Type": resized.type || "image/jpeg" },
+        body: resized,
+      }, "custom-upload-gallery");
+      if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+      setNotice(`Added screenshot to ${slot.title} gallery.`);
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not upload screenshot.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const orphanSets = trophySets.filter(s => !s.formatUnsupported && s.status === "unlinked");
   const unsupportedPs4Sets = trophySets.filter(s => s.platform === "PS4" && s.formatUnsupported);
   const selectedConsoleTitle = consoleTitles.find(item => item.titleId === draft.originalTitleId);
@@ -433,8 +461,9 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                     item.hasCaptures ? "Captures" : "",
                     item.hasIcon || item.hasBackground ? "Art" : "",
                   ].filter(Boolean).join(" · ");
+                  const readable = item.title && item.title !== item.titleId ? `${item.title} (${item.titleId})` : item.titleId;
                   return <option key={item.titleId} value={item.titleId}>
-                    {item.titleId} · {item.title}{flags ? ` · ${flags}` : ""}
+                    {readable}{flags ? ` · ${flags}` : ""}
                   </option>;
                 })}
               </select>
@@ -496,7 +525,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           </div>
           <div className="custom-form-grid">
             <label className="custom-field">
-              Link Trophy Set (PS5 trophy2 / PS4 read-only)
+              Link Trophy Set (PS5 trophy2 / PS4 trophy_local.db)
               <select value={trophySets.some(s => !s.formatUnsupported && s.npwrId === draft.linkedNpwr.toUpperCase()) ? draft.linkedNpwr.toUpperCase() : ""}
                 disabled={busy}
                 onChange={e => {
@@ -516,9 +545,11 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                     : s.status === "library" ? `In Library (${s.matchedGameId})`
                     : s.status === "custom" ? `Linked (${s.matchedGameId})`
                     : "Unlinked / Orphan";
+                  const hasReadableTitle = s.title && s.title !== s.npwrId && s.title !== "PS4 (encrypted / unavailable)";
+                  const titlePart = hasReadableTitle ? `${s.title} (${s.npwrId})` : s.npwrId;
                   const label = s.formatUnsupported
-                    ? `${s.npwrId || "PS4 DB"} · ${tag}`
-                    : `${s.platform} · ${s.npwrId} · ${s.title} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
+                    ? `${s.platform} · ${s.npwrId || "PS4 DB"} · ${tag}`
+                    : `${s.platform} · ${titlePart} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
                   return <option key={`${s.npwrId || "db"}-${idx}`} value={s.npwrId} disabled={s.formatUnsupported}>{label}</option>;
                 })}
               </select>
@@ -556,7 +587,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           <h3>Unlinked Trophy Sets ({orphanSets.length})</h3>
           {orphanSets.map(s => (
             <div key={s.npwrId} className="custom-orphan-row">
-              <span><strong>{s.title}</strong> · <small>{s.platform} · {s.npwrId} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
+              <span><strong>{s.title && s.title !== s.npwrId ? s.title : s.npwrId}</strong> · <small>{s.platform}{s.title && s.title !== s.npwrId ? ` · ${s.npwrId}` : ""} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
               <button type="button" className="secondary-btn" disabled={busy} onClick={() => void quickCreateFromSet(s)}>Create Slot</button>
             </div>
           ))}
@@ -593,6 +624,10 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                   <button type="button" className="secondary-btn" disabled={busy || index === 0} onClick={() => void moveSlot(index, -1)} aria-label={`Move ${slot.title} up`}>↑</button>
                   <button type="button" className="secondary-btn" disabled={busy || index === slots.length - 1} onClick={() => void moveSlot(index, 1)} aria-label={`Move ${slot.title} down`}>↓</button>
                   <button type="button" className="secondary-btn" disabled={busy} onClick={() => startEdit(slot)}>Edit</button>
+                  {live && <label className="secondary-btn" style={{ cursor: busy ? "wait" : "pointer", display: "inline-flex", alignItems: "center" }}>
+                    + Shot
+                    <input type="file" accept="image/png,image/jpeg" hidden disabled={busy} onChange={e => void uploadGalleryShot(slot, e)} />
+                  </label>}
                   {slot.coverFile && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void clearImage(slot, "cover")}>Clear Cover</button>}
                   {slot.backgroundFile && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void clearImage(slot, "background")}>Clear BG</button>}
                   <button type="button" className="secondary-btn custom-danger" disabled={busy} onClick={() => void removeSlot(slot)}>Delete</button>

@@ -489,7 +489,6 @@ export function GameSummary({
   game,
   setTab,
   inspect,
-  onEditPlaytime,
 }: ScreenProps & { game: Game; setTab: (tab: string) => void }) {
   const showTrophies = (!game.custom || (game.total > 0 && !game.trophyDuplicate));
   const details=useCollectionPage("game",game.id,"",(!game.custom||game.hasTrophies===true)&&s.trophies.filter(t=>t.gameId===game.id).length<game.total);
@@ -529,14 +528,6 @@ export function GameSummary({
             </Button> : <Label translate={false} size={15} color={p.muted}>
               {game.trophyDuplicate ? "Linked trophy set is already shown on a real game." : "View-only custom slot. Manage in Trofy Web."}
             </Label>}
-            {s.mode === "live" && onEditPlaytime ? <Button
-              p={p}
-              focusKey="detail-edit-playtime" nextFocusUp="detail-Resumo"
-              onPress={() => { playSectionTone(cue.record); onEditPlaytime(game); }}
-            >
-              <Icon name="clock" color={p.accent} />
-              <Label color={p.ink}>Edit Playtime</Label>
-            </Button> : null}
           </View>
         </Box>
       </Panel>

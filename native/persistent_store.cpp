@@ -615,8 +615,493 @@ int save_custom_media(const std::string& id,const std::string& kind,const unsign
     out_filename=filename;
     return 200;
 }
+int save_custom_gallery_image(const std::string& id,const unsigned char* bytes,std::size_t size,std::string& out_filename){
+    if(!custom_catalog_title(id)||!bytes||!size)return 400;
+    if(size>4*1024*1024)return 413;
+    auto fmt=detect_image_format(bytes,size);
+    if(fmt.empty())return 415;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto store=read_custom_store_locked();
+    bool exists=false;
+    for(const auto& g:store["games"])if(g.is_object()&&g.value("id","")==id){exists=true;break;}
+    if(!exists)return 404;
+    FD root(global_root(true));
+    if(root.value<0)return 500;
+    if(mkdirat(root.value,"custom_gallery",0700)&&errno!=EEXIST)return 500;
+    FD gal_root(openat(root.value,"custom_gallery",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(gal_root.value<0)return 500;
+    if(mkdirat(gal_root.value,id.c_str(),0700)&&errno!=EEXIST)return 500;
+    FD gdir(openat(gal_root.value,id.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(gdir.value<0)return 500;
+    const auto ts=static_cast<unsigned long long>(std::time(nullptr));
+    std::string filename;
+    for(unsigned seq=1;seq<=999;++seq){
+        char buf[64]{};
+        snprintf(buf,sizeof buf,"shot_%llu_%03u.%s",ts,seq,fmt.c_str());
+        struct stat st{};
+        if(fstatat(gdir.value,buf,&st,AT_SYMLINK_NOFOLLOW)&&errno==ENOENT){filename=buf;break;}
+    }
+    if(filename.empty())return 409;
+    if(!write_fd_slot(gdir.value,filename,bytes,size,nullptr,0,64*1024*1024))return errno==ENOSPC?507:500;
+    out_filename=filename;
+    return 200;
+}
+bool valid_theme_id(const std::string& id){
+    static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
+    for(const char* t:themes)if(id==t)return true;
+    return false;
+}
+CatalogJson read_global_prefs_locked(){
+    CatalogJson out={{"theme","blue"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+    FD root(global_root(false));
+    if(root.value<0)return out;
+    auto bytes=read_fd_slot(root.value,"preferences.json",16384);
+    if(bytes.empty())return out;
+    auto parsed=CatalogJson::parse(bytes.begin(),bytes.end(),nullptr,false);
+    if(!parsed.is_object())return out;
+    if(parsed.contains("theme")&&parsed["theme"].is_string()){
+        auto t=parsed["theme"].get<std::string>();
+        if(valid_theme_id(t))out["theme"]=t;
+    }
+    if(parsed.contains("includeAllProfiles")&&parsed["includeAllProfiles"].is_boolean()){
+        out["includeAllProfiles"]=parsed["includeAllProfiles"].get<bool>();
+    }
+    if(parsed.contains("updatedAt")&&parsed["updatedAt"].is_string())out["updatedAt"]=parsed["updatedAt"];
+    return out;
+}
+bool write_global_prefs_locked(CatalogJson& prefs){
+    prefs["updatedAt"]=now_iso_utc();
+    auto bytes=prefs.dump(2,' ',false,CatalogJson::error_handler_t::replace);
+    if(bytes.size()>16384)return false;
+    FD root(global_root(true));
+    if(root.value<0)return false;
+    return write_fd_slot(root.value,"preferences.json",bytes.data(),bytes.size(),nullptr,0,disk_limit);
+}
+std::string load_global_preferences_json(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    return read_global_prefs_locked().dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+}
+int save_global_preferences(unsigned profile,const std::string& body_json,std::string& out_json){
+    auto input=CatalogJson::parse(body_json,nullptr,false);
+    if(!input.is_object())return 400;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto prefs=read_global_prefs_locked();
+    if(input.contains("theme")&&input["theme"].is_string()){
+        auto t=input["theme"].get<std::string>();
+        if(!valid_theme_id(t))return 400;
+        prefs["theme"]=t;
+    }
+    if(input.contains("includeAllProfiles")&&input["includeAllProfiles"].is_boolean()){
+        prefs["includeAllProfiles"]=input["includeAllProfiles"].get<bool>();
+    }
+    if(!write_global_prefs_locked(prefs))return 500;
+    // Also mirror theme + includeAllProfiles into the active profile preferences if present so TV UI picks it up live.
+    auto pbytes=read_slot(profile,"preferences.json",4096);
+    if(!pbytes.empty()){
+        auto pp=CatalogJson::parse(pbytes.begin(),pbytes.end(),nullptr,false);
+        if(pp.is_object()){
+            pp["theme"]=prefs["theme"];
+            pp["includeAllProfiles"]=prefs["includeAllProfiles"];
+            auto dumped=pp.dump();
+            if(dumped.size()<=4096)(void)write_slot(profile,"preferences.json",dumped.data(),dumped.size());
+        }
+    }
+    out_json=prefs.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+    return 200;
+}
+CatalogJson read_wrapped_profile_locked(){
+    CatalogJson out={{"displayName",""},{"avatarFile",""},{"updatedAt",now_iso_utc()}};
+    FD root(global_root(false));
+    if(root.value<0)return out;
+    auto bytes=read_fd_slot(root.value,"wrapped_profile.json",16384);
+    if(bytes.empty())return out;
+    auto parsed=CatalogJson::parse(bytes.begin(),bytes.end(),nullptr,false);
+    if(!parsed.is_object())return out;
+    out["displayName"]=clean_text(parsed.value("displayName",std::string{}),48);
+    auto af=parsed.value("avatarFile",std::string{});
+    if(af=="wrapped_avatar.png"||af=="wrapped_avatar.jpg")out["avatarFile"]=af;
+    if(parsed.contains("updatedAt")&&parsed["updatedAt"].is_string())out["updatedAt"]=parsed["updatedAt"];
+    return out;
+}
+bool write_wrapped_profile_locked(CatalogJson& profile){
+    profile["updatedAt"]=now_iso_utc();
+    auto bytes=profile.dump(2,' ',false,CatalogJson::error_handler_t::replace);
+    if(bytes.size()>16384)return false;
+    FD root(global_root(true));
+    if(root.value<0)return false;
+    return write_fd_slot(root.value,"wrapped_profile.json",bytes.data(),bytes.size(),nullptr,0,disk_limit);
+}
+std::string load_wrapped_profile_json(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    return read_wrapped_profile_locked().dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+}
+int save_wrapped_profile(const std::string& body_json,std::string& out_json){
+    auto input=CatalogJson::parse(body_json,nullptr,false);
+    if(!input.is_object())return 400;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto wp=read_wrapped_profile_locked();
+    if(input.contains("displayName")&&input["displayName"].is_string()){
+        wp["displayName"]=clean_text(input["displayName"].get<std::string>(),48);
+    }
+    if(input.contains("clearAvatar")&&input["clearAvatar"].is_boolean()&&input["clearAvatar"].get<bool>()){
+        FD root(global_root(false));
+        if(root.value>=0){
+            (void)unlinkat(root.value,"wrapped_avatar.png",0);
+            (void)unlinkat(root.value,"wrapped_avatar.jpg",0);
+        }
+        wp["avatarFile"]="";
+    }
+    if(!write_wrapped_profile_locked(wp))return 500;
+    out_json=wp.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+    return 200;
+}
+int save_wrapped_avatar(const unsigned char* bytes,std::size_t size,std::string& out_filename){
+    if(!bytes||!size)return 400;
+    if(size>custom_media_upload_limit)return 413;
+    auto fmt=detect_image_format(bytes,size);
+    if(fmt.empty())return 415;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(true));
+    if(root.value<0)return 500;
+    const std::string filename=fmt=="png"?"wrapped_avatar.png":"wrapped_avatar.jpg";
+    const std::string other=fmt=="png"?"wrapped_avatar.jpg":"wrapped_avatar.png";
+    if(!write_fd_slot(root.value,filename,bytes,size,nullptr,0,disk_limit))return errno==ENOSPC?507:500;
+    (void)unlinkat(root.value,other.c_str(),0);
+    auto wp=read_wrapped_profile_locked();
+    wp["avatarFile"]=filename;
+    if(!write_wrapped_profile_locked(wp))return 500;
+    out_filename=filename;
+    return 200;
+}
+bool read_wrapped_avatar(std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev){
+    out_bytes.clear();out_format.clear();out_rev.clear();
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return false;
+    for(const char* name:{"wrapped_avatar.png","wrapped_avatar.jpg"}){
+        auto b=read_fd_slot(root.value,name,custom_media_disk_limit,&out_rev);
+        if(!b.empty()){
+            auto fmt=detect_image_format(b.data(),b.size());
+            if(!fmt.empty()){out_bytes=std::move(b);out_format=std::move(fmt);return true;}
+        }
+    }
+    return false;
+}
+bool valid_backup_rel_path(const std::string& p){
+    if(p.empty()||p.size()>140||p[0]=='/'||p[0]=='.'||p.find("..")!=std::string::npos||p.find('\\')!=std::string::npos)return false;
+    if(p=="custom_games.json"||p=="playtime_overrides.json"||p=="preferences.json"
+       ||p=="wrapped_profile.json"||p=="wrapped_avatar.png"||p=="wrapped_avatar.jpg"
+       ||p=="profile_preferences.json")return true;
+    if(p.starts_with("custom_covers/")){
+        return valid_custom_image_name(p.substr(14));
+    }
+    if(p.starts_with("custom_gallery/")){
+        auto rest=p.substr(15);
+        auto slash=rest.find('/');
+        if(slash!=9||rest.find('/',slash+1)!=std::string::npos)return false;
+        return custom_catalog_title(rest.substr(0,9))&&valid_custom_image_name(rest.substr(10));
+    }
+    return false;
+}
+bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_files){
+    out_files.clear();
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return true;
+    std::size_t total_bytes=0;
+    constexpr std::size_t max_total=60*1024*1024;
+    auto push_from_dir=[&](int dir_fd,const std::string& disk_name,const std::string& archive_path,std::size_t max_sz){
+        auto b=read_fd_slot(dir_fd,disk_name,max_sz);
+        if(!b.empty()&&total_bytes+b.size()<=max_total){
+            total_bytes+=b.size();
+            out_files.push_back({archive_path,std::move(b)});
+        }
+    };
+    for(const char* name:{"custom_games.json","playtime_overrides.json","preferences.json","wrapped_profile.json"}){
+        push_from_dir(root.value,name,name,custom_json_limit);
+    }
+    for(const char* name:{"wrapped_avatar.png","wrapped_avatar.jpg"}){
+        push_from_dir(root.value,name,name,custom_media_disk_limit);
+    }
+    {
+        FD pdir(directory(profile,false));
+        if(pdir.value>=0)push_from_dir(pdir.value,"preferences.json","profile_preferences.json",4096);
+    }
+    {
+        FD cdir(openat(root.value,"custom_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(cdir.value>=0){
+            FD scan_fd(dup(cdir.value));
+            DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+            if(dir){
+                scan_fd.value=-1;
+                std::vector<std::string> names;
+                while(auto e=readdir(dir)){
+                    std::string n=e->d_name;
+                    if(valid_custom_image_name(n))names.push_back(std::move(n));
+                }
+                closedir(dir);
+                std::sort(names.begin(),names.end());
+                for(const auto& n:names)push_from_dir(cdir.value,n,"custom_covers/"+n,custom_media_disk_limit);
+            }
+        }
+    }
+    {
+        FD gal(openat(root.value,"custom_gallery",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(gal.value>=0){
+            FD scan_fd(dup(gal.value));
+            DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+            if(dir){
+                scan_fd.value=-1;
+                std::vector<std::string> cids;
+                while(auto e=readdir(dir)){
+                    std::string cid=e->d_name;
+                    if(custom_catalog_title(cid))cids.push_back(std::move(cid));
+                }
+                closedir(dir);
+                std::sort(cids.begin(),cids.end());
+                for(const auto& cid:cids){
+                    FD sub(openat(gal.value,cid.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+                    if(sub.value<0)continue;
+                    FD sfd(dup(sub.value));
+                    DIR* sdir=sfd.value>=0?fdopendir(sfd.value):nullptr;
+                    if(!sdir)continue;
+                    sfd.value=-1;
+                    std::vector<std::string> names;
+                    while(auto e=readdir(sdir)){
+                        std::string n=e->d_name;
+                        if(valid_custom_image_name(n))names.push_back(std::move(n));
+                    }
+                    closedir(sdir);
+                    std::sort(names.begin(),names.end());
+                    for(const auto& n:names)push_from_dir(sub.value,n,"custom_gallery/"+cid+"/"+n,custom_media_disk_limit);
+                }
+            }
+        }
+    }
+    return true;
+}
+void save_safety_snapshot_locked(int root_fd){
+    if(mkdirat(root_fd,".backup_snapshot",0700)&&errno!=EEXIST)return;
+    FD snap(openat(root_fd,".backup_snapshot",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(snap.value<0)return;
+    for(const char* name:{"custom_games.json","playtime_overrides.json","preferences.json","wrapped_profile.json"}){
+        auto b=read_fd_slot(root_fd,name,custom_json_limit);
+        if(!b.empty())(void)write_fd_slot(snap.value,name,b.data(),b.size(),nullptr,0,16*1024*1024);
+    }
+}
+void clear_dir_images_locked(int dir_fd){
+    FD scan_fd(dup(dir_fd));
+    DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!dir)return;
+    scan_fd.value=-1;
+    std::vector<std::string> names;
+    while(auto e=readdir(dir)){
+        std::string n=e->d_name;
+        if(n!="."&&n!=".."&&valid_custom_image_name(n))names.push_back(std::move(n));
+    }
+    closedir(dir);
+    for(const auto& n:names)(void)unlinkat(dir_fd,n.c_str(),0);
+}
+int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& files,bool replace_mode,std::string& out_summary_json){
+    for(const auto& f:files){
+        if(!valid_backup_rel_path(f.path)||f.bytes.empty()||f.bytes.size()>custom_media_disk_limit)return 400;
+    }
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(true));
+    if(root.value<0)return 500;
+    save_safety_snapshot_locked(root.value);
+
+    unsigned added_games=0,added_overrides=0,restored_files=0,skipped_files=0;
+    auto find_file=[&](const std::string& p)->const BackupFileEntry*{
+        for(const auto& f:files)if(f.path==p)return &f;
+        return nullptr;
+    };
+
+    if(replace_mode){
+        if(mkdirat(root.value,"custom_covers",0700)&&errno!=EEXIST)return 500;
+        FD cdir(openat(root.value,"custom_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(cdir.value>=0)clear_dir_images_locked(cdir.value);
+        FD gal(openat(root.value,"custom_gallery",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(gal.value>=0){
+            FD gscan(dup(gal.value));
+            DIR* dir=gscan.value>=0?fdopendir(gscan.value):nullptr;
+            if(dir){
+                gscan.value=-1;
+                std::vector<std::string> cids;
+                while(auto e=readdir(dir)){std::string cid=e->d_name;if(custom_catalog_title(cid))cids.push_back(cid);}
+                closedir(dir);
+                for(const auto& cid:cids){
+                    FD sub(openat(gal.value,cid.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+                    if(sub.value>=0)clear_dir_images_locked(sub.value);
+                }
+            }
+        }
+        (void)unlinkat(root.value,"wrapped_avatar.png",0);
+        (void)unlinkat(root.value,"wrapped_avatar.jpg",0);
+    }
+
+    // 1. custom_games.json
+    if(auto* cf=find_file("custom_games.json")){
+        auto incoming=CatalogJson::parse(cf->bytes.begin(),cf->bytes.end(),nullptr,false);
+        if(incoming.is_object()&&incoming.contains("games")&&incoming["games"].is_array()){
+            CatalogJson target=replace_mode?CatalogJson{{"schemaVersion",1},{"updatedAt",now_iso_utc()},{"games",CatalogJson::array()}}:read_custom_store_locked();
+            std::set<std::string> existing;
+            for(const auto& g:target["games"])existing.insert(g.value("id",""));
+            unsigned idx=static_cast<unsigned>(target["games"].size());
+            for(const auto& item:incoming["games"]){
+                if(target["games"].size()>=custom_games_max)break;
+                auto norm=normalize_custom_entry(item,idx++);
+                if(norm.is_null()||!norm.is_object())continue;
+                auto gid=norm.value("id","");
+                if(existing.contains(gid)){++skipped_files;continue;}
+                existing.insert(gid);
+                target["games"].push_back(std::move(norm));
+                ++added_games;
+            }
+            if(!write_custom_store_locked(target))return 500;
+            ++restored_files;
+        }
+    }
+
+    // 2. playtime_overrides.json
+    if(auto* pf=find_file("playtime_overrides.json")){
+        auto incoming=CatalogJson::parse(pf->bytes.begin(),pf->bytes.end(),nullptr,false);
+        if(incoming.is_object()&&incoming.contains("overrides")&&incoming["overrides"].is_object()){
+            CatalogJson target=replace_mode?CatalogJson{{"schemaVersion",1},{"updatedAt",now_iso_utc()},{"overrides",CatalogJson::object()}}:read_playtime_store_locked();
+            for(auto it=incoming["overrides"].begin();it!=incoming["overrides"].end();++it){
+                if(!real_catalog_title(it.key())||!it.value().is_object()||!it.value().contains("minutes")||!it.value()["minutes"].is_number_integer())continue;
+                if(!replace_mode&&target["overrides"].contains(it.key()))continue;
+                auto m=it.value()["minutes"].get<std::int64_t>();
+                if(m<0||m>6000000)continue;
+                target["overrides"][it.key()]={{"minutes",m},{"hours",m/60},{"extraMinutes",m%60},{"updatedAt",it.value().value("updatedAt",now_iso_utc())}};
+                ++added_overrides;
+            }
+            if(!write_playtime_store_locked(target))return 500;
+            ++restored_files;
+        }
+    }
+
+    // 3. Global preferences.json (theme + includeAllProfiles)
+    if(auto* gf=find_file("preferences.json")){
+        auto incoming=CatalogJson::parse(gf->bytes.begin(),gf->bytes.end(),nullptr,false);
+        if(incoming.is_object()){
+            auto cur=read_global_prefs_locked();
+            struct stat st{};
+            const bool exists=fstatat(root.value,"preferences.json",&st,AT_SYMLINK_NOFOLLOW)==0;
+            if(replace_mode||!exists){
+                if(incoming.contains("theme")&&incoming["theme"].is_string()&&valid_theme_id(incoming["theme"].get<std::string>()))cur["theme"]=incoming["theme"];
+                if(incoming.contains("includeAllProfiles")&&incoming["includeAllProfiles"].is_boolean())cur["includeAllProfiles"]=incoming["includeAllProfiles"];
+                (void)write_global_prefs_locked(cur);
+                ++restored_files;
+            }
+        }
+    }
+
+    // 4. wrapped_profile.json
+    if(auto* wf=find_file("wrapped_profile.json")){
+        auto incoming=CatalogJson::parse(wf->bytes.begin(),wf->bytes.end(),nullptr,false);
+        if(incoming.is_object()){
+            struct stat st{};
+            const bool exists=fstatat(root.value,"wrapped_profile.json",&st,AT_SYMLINK_NOFOLLOW)==0;
+            if(replace_mode||!exists){
+                auto cur=read_wrapped_profile_locked();
+                cur["displayName"]=clean_text(incoming.value("displayName",std::string{}),48);
+                auto af=incoming.value("avatarFile",std::string{});
+                if(af=="wrapped_avatar.png"||af=="wrapped_avatar.jpg"||af.empty())cur["avatarFile"]=af;
+                (void)write_wrapped_profile_locked(cur);
+                ++restored_files;
+            }
+        }
+    }
+
+    // 5. profile_preferences.json (ALWAYS preserve live web pairing block so session never drops!)
+    if(auto* ppf=find_file("profile_preferences.json")){
+        auto incoming=CatalogJson::parse(ppf->bytes.begin(),ppf->bytes.end(),nullptr,false);
+        if(incoming.is_object()&&replace_mode){
+            auto live_bytes=read_slot(profile,"preferences.json",4096);
+            auto live_prefs=!live_bytes.empty()?CatalogJson::parse(live_bytes.begin(),live_bytes.end(),nullptr,false):CatalogJson{};
+            if(live_prefs.is_object()&&live_prefs.contains("web"))incoming["web"]=live_prefs["web"];
+            else incoming.erase("web");
+            auto dumped=incoming.dump();
+            if(dumped.size()<=4096)(void)write_slot(profile,"preferences.json",dumped.data(),dumped.size());
+        }
+    }
+
+    // 6. Media files (avatar, custom_covers/*, custom_gallery/<CUSTID>/*)
+    for(const auto& f:files){
+        if(f.path=="wrapped_avatar.png"||f.path=="wrapped_avatar.jpg"){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(root.value,f.path.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(root.value,f.path,f.bytes.data(),f.bytes.size(),nullptr,0,disk_limit))++restored_files;
+        }else if(f.path.starts_with("custom_covers/")){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            auto name=f.path.substr(14);
+            if(mkdirat(root.value,"custom_covers",0700)&&errno!=EEXIST)continue;
+            FD cdir(openat(root.value,"custom_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(cdir.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(cdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(cdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,custom_covers_quota))++restored_files;
+        }else if(f.path.starts_with("custom_gallery/")){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            auto rest=f.path.substr(15);
+            auto cid=rest.substr(0,9);
+            auto name=rest.substr(10);
+            if(mkdirat(root.value,"custom_gallery",0700)&&errno!=EEXIST)continue;
+            FD gal(openat(root.value,"custom_gallery",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(gal.value<0)continue;
+            if(mkdirat(gal.value,cid.c_str(),0700)&&errno!=EEXIST)continue;
+            FD sub(openat(gal.value,cid.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(sub.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(sub.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(sub.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,64*1024*1024))++restored_files;
+        }
+    }
+
+    out_summary_json=CatalogJson{
+        {"ok",true},{"mode",replace_mode?"replace":"merge"},
+        {"addedGames",added_games},{"addedOverrides",added_overrides},
+        {"restoredFiles",restored_files},{"skippedFiles",skipped_files},
+        {"snapshotSaved",true}
+    }.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+    return 200;
+}
 #endif
-bool save_preferences(unsigned profile,const std::string& value){if(value.empty()||value.size()>4096)return false;auto j=CatalogJson::parse(value,nullptr,false);if(!j.is_object()||j.size()>24)return false;std::lock_guard<std::mutex> lock(store_mutex);return write_slot(profile,"preferences.json",value.data(),value.size());}
+bool save_preferences(unsigned profile,const std::string& value){
+    if(value.empty()||value.size()>4096)return false;
+    auto j=CatalogJson::parse(value,nullptr,false);
+    if(!j.is_object()||j.size()>24)return false;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    const bool ok=write_slot(profile,"preferences.json",value.data(),value.size());
+    if(ok){
+        // Mirror shared display preferences (theme + includeAllProfiles) to /data/trofy/preferences.json.
+        FD root(global_root(true));
+        if(root.value>=0){
+            CatalogJson g={{"theme","blue"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+            auto existing=read_fd_slot(root.value,"preferences.json",16384);
+            if(!existing.empty()){
+                auto ep=CatalogJson::parse(existing.begin(),existing.end(),nullptr,false);
+                if(ep.is_object()){
+                    if(ep.contains("theme")&&ep["theme"].is_string())g["theme"]=ep["theme"];
+                    if(ep.contains("includeAllProfiles")&&ep["includeAllProfiles"].is_boolean())g["includeAllProfiles"]=ep["includeAllProfiles"];
+                }
+            }
+            if(j.contains("theme")&&j["theme"].is_string()){
+                auto t=j["theme"].get<std::string>();
+                static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
+                for(const char* allowed:themes)if(t==allowed){g["theme"]=t;break;}
+            }
+            if(j.contains("includeAllProfiles")&&j["includeAllProfiles"].is_boolean()){
+                g["includeAllProfiles"]=j["includeAllProfiles"].get<bool>();
+            }
+            auto dumped=g.dump(2,' ',false,CatalogJson::error_handler_t::replace);
+            if(dumped.size()<=16384)(void)write_fd_slot(root.value,"preferences.json",dumped.data(),dumped.size(),nullptr,0,disk_limit);
+        }
+    }
+    return ok;
+}
 bool cached_artwork(unsigned profile,const std::string& kind,const std::string& title,OriginalImage& image,std::size_t budget){
  if((kind!="cover"&&kind!="background")||!real_catalog_title(title))return false;std::lock_guard<std::mutex> lock(store_mutex);FD dir(directory(profile,false));if(dir.value<0)return false;
  FD file(openat(dir.value,(kind+"-"+title+".argb").c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));struct stat before{},after{};unsigned header[6]{};

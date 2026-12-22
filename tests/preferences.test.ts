@@ -1,14 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {normalizePreferences} from "../trofy/preferences.ts";
+import {themeIds} from "../trofy/themes.ts";
 test("final defaults replace all experimental settings, preserving hidden games and photo model",()=>{
  const p=normalizePreferences({theme:"night",motion:false,momentLimit:12,haptic:4,light:false,sound:-1,hiddenGames:["PPSA00001","PPSA00001","../bad"],photoStyle:"cinematic"});
- assert.deepEqual(p,{theme:"blue",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
+ assert.deepEqual(p,{theme:"blue",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,includeAllProfiles:true,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
  assert.deepEqual(normalizePreferences({...p,sound:0,haptic:2,photoStyle:"ceramic"}),{...p,photoStyle:"ceramic"});
  assert.equal(normalizePreferences({photoStyle:"diagonal"}).photoStyle,"editorial");
  assert.equal(normalizePreferences({photoStyle:"editorial"}).photoStyle,"editorial");
  assert.equal(normalizePreferences({photoStyle:"unknown"}).photoStyle,"ceramic");
  assert.equal(normalizePreferences(null).motion,true);assert.equal(normalizePreferences(null).sound,3);assert.equal(normalizePreferences("invalid").haptic,0);
+ assert.equal(normalizePreferences({includeAllProfiles:false}).includeAllProfiles,false);
+ for(const id of themeIds)assert.equal(normalizePreferences({theme:id}).theme,id);
 });
 test("controller effects default on and independently survive a save and reload",()=>{
  const stored=normalizePreferences(JSON.parse(JSON.stringify(normalizePreferences({vibration:false}))));

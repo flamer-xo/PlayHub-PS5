@@ -2,6 +2,8 @@ import {imageError,imageLoaded} from "./image-errors";
 import {useAlbumMedia} from "./album-media";
 import {DiagnosticsPage} from "./DiagnosticsPage";
 import {CustomGamesManager} from "./CustomGames";
+import {WrappedStudio} from "./WrappedStudio";
+import {BackupPanel} from "./BackupPanel";
 import {MediaPlayer} from "./MediaPlayer";
 import {installDiagnostics,observedFetch,recordDiagnostic} from "./diagnostics";
 import { WebLocale, WebLanguageSelect, useWebLanguage, useWebLocale, type WebLanguage, type Translate } from "./web-language";
@@ -10,6 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { ControllerRepeater, sampleController } from "../../controller";
 import logo from "../../../docs/images/trofy-logo.png";
 import type { Capture, Game, WebTrophy } from "./catalog";
+import { normalizeThemeId, themeIds, tvThemes, type ThemeId } from "../../../trofy/themes";
 import "./styles.css";
 
 const icons = {
@@ -31,6 +34,8 @@ const icons = {
   moon: "M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35z",
   pencil: "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z",
   plus: "M12 5v14M5 12h14",
+  sparkle: "M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z",
+  backup: "M12 3v11m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2",
 };
 
 export function Icon({ name }: { name: keyof typeof icons }) {
@@ -42,11 +47,13 @@ export function WebWordmark() {
 }
 
 const pages = [
-  { id: "inicio", label: "Início", icon: "home" },
-  { id: "biblioteca", label: "Biblioteca", icon: "library" },
-  { id: "custom", label: "Custom", icon: "plus" },
-  { id: "trofeus", label: "Troféus", icon: "trophy" },
-  { id: "galeria", label: "Galeria", icon: "gallery" },
+  { id: "inicio", label: "Início", shortLabel: "Home", icon: "home" },
+  { id: "biblioteca", label: "Biblioteca", shortLabel: "Library", icon: "library" },
+  { id: "custom", label: "Custom", shortLabel: "Custom", icon: "plus" },
+  { id: "trofeus", label: "Troféus", shortLabel: "Trophies", icon: "trophy" },
+  { id: "galeria", label: "Galeria", shortLabel: "Gallery", icon: "gallery" },
+  { id: "wrapped", label: "Wrapped", shortLabel: "Wrapped", icon: "sparkle" },
+  { id: "backup", label: "Backup", shortLabel: "Backup", icon: "backup" },
 ] as const;
 type Page = typeof pages[number]["id"] | "trofeu" | "jogo" | "diagnostico";
 type MediaFilter = "all" | Capture["kind"];
@@ -131,8 +138,8 @@ function CaptureImage({ capture, className, alt = "" }: { capture: Capture; clas
   const [failed, setFailed] = useState(false);
   const hdr = isHdrCapture(capture);
   useEffect(() => { setFailed(false); }, [capture.id, capture.preview]);
-  if (failed) {
-    return <div className={className ? `${className} hdr-fallback` : "hdr-fallback"} style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "6px", width: "100%", height: "100%", minHeight: "140px", padding: "12px", textAlign: "center", background: "rgba(255,255,255,0.05)", color: "inherit", opacity: 0.88 }}>
+  if (hdr || failed) {
+    return <div className={className ? `${className} hdr-fallback` : "hdr-fallback"} style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: "6px", width: "100%", height: "100%", minHeight: "140px", padding: "12px", textAlign: "center", background: "var(--art)", color: "var(--ink)", opacity: 0.94 }}>
       <Icon name="gallery" />
       <strong>{hdr ? "HDR · .jxr" : capture.kind === "video" ? "Video Clip" : "Preview unavailable"}</strong>
       <small>{hdr ? "Download to view full HDR" : capture.fileName}</small>
@@ -415,7 +422,16 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   const routeKey = `${page}:${route.id}:${gameFilter}`;
   const activeNav = page === "trofeu" ? "trofeus" : page === "jogo" ? "biblioteca" : page;
   const [visited, setVisited] = useState(() => new Set([page]));
-  const [theme, setTheme] = useState<"light" | "dark">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  const [themeId, setThemeId] = useState<ThemeId>(() => {
+    try {
+      const saved = localStorage.getItem("trofy-tv-theme");
+      if (saved) return normalizeThemeId(saved);
+    } catch {}
+    return document.documentElement.dataset.theme === "light" ? "frost" : "blue";
+  });
+  const [includeAllProfiles, setIncludeAllProfiles] = useState(true);
+  const themePalette = tvThemes[themeId] || tvThemes.blue;
+  const theme: "light" | "dark" = themePalette.isLight ? "light" : "dark";
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"recent" | "hours" | "title" | "trophies">("recent");
   const [media, setMedia] = useState<MediaFilter>("all");
@@ -433,15 +449,47 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   const album=useAlbumMedia(requestedGame,isUnlinked?[]:captures,!!requestedGame,media==="video");
   const activeCaptures=requestedGame?album:undefined;
   useController();
+  useEffect(() => {
+    if (!live || demo) return;
+    let active = true;
+    observedFetch("/api/preferences", { cache: "no-store" }, "prefs-get")
+      .then(res => res.ok ? res.json() : null)
+      .then((data: { theme?: string; includeAllProfiles?: boolean } | null) => {
+        if (!active || !data) return;
+        if (typeof data.theme === "string") {
+          const next = normalizeThemeId(data.theme);
+          setThemeId(next);
+          try { localStorage.setItem("trofy-tv-theme", next); } catch {}
+        }
+        if (typeof data.includeAllProfiles === "boolean") {
+          setIncludeAllProfiles(data.includeAllProfiles);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [live, demo]);
   useLayoutEffect(() => {
     const main = content.current;
     const scroller = main && getComputedStyle(main).overflowY === "auto" ? main : document.scrollingElement;
     scroller?.scrollTo(0, scroll.current[routeKey] ?? 0);
   }, [routeKey]);
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#F4F6F8" : "#000000");
-  }, [theme]);
+    const el = document.documentElement;
+    el.dataset.theme = theme;
+    el.dataset.tvTheme = themeId;
+    el.style.setProperty("--bg", themePalette.bg);
+    el.style.setProperty("--header", themePalette.card);
+    el.style.setProperty("--panel", themePalette.card);
+    el.style.setProperty("--ink", themePalette.ink);
+    el.style.setProperty("--muted", themePalette.muted);
+    el.style.setProperty("--line", themePalette.line);
+    el.style.setProperty("--accent", themePalette.accent);
+    el.style.setProperty("--active", themePalette.banner);
+    el.style.setProperty("--art", themePalette.soft);
+    el.style.setProperty("--action", themePalette.accent);
+    el.style.setProperty("--on-accent", themePalette.onAccent);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themePalette.bg);
+  }, [theme, themeId, themePalette]);
   useEffect(() => {
     function update() {
       const next = currentRoute();
@@ -457,10 +505,33 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, [page, gameFilter, route.id, routeKey]);
+  function selectTheme(next: ThemeId) {
+    setThemeId(next);
+    try {
+      localStorage.setItem("trofy-tv-theme", next);
+      localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", tvThemes[next].isLight ? "light" : "dark");
+    } catch {}
+    if (live && !demo) {
+      void observedFetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ theme: next }),
+      }, "prefs-theme").catch(() => {});
+    }
+  }
+  function toggleAllProfiles(next: boolean) {
+    setIncludeAllProfiles(next);
+    if (live && !demo) {
+      void observedFetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ includeAllProfiles: next }),
+      }, "prefs-profiles").then(() => onCatalogRefresh?.()).catch(() => {});
+    }
+  }
   function toggleTheme() {
-    const next = theme === "light" ? "dark" : "light";
-    setTheme(next);
-    try { localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", next); } catch {}
+    const idx = themeIds.indexOf(themeId);
+    selectTheme(themeIds[(idx + 1) % themeIds.length]);
   }
   const lastPlayed = games.filter(game => /^\d{4}-\d{2}-\d{2}/.test(game.lastPlayed ?? ""))
     .sort((a, b) => (b.lastPlayed ?? "").localeCompare(a.lastPlayed ?? ""))[0];
@@ -502,12 +573,12 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         ? <span className="section-brand"><small>{demo ? t("Trofy Web · Demonstração") : "Trofy Web"}</small>{t(pages.find(item => item.id === page)?.label ?? "")}</span>
         : <WebWordmark />}</a>
       <nav className="navigation" aria-label={t("Navegação principal")}>
-        {pages.map(item => <a key={item.id} href={`#${item.id}`} aria-current={activeNav === item.id ? "page" : undefined}><Icon name={item.icon} /><span>{t(item.label)}</span></a>)}
+        {pages.map(item => <a key={item.id} href={`#${item.id}`} aria-current={activeNav === item.id ? "page" : undefined} title={t(item.label)}><Icon name={item.icon} /><span className="nav-label-full">{t(item.label)}</span><span className="nav-label-short">{item.shortLabel}</span></a>)}
       </nav>
       <div className="header-tools">
         <WebLanguageSelect language={language} setLanguage={setLanguage} t={t} />
         {demo && !redesign && <span className="demo"><i /> {t("Demonstração")}</span>}
-        <button className="theme-toggle" onClick={toggleTheme} aria-label={theme === "dark" ? t("Ativar tema claro") : t("Ativar tema escuro")}>
+        <button className="theme-toggle" onClick={toggleTheme} title={`Theme: ${themePalette.name}`} aria-label={`Switch theme (current: ${themePalette.name})`}>
           <Icon name={theme === "dark" ? "sun" : "moon"} />
         </button>
         {redesign && <span className="profile-symbol" title={t("Coleção do perfil")}><Icon name="person" /></span>}
@@ -516,6 +587,8 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     <main className={redesign ? "layout" : "layout app-layout"} ref={content}>
       {page==="diagnostico"&&<DiagnosticsPage/>}
       {page==="custom"&&<CustomGamesManager live={live && !demo} onChanged={() => onCatalogRefresh?.()} />}
+      {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} onSelectTheme={selectTheme} live={live && !demo} />}
+      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} onSelectTheme={selectTheme} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
       {visited.has("trofeus") && <div hidden={page !== "trofeus"}>
         <TrophyBrowser catalog={catalog} gameFilter={trophyGameFilter.current} />
       </div>}
