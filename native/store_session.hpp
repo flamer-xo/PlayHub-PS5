@@ -42,6 +42,8 @@ std::string load_custom_games_json(){return "{\"schemaVersion\":1,\"games\":[]}"
 std::string custom_games_revision(){return "absent";}
 std::string load_playtime_overrides_json(){return "{\"schemaVersion\":1,\"overrides\":{}}";}
 std::string playtime_overrides_revision(){return "absent";}
+std::string load_ps4_progress_json(){return "{\"schemaVersion\":1,\"sets\":{}}";}
+std::string ps4_progress_revision(){return "absent";}
 int set_playtime_override(const std::string&,std::int64_t,bool,std::int64_t&){return 503;}
 bool read_custom_media(const std::string&,std::vector<unsigned char>&,std::string&,std::string&){return false;}
 bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}

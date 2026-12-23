@@ -13,7 +13,7 @@ import {WebSettings} from "./web-settings";
 import {UpdateSettings} from "./update-settings";
 import {useAppUpdate,type AppUpdateController} from "./update";
 import {LanguageFlag} from "./language-flags";
-import {themeList} from "./themes";
+import {getThemePalette, themeList} from "./themes";
 const appVersion=config.version.split(".").map(Number).join(".");
 const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["hidden","Jogos ocultos","eyeOff"],["telegram","Telegram","telegram"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
@@ -193,37 +193,66 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     </View>
    </Box>
   </Panel>}
-  {section==="interface"&&<Panel w={998} h={585} p={p}>
-   <Box x={26} y={18} w={946}>
-    <Label size={26} bold color={p.ink}>Interface</Label>
-    <Label size={14} color={p.muted} style={{marginTop:10,marginBottom:6}}>Tema</Label>
-    <View style={{position:"relative",width:946,height:98}}>
-     {themeList.map((theme,index)=>{
-      const row=Math.floor(index/5),col=index%5;
-      const chosen=preferences.theme===theme.id;
-      const id="settings-theme-"+theme.id;
-      const active=focusedKey===id;
-      const up=row>0?"settings-theme-"+themeList[index-5].id:id;
-      const down=row===0?"settings-theme-"+themeList[index+5].id:"settings-reduced-motion";
-      const left=col>0?"settings-theme-"+themeList[index-1].id:"settings-interface";
-      const right=col<4?"settings-theme-"+themeList[index+1].id:id;
-      return <Box key={theme.id} x={col*191} y={row*52} w={182} h={44}>
-       <Button p={p} focusKey={id} label={theme.name} onPress={()=>{playTone(cue.key);update({theme:theme.id});}}
-        nextFocusLeft={left} nextFocusRight={right} nextFocusUp={up} nextFocusDown={down}
-        style={{
-         width:182,height:44,paddingTop:0,paddingBottom:0,paddingLeft:10,paddingRight:8,
-         borderRadius:10,gap:8,
-         backgroundColor:active?p.accent:chosen?p.soft:p.bg,
-         borderWidth:chosen||active?2:1,
-         borderColor:active?"#FFFFFF":chosen?p.accent:p.line,
-        }}>
-        <View style={{width:18,height:18,borderRadius:9,backgroundColor:theme.accent,borderWidth:2,borderColor:theme.bg}}/>
-        <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{theme.name}</Label>
-        {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
-       </Button>
-      </Box>;
-     })}
-    </View>
+   {section==="interface"&&<Panel w={998} h={585} p={p}>
+    <Box x={26} y={18} w={946}>
+     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
+      <View>
+       <Label size={26} bold color={p.ink}>Interface</Label>
+       <Label size={14} color={p.muted} style={{marginTop:4}}>Tema</Label>
+      </View>
+      <View style={{flexDirection:"row",alignItems:"center",gap:8}}>
+       <Label size={14} color={p.muted}>Modo</Label>
+       {(["dark","light"] as const).map((m)=>{
+        const id="settings-mode-"+m;
+        const chosen=preferences.themeMode===m;
+        const active=focusedKey===id;
+        return <Button key={m} p={p} focusKey={id} label={m==="dark"?"Escuro":"Claro"}
+         onPress={()=>{playTone(cue.key);update({themeMode:m});}}
+         nextFocusLeft={m==="dark"?"settings-interface":"settings-mode-dark"}
+         nextFocusRight={m==="dark"?"settings-mode-light":id}
+         nextFocusUp={id}
+         nextFocusDown={m==="dark"?"settings-theme-gold":"settings-theme-cyber"}
+         style={{
+          height:38,paddingTop:0,paddingBottom:0,paddingLeft:16,paddingRight:16,
+          borderRadius:10,gap:6,
+          backgroundColor:active?p.accent:chosen?p.soft:p.bg,
+          borderWidth:chosen||active?2:1,
+          borderColor:active?p.ink:chosen?p.accent:p.line,
+         }}>
+         <Label size={14} bold={active||chosen} color={active?p.onAccent:chosen?p.accent:p.ink}>{m==="dark"?"Escuro":"Claro"}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>;
+       })}
+      </View>
+     </View>
+     <View style={{position:"relative",width:946,height:98,marginTop:8}}>
+      {themeList.map((theme,index)=>{
+       const row=Math.floor(index/5),col=index%5;
+       const swatch=getThemePalette(theme.id,preferences.themeMode);
+       const chosen=preferences.theme===theme.id;
+       const id="settings-theme-"+theme.id;
+       const active=focusedKey===id;
+       const up=row>0?"settings-theme-"+themeList[index-5].id:(col>=3?"settings-mode-light":"settings-mode-dark");
+       const down=row===0?"settings-theme-"+themeList[index+5].id:"settings-reduced-motion";
+       const left=col>0?"settings-theme-"+themeList[index-1].id:"settings-interface";
+       const right=col<4?"settings-theme-"+themeList[index+1].id:id;
+       return <Box key={theme.id} x={col*191} y={row*52} w={182} h={44}>
+        <Button p={p} focusKey={id} label={theme.name} onPress={()=>{playTone(cue.key);update({theme:theme.id});}}
+         nextFocusLeft={left} nextFocusRight={right} nextFocusUp={up} nextFocusDown={down}
+         style={{
+          width:182,height:44,paddingTop:0,paddingBottom:0,paddingLeft:10,paddingRight:8,
+          borderRadius:10,gap:8,
+          backgroundColor:active?p.accent:chosen?p.soft:p.bg,
+          borderWidth:chosen||active?2:1,
+          borderColor:active?p.ink:chosen?p.accent:p.line,
+         }}>
+         <View style={{width:18,height:18,borderRadius:9,backgroundColor:swatch.accent,borderWidth:2,borderColor:swatch.bg}}/>
+         <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{theme.name}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>
+       </Box>;
+      })}
+     </View>
     {(()=>{
      const rowH=68,stride=76;
      const rows=preferences.soundEnabled

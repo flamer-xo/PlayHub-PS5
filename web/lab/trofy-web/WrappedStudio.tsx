@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { observedFetch } from "./diagnostics";
 import type { Game, WebTrophy } from "./catalog";
-import { themeList, tvThemes, type ThemeId, type ThemePalette } from "../../../trofy/themes";
+import { getThemePalette, themeList, type ThemeId, type ThemeMode, type ThemePalette } from "../../../trofy/themes";
 
-type FormatId = "story" | "pack" | "tall" | "portrait" | "square" | "wide";
+type FormatId = "story" | "allstory" | "pack" | "tall" | "portrait" | "square" | "wide";
 
 const FORMATS: { id: FormatId; label: string; size: string }[] = [
   { id: "story", label: "9:16 Story", size: "1080×1920" },
+  { id: "allstory", label: "9:16 All-Games Story", size: "Single Page" },
   { id: "pack", label: "9:16 All-Games Pack", size: "Multi-slide" },
   { id: "tall", label: "Full Catalog Tall", size: "1080×Auto" },
   { id: "portrait", label: "4:5 Portrait", size: "1080×1350" },
@@ -65,7 +66,9 @@ function loadSafeImage(url: string, timeoutMs = 4000): Promise<HTMLImageElement 
   if (!url) return Promise.resolve(null);
   return new Promise(resolve => {
     const img = new Image();
-    img.crossOrigin = "same-origin";
+    if (/^https?:\/\//.test(url) && typeof location !== "undefined" && !url.startsWith(location.origin)) {
+      img.crossOrigin = "anonymous";
+    }
     let done = false;
     const finish = (res: HTMLImageElement | null) => {
       if (done) return;
@@ -282,20 +285,35 @@ function computeStats(games: readonly Game[], trophies: readonly WebTrophy[]): S
   return { totalGames: games.length, totalHours, totalEarned, totalPossible, avgCompletion, tiers: finalTiers, sortedByHours };
 }
 
+async function loadImagesBatched(urls: readonly string[], batchSize = 14): Promise<(HTMLImageElement | null)[]> {
+  const results: (HTMLImageElement | null)[] = new Array(urls.length).fill(null);
+  for (let i = 0; i < urls.length; i += batchSize) {
+    const slice = urls.slice(i, i + batchSize);
+    const loaded = await Promise.all(slice.map(u => loadSafeImage(u, 3200)));
+    loaded.forEach((img, offset) => { results[i + offset] = img; });
+  }
+  return results;
+}
+
 export function WrappedStudio({
   games,
   trophies,
   themeId,
+  themeMode,
   onSelectTheme,
+  onSelectThemeMode,
   live,
 }: {
   games: readonly Game[];
   trophies: readonly WebTrophy[];
   themeId: ThemeId;
+  themeMode: ThemeMode;
   onSelectTheme: (id: ThemeId) => void;
+  onSelectThemeMode: (mode: ThemeMode) => void;
   live: boolean;
 }) {
   const [format, setFormat] = useState<FormatId>("story");
+  const [allStoryLayout, setAllStoryLayout] = useState<"mosaic" | "sheet">("mosaic");
   const [slideIdx, setSlideIdx] = useState(0);
   const [profile, setProfile] = useState<WrappedProfile>({ displayName: "Player", avatarFile: "" });
   const [nameDraft, setNameDraft] = useState("Player");
@@ -307,7 +325,7 @@ export function WrappedStudio({
 
   const stats = useMemo(() => computeStats(games, trophies), [games, trophies]);
   const totalPackSlides = 1 + Math.max(1, Math.ceil(stats.sortedByHours.length / GAMES_PER_SLIDE));
-  const theme = tvThemes[themeId] || tvThemes.blue;
+  const theme = getThemePalette(themeId, themeMode);
 
   useEffect(() => {
     if (!live) return;
@@ -454,9 +472,234 @@ export function WrappedStudio({
       ctx.font = "600 22px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(`Trofy · ${theme.name} · ${stats.totalGames} Games`, cw / 2, ch - 34);
+      ctx.fillText(`Trofy · ${theme.name} ${themeMode === "dark" ? "Dark" : "Light"} · ${stats.totalGames} Games`, cw / 2, ch - 26);
       ctx.textAlign = "left";
     };
+
+    // 9:16 All-Games Story (Single Page, fits 15 / 50 / 100+ games with zero clipping)
+    if (fmt === "allstory") {
+      const sp = 36;
+      const innerW = cw - sp * 2;
+      // Compact top header (~196px content, ends at y=236)
+      const avSize = 74;
+      const hy = 34;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sp + avSize / 2, hy + avSize / 2, avSize / 2, 0, Math.PI * 2);
+      ctx.clip();
+      if (avatarImg) {
+        ctx.drawImage(avatarImg, sp, hy, avSize, avSize);
+      } else {
+        ctx.fillStyle = theme.accent;
+        ctx.fillRect(sp, hy, avSize, avSize);
+        ctx.fillStyle = theme.onAccent;
+        ctx.font = "800 30px Inter, system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(initials(profile.displayName), sp + avSize / 2, hy + avSize / 2);
+      }
+      ctx.restore();
+      ctx.strokeStyle = theme.accent;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sp + avSize / 2, hy + avSize / 2, avSize / 2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = theme.accent;
+      ctx.font = "800 18px Inter, system-ui, sans-serif";
+      ctx.fillText(`TROFY WRAPPED · ALL GAMES (${new Date().getFullYear()})`, sp + avSize + 20, hy + 6);
+      ctx.fillStyle = theme.ink;
+      ctx.font = "800 36px Inter, system-ui, sans-serif";
+      ctx.fillText(truncText(ctx, profile.displayName || "Player", innerW - avSize - 210), sp + avSize + 20, hy + 30);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = theme.muted;
+      ctx.font = "700 18px Inter, system-ui, sans-serif";
+      ctx.fillText(allStoryLayout === "mosaic" ? "COVER MOSAIC" : "STATS SHEET", cw - sp, hy + 10);
+      ctx.fillStyle = theme.ink;
+      ctx.font = "800 22px Inter, system-ui, sans-serif";
+      ctx.fillText(`${stats.totalGames} Games`, cw - sp, hy + 38);
+
+      // 4 compact headline stat tiles
+      const statY = hy + avSize + 18;
+      const statH = 88;
+      const sGap = 12;
+      const sW = (innerW - sGap * 3) / 4;
+      const headline: [string, string, string][] = [
+        ["GAMES", String(stats.totalGames), theme.ink],
+        ["HOURS", fmtHours(stats.totalHours), theme.accent],
+        ["TROPHIES", String(stats.totalEarned), theme.ink],
+        ["PLATS / AVG", `${stats.tiers.platinum} · ${stats.avgCompletion}%`, theme.accent],
+      ];
+      headline.forEach(([label, val, color], i) => {
+        const sx = sp + i * (sW + sGap);
+        ctx.fillStyle = theme.card;
+        roundRect(ctx, sx, statY, sW, statH, 16);
+        ctx.fill();
+        ctx.strokeStyle = theme.line;
+        ctx.lineWidth = 1.5;
+        roundRect(ctx, sx, statY, sW, statH, 16);
+        ctx.stroke();
+
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = theme.muted;
+        ctx.font = "700 15px Inter, system-ui, sans-serif";
+        ctx.fillText(label, sx + 16, statY + 14);
+        ctx.fillStyle = color;
+        ctx.font = "800 30px Inter, system-ui, sans-serif";
+        ctx.fillText(truncText(ctx, val, sW - 30), sx + 16, statY + 40);
+      });
+
+      const bodyY = statY + statH + 18;
+      const bodyBottom = ch - 54;
+      const bodyH = Math.max(400, bodyBottom - bodyY);
+      const list = stats.sortedByHours;
+      const n = list.length;
+
+      if (n === 0) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = theme.muted;
+        ctx.font = "700 28px Inter, system-ui, sans-serif";
+        ctx.fillText("No games in catalog yet", cw / 2, bodyY + bodyH / 2);
+      } else if (allStoryLayout === "mosaic") {
+        // Auto-scaling Cover Mosaic Grid: 3-4 cols <=20, 5-6 cols <=50, 7-10 cols 51-120+
+        let cols = n <= 9 ? 3 : n <= 20 ? 4 : n <= 30 ? 5 : n <= 50 ? 6 : n <= 63 ? 7 : n <= 80 ? 8 : n <= 99 ? 9 : 10;
+        const maxCols = 14;
+        let rows = Math.ceil(n / cols);
+        let gap = cols >= 8 ? 6 : cols >= 5 ? 8 : 12;
+        let cellW = (innerW - gap * (cols - 1)) / cols;
+        let cellH = Math.floor((bodyH - gap * (rows - 1)) / rows);
+        while (cellH < Math.max(54, cellW * 0.62) && cols < maxCols) {
+          cols++;
+          rows = Math.ceil(n / cols);
+          gap = cols >= 8 ? 6 : 8;
+          cellW = (innerW - gap * (cols - 1)) / cols;
+          cellH = Math.floor((bodyH - gap * (rows - 1)) / rows);
+        }
+        const drawH = Math.min(cellH, Math.round(cellW * 1.32));
+        const gridH = rows * drawH + (rows - 1) * gap;
+        const startY = bodyY + Math.max(0, Math.floor((bodyH - gridH) / 2));
+        const imgs = await loadImagesBatched(list.map(g => g.art), 16);
+        const radius = cols >= 8 ? 8 : cols >= 5 ? 11 : 14;
+        const badgeFs = cols >= 9 ? 11 : cols >= 7 ? 12 : cols >= 5 ? 14 : 17;
+        const badgeH = Math.min(Math.round(badgeFs * 1.55), Math.max(16, Math.floor(drawH * 0.28)));
+        const scrimH = Math.min(drawH * 0.52, drawH >= 130 ? 58 : badgeH + 14);
+
+        list.forEach((g, idx) => {
+          const r = Math.floor(idx / cols);
+          const c = idx % cols;
+          const x = sp + c * (cellW + gap);
+          const y = startY + r * (drawH + gap);
+
+          drawCoverOrMonogram(ctx, imgs[idx], g.title, x, y, cellW, drawH, radius, theme);
+
+          // Bottom readability scrim + compact micro-badges
+          ctx.save();
+          roundRect(ctx, x, y, cellW, drawH, radius);
+          ctx.clip();
+          const sc = ctx.createLinearGradient(0, y + drawH - scrimH, 0, y + drawH);
+          sc.addColorStop(0, "rgba(0,0,0,0)");
+          sc.addColorStop(1, "rgba(0,0,0,0.82)");
+          ctx.fillStyle = sc;
+          ctx.fillRect(x, y + drawH - scrimH, cellW, scrimH);
+
+          const padX = cols >= 8 ? 5 : 8;
+          ctx.textBaseline = "bottom";
+          if (drawH >= 130 && cellW >= 110) {
+            ctx.textAlign = "left";
+            ctx.fillStyle = "#FFFFFF";
+            ctx.font = `700 ${Math.max(13, badgeFs)}px Inter, system-ui, sans-serif`;
+            ctx.fillText(truncText(ctx, g.title, cellW - padX * 2), x + padX, y + drawH - badgeH - 5);
+          }
+          const hTxt = g.timeKnown === false ? "" : fmtHours(g.hours).replace(" ", "");
+          const pTxt = g.total > 0 ? `${gamePercent(g)}%` : "";
+          ctx.font = `700 ${badgeFs}px Inter, system-ui, sans-serif`;
+          if (hTxt && pTxt && cellW >= 82) {
+            ctx.textAlign = "left";
+            ctx.fillStyle = "#F0F4F8";
+            ctx.fillText(hTxt, x + padX, y + drawH - 4);
+            ctx.textAlign = "right";
+            ctx.fillStyle = g.platinum ? "#7CC4FF" : "#FFFFFF";
+            ctx.fillText(pTxt, x + cellW - padX, y + drawH - 4);
+          } else {
+            ctx.textAlign = "left";
+            ctx.fillStyle = "#FFFFFF";
+            ctx.fillText(truncText(ctx, [hTxt, pTxt].filter(Boolean).join(" ") || "—", cellW - padX * 2), x + padX, y + drawH - 4);
+          }
+          ctx.restore();
+        });
+      } else {
+        // Multi-column Compact Stats Sheet: 2-4 cols depending on count
+        let cols = n <= 24 ? 1 : n <= 60 ? 2 : n <= 105 ? 3 : 4;
+        if (n > 12 && cols < 2) cols = 2;
+        let rows = Math.ceil(n / cols);
+        let cGap = cols >= 4 ? 8 : 10;
+        let rGap = cols >= 3 ? 5 : 7;
+        let rowH = Math.floor((bodyH - rGap * (rows - 1)) / Math.max(1, rows));
+        while (rowH < 28 && cols < 5) {
+          cols++;
+          rows = Math.ceil(n / cols);
+          cGap = 6;
+          rGap = 4;
+          rowH = Math.floor((bodyH - rGap * (rows - 1)) / Math.max(1, rows));
+        }
+        rowH = Math.min(rowH, cols === 1 ? 66 : cols === 2 ? 48 : 38);
+        const colW = (innerW - cGap * (cols - 1)) / cols;
+        const sheetH = rows * rowH + (rows - 1) * rGap;
+        const startY = bodyY + Math.max(0, Math.floor((bodyH - sheetH) / 2));
+        const titleFs = rowH >= 48 ? 20 : rowH >= 38 ? 16 : rowH >= 30 ? 14 : 12;
+        const metaFs = Math.max(10, titleFs - 2);
+        const barH = rowH >= 36 ? 4 : 3;
+
+        list.forEach((g, idx) => {
+          const c = Math.floor(idx / rows);
+          const r = idx % rows;
+          const x = sp + c * (colW + cGap);
+          const y = startY + r * (rowH + rGap);
+          const pct = gamePercent(g);
+
+          ctx.fillStyle = theme.card;
+          roundRect(ctx, x, y, colW, rowH, Math.min(10, Math.floor(rowH * 0.25)));
+          ctx.fill();
+          ctx.strokeStyle = theme.line;
+          ctx.lineWidth = 1;
+          roundRect(ctx, x, y, colW, rowH, Math.min(10, Math.floor(rowH * 0.25)));
+          ctx.stroke();
+
+          // Bottom progress strip
+          ctx.fillStyle = theme.soft;
+          ctx.fillRect(x + 8, y + rowH - barH - 2, colW - 16, barH);
+          if (pct > 0) {
+            ctx.fillStyle = theme.accent;
+            ctx.fillRect(x + 8, y + rowH - barH - 2, Math.max(4, ((colW - 16) * pct) / 100), barH);
+          }
+
+          const rightStr = g.total > 0
+            ? `${g.timeKnown === false ? "—" : fmtHours(g.hours).replace(" ", "")} · ${cols <= 2 ? `${g.earned}/${g.total} ` : ""}${pct}%`
+            : (g.timeKnown === false ? "—" : fmtHours(g.hours).replace(" ", ""));
+          ctx.font = `700 ${metaFs}px Inter, system-ui, sans-serif`;
+          const rightW = ctx.measureText(rightStr).width + 12;
+          const textY = y + Math.floor((rowH - barH) / 2);
+
+          ctx.textBaseline = "middle";
+          ctx.textAlign = "right";
+          ctx.fillStyle = g.platinum ? theme.accent : theme.muted;
+          ctx.fillText(rightStr, x + colW - 10, textY);
+
+          ctx.textAlign = "left";
+          ctx.fillStyle = theme.ink;
+          ctx.font = `700 ${titleFs}px Inter, system-ui, sans-serif`;
+          ctx.fillText(truncText(ctx, g.title, Math.max(40, colW - rightW - 18)), x + 10, textY);
+        });
+      }
+
+      drawFooter();
+      return;
+    }
 
     // Pack slides 2+
     if (fmt === "pack" && slide > 0) {
@@ -697,7 +940,7 @@ export function WrappedStudio({
     void renderToCanvas(canvas, format, format === "pack" ? Math.min(slideIdx, totalPackSlides - 1) : 0)
       .finally(() => { if (!cancelled) setRendering(false); });
     return () => { cancelled = true; };
-  }, [format, slideIdx, totalPackSlides, themeId, profile.displayName, profile.avatarFile, avatarVer, games, trophies]);
+  }, [format, allStoryLayout, slideIdx, totalPackSlides, themeId, themeMode, profile.displayName, profile.avatarFile, avatarVer, games, trophies]);
 
   function triggerDownload(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob);
@@ -718,8 +961,8 @@ export function WrappedStudio({
     try {
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("Export failed");
-      const suffix = format === "pack" ? `pack-${slideIdx + 1}` : format;
-      triggerDownload(blob, `trofy-wrapped-${suffix}-${themeId}.png`);
+      const suffix = format === "pack" ? `pack-${slideIdx + 1}` : format === "allstory" ? `all-games-${allStoryLayout}` : format;
+      triggerDownload(blob, `trofy-wrapped-${suffix}-${themeId}-${themeMode}.png`);
       setStatus("PNG downloaded.");
     } catch {
       setStatus("Could not export PNG.");
@@ -737,7 +980,7 @@ export function WrappedStudio({
         await renderToCanvas(offscreen, "pack", i);
         const blob = await new Promise<Blob | null>(resolve => offscreen.toBlob(resolve, "image/png"));
         if (!blob) continue;
-        triggerDownload(blob, `trofy-wrapped-slide-${i + 1}of${totalPackSlides}-${themeId}.png`);
+        triggerDownload(blob, `trofy-wrapped-slide-${i + 1}of${totalPackSlides}-${themeId}-${themeMode}.png`);
         await new Promise(r => window.setTimeout(r, 250));
       }
       setStatus(`Downloaded all ${totalPackSlides} story slides.`);
@@ -754,7 +997,7 @@ export function WrappedStudio({
         <div>
           <p className="eyebrow">Canvas Poster Studio · 100% Local</p>
           <h1>Wrapped Studio</h1>
-          <p className="muted">Generate crisp, shareable PNG summaries combining all real &amp; custom games styled in any of the 10 themes.</p>
+          <p className="muted">Generate crisp, shareable PNG summaries combining all real &amp; custom games styled in any of the 10 themes (Dark or Light mode).</p>
         </div>
       </div>
 
@@ -779,20 +1022,29 @@ export function WrappedStudio({
         </div>
 
         <div className="wrapped-card">
-          <h3>Theme</h3>
+          <div className="theme-card-head">
+            <h3>Theme</h3>
+            <div className="filters mode-toggle-group" role="group" aria-label="Color mode">
+              <button type="button" aria-pressed={themeMode === "dark"} onClick={() => onSelectThemeMode("dark")}>Dark</button>
+              <button type="button" aria-pressed={themeMode === "light"} onClick={() => onSelectThemeMode("light")}>Light</button>
+            </div>
+          </div>
           <div className="theme-swatch-grid">
-            {themeList.map(t => (
-              <button
-                key={t.id}
-                type="button"
-                className="theme-swatch"
-                aria-pressed={themeId === t.id}
-                onClick={() => onSelectTheme(t.id)}
-              >
-                <span className="swatch-dot" style={{ background: t.accent, borderColor: t.bg }} />
-                <span>{t.name}</span>
-              </button>
-            ))}
+            {themeList.map(t => {
+              const sw = getThemePalette(t.id, themeMode);
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="theme-swatch"
+                  aria-pressed={themeId === t.id}
+                  onClick={() => onSelectTheme(t.id)}
+                >
+                  <span className="swatch-dot" style={{ background: sw.accent, borderColor: sw.bg }} />
+                  <span>{t.name}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -810,6 +1062,14 @@ export function WrappedStudio({
           </button>
         ))}
       </div>
+
+      {format === "allstory" && (
+        <div className="wrapped-layout-toggle" role="group" aria-label="All-games story layout">
+          <span className="muted">Layout:</span>
+          <button type="button" aria-pressed={allStoryLayout === "mosaic"} onClick={() => setAllStoryLayout("mosaic")}>Cover Mosaic Grid</button>
+          <button type="button" aria-pressed={allStoryLayout === "sheet"} onClick={() => setAllStoryLayout("sheet")}>Compact Stats Sheet</button>
+        </div>
+      )}
 
       {format === "pack" && (
         <div className="wrapped-pack-bar">

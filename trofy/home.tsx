@@ -75,7 +75,7 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
       <Label translate={false} size={latest.title.length > 28 ? 39 : 49} bold color={p.ink} lines={2} style={{ marginTop: 13, lineHeight: latest.title.length > 28 ? 50 : 60 }}>{latest.title}</Label>
     </Box>
     <Box x={574} y={377} w={596}>
-      <Label size={18} color={p.muted}>Última sessão · {playedDate(latest.lastPlayed)}</Label>
+      {latest.lastPlayed && latest.lastPlayed !== "Indisponível" && latest.lastPlayed !== "Unavailable" ? <Label size={18} color={p.muted}>Última sessão · {playedDate(latest.lastPlayed)}</Label> : null}
       <View style={{ flexDirection: "row", gap: 14, alignItems: "center", marginTop: 20 }}>
         <Icon name="clock" color={p.muted} /><Label size={22} color={p.ink}>{gameHours(latest)}</Label>
         <View style={{ width: 1, height: 26, backgroundColor: p.line, marginLeft: 12, marginRight: 12 }} />

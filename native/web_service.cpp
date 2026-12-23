@@ -41,7 +41,7 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr auto session_age=2h;
 constexpr std::size_t transfer_chunk=32768;
-constexpr char internal_status[]="TROFY-WEB-BETA/17";
+constexpr char internal_status[]="TROFY-WEB-BETA/18";
 std::mutex web_jxr;
 struct FD {
     int n=-1;
@@ -256,11 +256,26 @@ bool is_custom_json_post(std::string_view method,std::string_view path){
     if(rest.size()==16&&is_custom_id_sv(rest.substr(0,9))&&rest.substr(9)=="/delete")return true;
     return false;
 }
+bool is_ps4_progress_json_post(std::string_view method,std::string_view path){
+    if(method!="POST")return false;
+    constexpr std::string_view prefix="/api/ps4-progress/";
+    if(!path.starts_with(prefix))return false;
+    return is_npwr_sv(path.substr(prefix.size()));
+}
+bool is_ps4_progress_import_post(std::string_view method,std::string_view path){
+    if(method!="POST")return false;
+    constexpr std::string_view prefix="/api/ps4-progress/";
+    constexpr std::string_view suffix="/import-db";
+    if(!path.starts_with(prefix)||!path.ends_with(suffix))return false;
+    auto mid=path.substr(prefix.size(),path.size()-prefix.size()-suffix.size());
+    return is_npwr_sv(mid);
+}
 std::uint64_t request_body_limit(std::string_view method,std::string_view path){
     if(is_backup_import_path(method,path))return 64ULL*1024*1024;
+    if(is_ps4_progress_import_post(method,path))return 32ULL*1024*1024;
     if(method=="POST"&&is_custom_upload_path(path))return path.ends_with("/upload-gallery")?4*1024*1024:2*1024*1024;
     if(is_avatar_upload_post(method,path))return 2*1024*1024;
-    if(is_custom_json_post(method,path)||is_playtime_post(method,path)||is_simple_json_post(method,path))return 65536;
+    if(is_custom_json_post(method,path)||is_playtime_post(method,path)||is_simple_json_post(method,path)||is_ps4_progress_json_post(method,path))return 65536;
     return 128;
 }
 struct Request {
@@ -362,6 +377,17 @@ const char* mime(const std::string& extension) {
     return "application/octet-stream";
 }
 std::string extension(const std::string& name){auto dot=name.rfind('.');return dot==name.npos?std::string{}:name.substr(dot+1);}
+bool valid_capture_link_sv(std::string_view link){
+    if(link.empty())return false;
+    if(link.size()==9&&(link.starts_with("PPSA")||link.starts_with("CUSA"))&&link.find_first_not_of("0123456789",4)==link.npos)return true;
+    constexpr std::string_view prefix="_QkVidEdt/";
+    if(!link.starts_with(prefix))return false;
+    auto seg=link.substr(prefix.size());
+    if(seg.empty()||seg.size()>120||seg[0]=='.'||seg=="."||seg=="..")return false;
+    if(seg.find('/')!=seg.npos||seg.find('\\')!=seg.npos||seg.find("..")!=seg.npos)return false;
+    for(unsigned char c:seg)if(c<0x20||c==0x7f)return false;
+    return true;
+}
 std::string capture_owner_id(std::string_view key){
     if(key.starts_with("custom_gallery/")){
         auto rest=key.substr(15);
@@ -370,7 +396,10 @@ std::string capture_owner_id(std::string_view key){
     auto first=key.find('/');
     if(first==key.npos)return {};
     auto second=key.find('/',first+1);
-    if(second==key.npos||second+1+9>key.size())return {};
+    if(second==key.npos)return {};
+    auto ns=key.substr(first+1,second-first-1);
+    if(ns!="NPXS40087"&&ns!="NPXS20001")return {};
+    if(second+1+9>key.size())return {};
     return std::string(key.substr(second+1,9));
 }
 struct Catalog {
@@ -379,6 +408,7 @@ struct Catalog {
     std::map<std::string,std::string> media;
     std::map<std::string,std::string> bindings;
     std::map<std::string,std::string> capture_links;
+    std::map<std::string,std::string> game_titles;
     std::set<std::string> trophy_ids;
     bool ready=false;
 };
@@ -390,8 +420,9 @@ Json browser_capture(Catalog& catalog,const Json& capture,std::map<std::string,s
     auto suffix=extension(key),id=media_id(key);
     for(auto& c:suffix)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
     if(std::string_view(mime(suffix))=="application/octet-stream")return nullptr;
+    const bool is_vid_file=(suffix=="mp4"||suffix=="webm");
     media.emplace(id,key);
-    auto item=Json{{"id",id},{"gameId",game},{"kind",video?"video":"photo"},{"title",field(capture,"title")},
+    auto item=Json{{"id",id},{"gameId",game},{"kind",is_vid_file?"video":"photo"},{"title",field(capture,"title")},
         {"format",suffix},{"hdr",suffix=="jxr"},
         {"date",field(capture,"date",80)},{"preview","/api/preview/"+id},{"source","/api/media/"+id},
         {"downloadSource","/api/download/"+id},{"fileName","trofy-"+id+"."+suffix},
@@ -400,7 +431,7 @@ Json browser_capture(Catalog& catalog,const Json& capture,std::map<std::string,s
         for(const auto& link:capture["trophyIds"])if(link.is_string()&&catalog.trophy_ids.contains(link.get<std::string>()))item["trophyIds"].push_back(link);
     }
     auto ms=static_cast<unsigned>(number(capture,"durationMs",3600000));
-    if(video&&ms){char duration[14];std::snprintf(duration,sizeof duration,"%u:%02u",ms/60000,(ms/1000)%60);item["duration"]=duration;}
+    if(is_vid_file&&ms){char duration[14];std::snprintf(duration,sizeof duration,"%u:%02u",ms/60000,(ms/1000)%60);item["duration"]=duration;}
     return item;
 }
 Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings) {
@@ -418,6 +449,7 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
         if(!bind.empty())real_npwrs.insert(bind);
         out.bindings.emplace(id,bind);
         const auto raw_title=field(g,"title");
+        out.game_titles.emplace(id,raw_title.empty()?id:raw_title);
         const bool title_editable=raw_title.empty()||raw_title==id||flag(g,"customTitle");
         const double sys_min=g.contains("systemMinutes")&&g["systemMinutes"].is_number()
             ?number(g,"systemMinutes",1e8):number(g,"minutes",1e8);
@@ -458,17 +490,18 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
             out.games.insert(id);
             custom_ids_for_gallery.push_back(id);
             const auto raw_title=field(g,"title",120);
+            out.game_titles.emplace(id,raw_title.empty()?id:raw_title);
             const auto bg_file=field(g,"backgroundFile",80);
             const auto cover_file=field(g,"coverFile",80);
             const auto updated=field(g,"updatedAt",40);
             auto npwr=field(g,"linked_npwr",12);
             if(npwr.empty())npwr=field(g,"trophyNpwrId",12);
             if(!is_npwr_sv(npwr))npwr.clear();
-            auto linked_cap=field(g,"linkedCaptureTitleId",9);
-            if(!real_game_id(linked_cap))linked_cap.clear();
+            auto linked_cap=field(g,"linkedCaptureTitleId",140);
+            if(!valid_capture_link_sv(linked_cap))linked_cap.clear();
             if(!linked_cap.empty()){
                 out.capture_links.emplace(id,linked_cap);
-                cap_title_to_custom.emplace(linked_cap,id);
+                if(real_game_id(linked_cap))cap_title_to_custom.emplace(linked_cap,id);
             }
             const double mins=(g.contains("minutes")&&g["minutes"].is_number())?number(g,"minutes",6000000):0;
             unsigned earned=0,total=0,unknown=0,hidden_count=0;
@@ -567,15 +600,19 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
             if(real_game_id(id))game_ids.push_back(std::move(id));
         }
         for(const auto& [cust_id,cap_id]:out.capture_links){
-            if(std::find(game_ids.begin(),game_ids.end(),cap_id)==game_ids.end())game_ids.push_back(cap_id);
-            if(auto it=out.bindings.find(cust_id);it!=out.bindings.end()&&!it->second.empty())media_bindings.emplace(cap_id,it->second);
+            if(real_game_id(cap_id)){
+                if(std::find(game_ids.begin(),game_ids.end(),cap_id)==game_ids.end())game_ids.push_back(cap_id);
+                if(auto it=out.bindings.find(cust_id);it!=out.bindings.end()&&!it->second.empty())media_bindings.emplace(cap_id,it->second);
+            }else if(std::find(game_ids.begin(),game_ids.end(),cust_id)==game_ids.end()){
+                game_ids.push_back(cust_id);
+            }
         }
         auto trophies=Json::array();
         for(const auto& trophy:out.view["trophies"])trophies.push_back(Json{{"id",field(trophy,"id",32)}});
         auto page=Json::parse(web_recent_captures(roots,profile,game_ids,media_bindings,trophies.dump(),36),nullptr,false);
         if(page.is_object()&&page.contains("memories")&&page["memories"].is_array()){
             for(const auto& capture:page["memories"]){
-                auto cid=field(capture,"id",160);
+                auto cid=field(capture,"id",240);
                 if(cid.empty()||!seen_captures.insert(cid).second)continue;
                 Json copy=capture;
                 auto gid=field(copy,"gameId",16);
@@ -590,14 +627,14 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
         auto gal=Json::parse(web_custom_gallery(roots,profile,cust_id,12),nullptr,false);
         if(gal.is_object()&&gal.contains("memories")&&gal["memories"].is_array()){
             for(const auto& capture:gal["memories"]){
-                auto cid=field(capture,"id",160);
+                auto cid=field(capture,"id",240);
                 if(cid.empty()||!seen_captures.insert(cid).second)continue;
                 if(auto item=browser_capture(out,capture,out.media);!item.is_null())out.view["captures"].push_back(std::move(item));
             }
         }
     }
     for(const auto& capture:cached["memories"]){
-        auto cid=field(capture,"id",160);
+        auto cid=field(capture,"id",240);
         if(cid.empty()||!seen_captures.insert(cid).second)continue;
         if(auto item=browser_capture(out,capture,out.media);!item.is_null())out.view["captures"].push_back(std::move(item));
     }
@@ -628,7 +665,7 @@ struct CatalogCache {
                 if(is_npwr_sv(n))linked_npwrs.push_back(n);
             }
         }
-        const auto next=base_rev+"|"+custom_games_revision()+"|"+playtime_overrides_revision()+"|"+web_trophy_state_stamp(roots,profile,linked_npwrs);
+        const auto next=base_rev+"|"+custom_games_revision()+"|"+playtime_overrides_revision()+"|"+ps4_progress_revision()+"|"+web_trophy_state_stamp(roots,profile,linked_npwrs);
         if(ready&&next==revision&&settings.hidden==hidden)return true;
         auto fresh=make_catalog(roots,profile,settings);if(!fresh.ready)return false;
         value=std::move(fresh);revision=next;hidden=settings.hidden;
@@ -889,7 +926,9 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     const bool simple_post=is_simple_json_post(req.method,req.path);
     const bool avatar_post=is_avatar_upload_post(req.method,req.path);
     const bool backup_import=is_backup_import_path(req.method,req.path);
-    const bool any_post=prepare||rename_game||playtime_post||custom_post||simple_post||avatar_post||backup_import;
+    const bool ps4_progress_post=is_ps4_progress_json_post(req.method,req.path);
+    const bool ps4_progress_import=is_ps4_progress_import_post(req.method,req.path);
+    const bool any_post=prepare||rename_game||playtime_post||custom_post||simple_post||avatar_post||backup_import||ps4_progress_post||ps4_progress_import;
     if(any_post&&req.header("origin")!="http://"+authority){reply(fd,"403 Forbidden");return;}
     if(!any_post&&req.method!="GET"&&req.method!="HEAD"){reply(fd,"405 Method Not Allowed");return;}
     const bool head=req.method=="HEAD";
@@ -1074,6 +1113,56 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
         reply(fd,"200 OK",body,"application/json",state.renew_cookie(req.header("cookie")));
         return;
     }
+    if(req.path=="/api/ps4-progress"&&req.method=="GET"){
+        reply(fd,"200 OK",load_ps4_progress_json(),"application/json",state.renew_cookie(req.header("cookie")));
+        return;
+    }
+    if(ps4_progress_post){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        constexpr std::string_view p4_prefix="/api/ps4-progress/";
+        const auto npwr=std::string(std::string_view(req.path).substr(p4_prefix.size()));
+        std::string saved;
+        const int rc=save_ps4_progress_set(npwr,req.body,saved);
+        if(rc==200){cache.ready=false;cache.revision.clear();reply(fd,"200 OK",saved,"application/json",cookie_hdr);}
+        else reply(fd,rc==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+        return;
+    }
+    if(ps4_progress_import){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        constexpr std::string_view p4_prefix="/api/ps4-progress/";
+        constexpr std::string_view p4_suffix="/import-db";
+        const auto npwr=std::string(std::string_view(req.path).substr(p4_prefix.size(),req.path.size()-p4_prefix.size()-p4_suffix.size()));
+        std::string tmp_path;
+        const int wrc=write_ps4_import_temp(reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),tmp_path);
+        if(wrc!=200){
+            reply(fd,wrc==415?"415 Unsupported Media Type":wrc==507?"507 Insufficient Storage":wrc==400?"400 Bad Request":"500 Internal Server Error",
+                  "{\"error\":\"Invalid SQLite database upload\"}","application/json",cookie_hdr);
+            return;
+        }
+        const std::string parsed_raw=web_parse_uploaded_ps4_db(roots,profile,npwr,tmp_path);
+        remove_ps4_import_temp();
+        auto parsed=Json::parse(parsed_raw,nullptr,false);
+        if(!parsed.is_object()||!parsed.contains("earnedIds")){
+            reply(fd,"404 Not Found","{\"error\":\"NPWR trophy progress not found in uploaded trophy_local.db\"}","application/json",cookie_hdr);
+            return;
+        }
+        std::string saved;
+        const int src=save_ps4_progress_set(npwr,parsed_raw,saved);
+        if(src==200){
+            cache.ready=false;cache.revision.clear();
+            auto resp=Json::parse(saved,nullptr,false);
+            if(resp.is_object()){
+                resp["earned"]=parsed.value("earned",0);
+                resp["total"]=parsed.value("total",0);
+                reply(fd,"200 OK",resp.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
+            }else{
+                reply(fd,"200 OK",saved,"application/json",cookie_hdr);
+            }
+        }else{
+            reply(fd,src==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+        }
+        return;
+    }
     if(playtime_post){
         const auto pid=std::string(std::string_view(req.path).substr(playtime_path.size()));
         const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
@@ -1224,7 +1313,9 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
             auto trophies=Json::array();
             for(const auto& trophy:catalog.view["trophies"])if(field(trophy,"gameId",9)==game)
                 trophies.push_back(Json{{"id",field(trophy,"id",32)}});
-            page=Json::parse(web_linked_capture_page(roots,profile,game,linked_title,cursor,bind,trophies.dump()),nullptr,false);
+            auto title_it=catalog.game_titles.find(game);
+            const std::string gtitle=title_it!=catalog.game_titles.end()?title_it->second:std::string{};
+            page=Json::parse(web_linked_capture_page(roots,profile,game,linked_title,cursor,bind,trophies.dump(),gtitle),nullptr,false);
         }else{
             auto trophies=Json::array();
             for(const auto& trophy:catalog.view["trophies"])if(field(trophy,"gameId",9)==game)
@@ -1318,7 +1409,8 @@ ServerVersion existing_server(std::uint32_t address) {
                result.ends_with("TROFY-WEB-BETA/6")||result.ends_with("TROFY-WEB-BETA/7")||result.ends_with("TROFY-WEB-BETA/8")||
                result.ends_with("TROFY-WEB-BETA/9")||result.ends_with("TROFY-WEB-BETA/10")||result.ends_with("TROFY-WEB-BETA/11")||
                result.ends_with("TROFY-WEB-BETA/12")||result.ends_with("TROFY-WEB-BETA/13")||result.ends_with("TROFY-WEB-BETA/14")||
-               result.ends_with("TROFY-WEB-BETA/15")||result.ends_with("TROFY-WEB-BETA/16"))return ServerVersion::old;
+               result.ends_with("TROFY-WEB-BETA/15")||result.ends_with("TROFY-WEB-BETA/16")||
+               result.ends_with("TROFY-WEB-BETA/17"))return ServerVersion::old;
         }
     }
     return ServerVersion::absent;

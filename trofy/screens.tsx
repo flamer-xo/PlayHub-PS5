@@ -500,7 +500,7 @@ export function GameSummary({
       <Panel x={438} w={852} h={370} p={p}>
         <Box x={32} y={24} w={788}>
           <Label size={14} color={p.accent}>
-            {game.custom ? `${game.platform} · CUSTOM` : `${game.platform} · SUA JORNADA`}
+            {`${game.platform} · SUA JORNADA`}
           </Label>
           <Label size={36} bold color={p.ink} style={{ marginTop: 12 }}>
             {gameHours(game)} jogadas{game.playtimeOverridden ? " *" : ""}
@@ -512,11 +512,14 @@ export function GameSummary({
             <Progress p={p} value={percent(game)} width={780} />
           </View>
           <Label color={p.muted} size={18} style={{ marginTop: 10 }}>
-            {game.total ? `${percent(game)}%${game.trophiesKnown === false ? " confirmado" : " da coleção"}` : "Progresso indisponível"} · Última sessão: {playedDate(game.lastPlayed)}
+            {game.total ? `${percent(game)}%${game.trophiesKnown === false ? " confirmado" : " da coleção"}` : "Progresso indisponível"}{game.lastPlayed && game.lastPlayed !== "Indisponível" && game.lastPlayed !== "Unavailable" ? ` · Última sessão: ${playedDate(game.lastPlayed)}` : ""}
           </Label>
-          <Label translate={false} size={18} color={p.muted} style={{ marginTop: 18 }}>
-            {game.custom ? game.description : generatedGameDescription(game.description)}
-          </Label>
+          {(() => {
+            const desc = game.custom
+              ? (game.description === "Custom game slot." ? "" : game.description)
+              : generatedGameDescription(game.description);
+            return desc ? <Label translate={false} size={18} color={p.muted} style={{ marginTop: 18 }}>{desc}</Label> : null;
+          })()}
           <View style={{ flexDirection: "row", gap: 14, marginTop: 18, alignItems: "center" }}>
             {showTrophies ? <Button
               p={p}
@@ -525,9 +528,7 @@ export function GameSummary({
             >
               <Label color={p.accent}>Ver conquistas</Label>
               <Icon name="arrow" color={p.accent} />
-            </Button> : <Label translate={false} size={15} color={p.muted}>
-              {game.trophyDuplicate ? "Linked trophy set is already shown on a real game." : "View-only custom slot. Manage in Trofy Web."}
-            </Label>}
+            </Button> : null}
           </View>
         </Box>
       </Panel>

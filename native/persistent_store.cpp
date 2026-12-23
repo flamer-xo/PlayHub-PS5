@@ -191,6 +191,17 @@ bool valid_iso_date(const std::string& s){
 bool valid_npwr_str(const std::string& npwr){
     return npwr.size()==12&&npwr.starts_with("NPWR")&&npwr.substr(9)=="_00"&&npwr.find_first_not_of("0123456789",4)==9;
 }
+bool valid_capture_link(const std::string& link){
+    if(link.empty())return false;
+    if(real_catalog_title(link))return true;
+    constexpr const char* prefix="_QkVidEdt/";
+    if(!link.starts_with(prefix))return false;
+    auto seg=link.substr(10);
+    if(seg.empty()||seg.size()>120||seg[0]=='.'||seg=="."||seg=="..")return false;
+    if(seg.find('/')!=std::string::npos||seg.find('\\')!=std::string::npos||seg.find("..")!=std::string::npos)return false;
+    for(unsigned char c:seg)if(c<0x20||c==0x7f)return false;
+    return true;
+}
 CatalogJson normalize_custom_entry(const CatalogJson& raw,unsigned fallback_order){
     if(!raw.is_object())return {};
     auto id=raw.value("id",std::string{});
@@ -218,7 +229,7 @@ CatalogJson normalize_custom_entry(const CatalogJson& raw,unsigned fallback_orde
     auto linked=raw.value("linkedTitleId",std::string{});
     if(!real_catalog_title(linked))linked.clear();
     auto linked_capture=raw.value("linkedCaptureTitleId",std::string{});
-    if(!real_catalog_title(linked_capture))linked_capture.clear();
+    if(!valid_capture_link(linked_capture))linked_capture.clear();
     std::int64_t minutes=0;
     if(raw.contains("minutes")&&raw["minutes"].is_number_integer()){
         auto m=raw["minutes"].get<std::int64_t>();
@@ -349,6 +360,59 @@ std::string playtime_overrides_revision(){
     if(fstatat(root.value,"playtime_overrides.json",&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||st.st_nlink!=1)return "absent";
     return std::to_string(st.st_ino)+":"+std::to_string(st.st_size)+":"+std::to_string(st.st_mtim.tv_sec)+":"+std::to_string(st.st_mtim.tv_nsec);
 }
+CatalogJson read_ps4_progress_store_locked(){
+    CatalogJson out={{"schemaVersion",1},{"updatedAt",now_iso_utc()},{"sets",CatalogJson::object()}};
+    FD root(global_root(false));
+    if(root.value<0)return out;
+    auto bytes=read_fd_slot(root.value,"ps4_trophy_progress.json",custom_json_limit);
+    if(bytes.empty())return out;
+    auto parsed=CatalogJson::parse(bytes.begin(),bytes.end(),nullptr,false);
+    if(!parsed.is_object()||!parsed.contains("sets")||!parsed["sets"].is_object())return out;
+    for(auto it=parsed["sets"].begin();it!=parsed["sets"].end();++it){
+        if(!valid_npwr_str(it.key())||!it.value().is_object())continue;
+        CatalogJson earned_ids=CatalogJson::array();
+        std::set<std::string> seen;
+        if(it.value().contains("earnedIds")&&it.value()["earnedIds"].is_array()){
+            for(const auto& v:it.value()["earnedIds"]){
+                if(!v.is_string())continue;
+                auto tid=v.get<std::string>();
+                if(tid.size()==4&&tid.find_first_not_of("0123456789")==std::string::npos&&seen.insert(tid).second){
+                    earned_ids.push_back(std::move(tid));
+                }
+            }
+        }
+        CatalogJson earned_at=CatalogJson::object();
+        if(it.value().contains("earnedAt")&&it.value()["earnedAt"].is_object()){
+            for(auto ait=it.value()["earnedAt"].begin();ait!=it.value()["earnedAt"].end();++ait){
+                if(!seen.contains(ait.key())||!ait.value().is_string())continue;
+                auto d=ait.value().get<std::string>();
+                if(valid_iso_date(d)&&!d.empty())earned_at[ait.key()]=std::move(d);
+            }
+        }
+        auto src=it.value().value("source",std::string("manual"));
+        if(src!="manual"&&src!="db_upload")src="manual";
+        out["sets"][it.key()]={
+            {"source",std::move(src)},
+            {"earnedIds",std::move(earned_ids)},
+            {"earnedAt",std::move(earned_at)},
+            {"updatedAt",it.value().value("updatedAt",std::string{})}
+        };
+    }
+    if(parsed.contains("updatedAt")&&parsed["updatedAt"].is_string())out["updatedAt"]=parsed["updatedAt"];
+    return out;
+}
+std::string load_ps4_progress_json(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    return read_ps4_progress_store_locked().dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+}
+std::string ps4_progress_revision(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return "absent";
+    struct stat st{};
+    if(fstatat(root.value,"ps4_trophy_progress.json",&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||st.st_nlink!=1)return "absent";
+    return std::to_string(st.st_ino)+":"+std::to_string(st.st_size)+":"+std::to_string(st.st_mtim.tv_sec)+":"+std::to_string(st.st_mtim.tv_nsec);
+}
 int set_playtime_override(const std::string& id,std::int64_t minutes,bool reset,std::int64_t& out_minutes){
     if(!reset&&(minutes<0||minutes>6000000))return 400;
     std::lock_guard<std::mutex> lock(store_mutex);
@@ -456,7 +520,7 @@ int create_custom_game(const std::string& body_json,std::string& out_game_json){
     if(npwr.empty())npwr=input.value("trophyNpwrId",std::string{});
     if(!npwr.empty()&&!valid_npwr_str(npwr))return 400;
     auto linked_capture=input.value("linkedCaptureTitleId",std::string{});
-    if(!linked_capture.empty()&&!real_catalog_title(linked_capture))return 400;
+    if(!linked_capture.empty()&&!valid_capture_link(linked_capture))return 400;
     std::int64_t minutes=0;
     if(input.contains("minutes")&&input["minutes"].is_number_integer()){
         auto m=input["minutes"].get<std::int64_t>();
@@ -521,7 +585,7 @@ int update_custom_game(const std::string& id,const std::string& body_json,std::s
         }
         if(input.contains("linkedCaptureTitleId")&&input["linkedCaptureTitleId"].is_string()){
             auto cap=input["linkedCaptureTitleId"].get<std::string>();
-            if(!cap.empty()&&!real_catalog_title(cap))return 400;
+            if(!cap.empty()&&!valid_capture_link(cap))return 400;
             g["linkedCaptureTitleId"]=cap;
         }
         if(input.contains("clearCover")&&input["clearCover"].is_boolean()&&input["clearCover"].get<bool>()){
@@ -646,22 +710,105 @@ int save_custom_gallery_image(const std::string& id,const unsigned char* bytes,s
     out_filename=filename;
     return 200;
 }
+bool write_ps4_progress_store_locked(CatalogJson& store){
+    store["schemaVersion"]=1;
+    store["updatedAt"]=now_iso_utc();
+    auto bytes=store.dump(2,' ',false,CatalogJson::error_handler_t::replace);
+    if(bytes.size()>custom_json_limit)return false;
+    FD root(global_root(true));
+    if(root.value<0)return false;
+    return write_fd_slot(root.value,"ps4_trophy_progress.json",bytes.data(),bytes.size(),nullptr,0,disk_limit);
+}
+int save_ps4_progress_set(const std::string& npwr,const std::string& body_json,std::string& out_json){
+    if(!valid_npwr_str(npwr))return 400;
+    auto input=CatalogJson::parse(body_json,nullptr,false);
+    if(!input.is_object())return 400;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto store=read_ps4_progress_store_locked();
+    if(input.contains("reset")&&input["reset"].is_boolean()&&input["reset"].get<bool>()){
+        store["sets"].erase(npwr);
+        if(!write_ps4_progress_store_locked(store))return 500;
+        out_json=CatalogJson{{"npwrId",npwr},{"reset",true},{"earnedIds",CatalogJson::array()}}.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+        return 200;
+    }
+    if(!input.contains("earnedIds")||!input["earnedIds"].is_array()||input["earnedIds"].size()>1000)return 400;
+    CatalogJson earned_ids=CatalogJson::array();
+    std::set<std::string> seen;
+    for(const auto& v:input["earnedIds"]){
+        if(!v.is_string())continue;
+        auto tid=v.get<std::string>();
+        if(tid.size()==4&&tid.find_first_not_of("0123456789")==std::string::npos&&seen.insert(tid).second){
+            earned_ids.push_back(std::move(tid));
+        }
+    }
+    CatalogJson earned_at=CatalogJson::object();
+    if(input.contains("earnedAt")&&input["earnedAt"].is_object()){
+        for(auto it=input["earnedAt"].begin();it!=input["earnedAt"].end();++it){
+            if(!seen.contains(it.key())||!it.value().is_string())continue;
+            auto d=it.value().get<std::string>();
+            if(valid_iso_date(d)&&!d.empty())earned_at[it.key()]=std::move(d);
+        }
+    }
+    auto src=input.value("source",std::string("manual"));
+    if(src!="manual"&&src!="db_upload")src="manual";
+    CatalogJson entry={
+        {"source",std::move(src)},
+        {"earnedIds",std::move(earned_ids)},
+        {"earnedAt",std::move(earned_at)},
+        {"updatedAt",now_iso_utc()}
+    };
+    store["sets"][npwr]=entry;
+    if(!write_ps4_progress_store_locked(store))return 500;
+    entry["npwrId"]=npwr;
+    out_json=entry.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+    return 200;
+}
+int write_ps4_import_temp(const unsigned char* bytes,std::size_t size,std::string& out_path){
+    out_path.clear();
+    if(!bytes||size<100||size>32*1024*1024)return 400;
+    if(std::memcmp(bytes,"SQLite format 3",16)!=0)return 415;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(true));
+    if(root.value<0)return 500;
+    if(!write_fd_slot(root.value,".ps4_import_tmp.db",bytes,size,nullptr,0,disk_limit))return errno==ENOSPC?507:500;
+#ifdef TROFY_STORE_TEST
+    out_path=std::string(::trofy_store_test_root)+"/trofy/.ps4_import_tmp.db";
+#else
+    out_path="/data/trofy/.ps4_import_tmp.db";
+#endif
+    return 200;
+}
+void remove_ps4_import_temp(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value>=0)(void)unlinkat(root.value,".ps4_import_tmp.db",0);
+}
 bool valid_theme_id(const std::string& id){
     static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
     for(const char* t:themes)if(id==t)return true;
     return false;
 }
+bool valid_theme_mode(const std::string& mode){
+    return mode=="dark"||mode=="light";
+}
 CatalogJson read_global_prefs_locked(){
-    CatalogJson out={{"theme","blue"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+    CatalogJson out={{"theme","blue"},{"themeMode","dark"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
     FD root(global_root(false));
     if(root.value<0)return out;
     auto bytes=read_fd_slot(root.value,"preferences.json",16384);
     if(bytes.empty())return out;
     auto parsed=CatalogJson::parse(bytes.begin(),bytes.end(),nullptr,false);
     if(!parsed.is_object())return out;
+    std::string theme="blue";
     if(parsed.contains("theme")&&parsed["theme"].is_string()){
         auto t=parsed["theme"].get<std::string>();
-        if(valid_theme_id(t))out["theme"]=t;
+        if(valid_theme_id(t)){theme=t;out["theme"]=t;}
+    }
+    if(parsed.contains("themeMode")&&parsed["themeMode"].is_string()){
+        auto m=parsed["themeMode"].get<std::string>();
+        if(valid_theme_mode(m))out["themeMode"]=m;
+    }else if(theme=="frost"){
+        out["themeMode"]="light";
     }
     if(parsed.contains("includeAllProfiles")&&parsed["includeAllProfiles"].is_boolean()){
         out["includeAllProfiles"]=parsed["includeAllProfiles"].get<bool>();
@@ -691,16 +838,22 @@ int save_global_preferences(unsigned profile,const std::string& body_json,std::s
         if(!valid_theme_id(t))return 400;
         prefs["theme"]=t;
     }
+    if(input.contains("themeMode")&&input["themeMode"].is_string()){
+        auto m=input["themeMode"].get<std::string>();
+        if(!valid_theme_mode(m))return 400;
+        prefs["themeMode"]=m;
+    }
     if(input.contains("includeAllProfiles")&&input["includeAllProfiles"].is_boolean()){
         prefs["includeAllProfiles"]=input["includeAllProfiles"].get<bool>();
     }
     if(!write_global_prefs_locked(prefs))return 500;
-    // Also mirror theme + includeAllProfiles into the active profile preferences if present so TV UI picks it up live.
+    // Also mirror theme + themeMode + includeAllProfiles into the active profile preferences if present so TV UI picks it up live.
     auto pbytes=read_slot(profile,"preferences.json",4096);
     if(!pbytes.empty()){
         auto pp=CatalogJson::parse(pbytes.begin(),pbytes.end(),nullptr,false);
         if(pp.is_object()){
             pp["theme"]=prefs["theme"];
+            pp["themeMode"]=prefs["themeMode"];
             pp["includeAllProfiles"]=prefs["includeAllProfiles"];
             auto dumped=pp.dump();
             if(dumped.size()<=4096)(void)write_slot(profile,"preferences.json",dumped.data(),dumped.size());
@@ -789,7 +942,7 @@ bool read_wrapped_avatar(std::vector<unsigned char>& out_bytes,std::string& out_
 }
 bool valid_backup_rel_path(const std::string& p){
     if(p.empty()||p.size()>140||p[0]=='/'||p[0]=='.'||p.find("..")!=std::string::npos||p.find('\\')!=std::string::npos)return false;
-    if(p=="custom_games.json"||p=="playtime_overrides.json"||p=="preferences.json"
+    if(p=="custom_games.json"||p=="playtime_overrides.json"||p=="ps4_trophy_progress.json"||p=="preferences.json"
        ||p=="wrapped_profile.json"||p=="wrapped_avatar.png"||p=="wrapped_avatar.jpg"
        ||p=="profile_preferences.json")return true;
     if(p.starts_with("custom_covers/")){
@@ -817,7 +970,7 @@ bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_fil
             out_files.push_back({archive_path,std::move(b)});
         }
     };
-    for(const char* name:{"custom_games.json","playtime_overrides.json","preferences.json","wrapped_profile.json"}){
+    for(const char* name:{"custom_games.json","playtime_overrides.json","ps4_trophy_progress.json","preferences.json","wrapped_profile.json"}){
         push_from_dir(root.value,name,name,custom_json_limit);
     }
     for(const char* name:{"wrapped_avatar.png","wrapped_avatar.jpg"}){
@@ -884,7 +1037,7 @@ void save_safety_snapshot_locked(int root_fd){
     if(mkdirat(root_fd,".backup_snapshot",0700)&&errno!=EEXIST)return;
     FD snap(openat(root_fd,".backup_snapshot",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
     if(snap.value<0)return;
-    for(const char* name:{"custom_games.json","playtime_overrides.json","preferences.json","wrapped_profile.json"}){
+    for(const char* name:{"custom_games.json","playtime_overrides.json","ps4_trophy_progress.json","preferences.json","wrapped_profile.json"}){
         auto b=read_fd_slot(root_fd,name,custom_json_limit);
         if(!b.empty())(void)write_fd_slot(snap.value,name,b.data(),b.size(),nullptr,0,16*1024*1024);
     }
@@ -981,7 +1134,22 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
         }
     }
 
-    // 3. Global preferences.json (theme + includeAllProfiles)
+    // 2b. ps4_trophy_progress.json
+    if(auto* psf=find_file("ps4_trophy_progress.json")){
+        auto incoming=CatalogJson::parse(psf->bytes.begin(),psf->bytes.end(),nullptr,false);
+        if(incoming.is_object()&&incoming.contains("sets")&&incoming["sets"].is_object()){
+            CatalogJson target=replace_mode?CatalogJson{{"schemaVersion",1},{"updatedAt",now_iso_utc()},{"sets",CatalogJson::object()}}:read_ps4_progress_store_locked();
+            for(auto it=incoming["sets"].begin();it!=incoming["sets"].end();++it){
+                if(!valid_npwr_str(it.key())||!it.value().is_object())continue;
+                if(!replace_mode&&target["sets"].contains(it.key()))continue;
+                target["sets"][it.key()]=it.value();
+            }
+            if(!write_ps4_progress_store_locked(target))return 500;
+            ++restored_files;
+        }
+    }
+
+    // 3. Global preferences.json (theme + themeMode + includeAllProfiles)
     if(auto* gf=find_file("preferences.json")){
         auto incoming=CatalogJson::parse(gf->bytes.begin(),gf->bytes.end(),nullptr,false);
         if(incoming.is_object()){
@@ -990,6 +1158,7 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
             const bool exists=fstatat(root.value,"preferences.json",&st,AT_SYMLINK_NOFOLLOW)==0;
             if(replace_mode||!exists){
                 if(incoming.contains("theme")&&incoming["theme"].is_string()&&valid_theme_id(incoming["theme"].get<std::string>()))cur["theme"]=incoming["theme"];
+                if(incoming.contains("themeMode")&&incoming["themeMode"].is_string()&&valid_theme_mode(incoming["themeMode"].get<std::string>()))cur["themeMode"]=incoming["themeMode"];
                 if(incoming.contains("includeAllProfiles")&&incoming["includeAllProfiles"].is_boolean())cur["includeAllProfiles"]=incoming["includeAllProfiles"];
                 (void)write_global_prefs_locked(cur);
                 ++restored_files;
@@ -1076,15 +1245,16 @@ bool save_preferences(unsigned profile,const std::string& value){
     std::lock_guard<std::mutex> lock(store_mutex);
     const bool ok=write_slot(profile,"preferences.json",value.data(),value.size());
     if(ok){
-        // Mirror shared display preferences (theme + includeAllProfiles) to /data/trofy/preferences.json.
+        // Mirror shared display preferences (theme + themeMode + includeAllProfiles) to /data/trofy/preferences.json.
         FD root(global_root(true));
         if(root.value>=0){
-            CatalogJson g={{"theme","blue"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+            CatalogJson g={{"theme","blue"},{"themeMode","dark"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
             auto existing=read_fd_slot(root.value,"preferences.json",16384);
             if(!existing.empty()){
                 auto ep=CatalogJson::parse(existing.begin(),existing.end(),nullptr,false);
                 if(ep.is_object()){
                     if(ep.contains("theme")&&ep["theme"].is_string())g["theme"]=ep["theme"];
+                    if(ep.contains("themeMode")&&ep["themeMode"].is_string()&&(ep["themeMode"]=="dark"||ep["themeMode"]=="light"))g["themeMode"]=ep["themeMode"];
                     if(ep.contains("includeAllProfiles")&&ep["includeAllProfiles"].is_boolean())g["includeAllProfiles"]=ep["includeAllProfiles"];
                 }
             }
@@ -1092,6 +1262,10 @@ bool save_preferences(unsigned profile,const std::string& value){
                 auto t=j["theme"].get<std::string>();
                 static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
                 for(const char* allowed:themes)if(t==allowed){g["theme"]=t;break;}
+            }
+            if(j.contains("themeMode")&&j["themeMode"].is_string()){
+                auto m=j["themeMode"].get<std::string>();
+                if(m=="dark"||m=="light")g["themeMode"]=m;
             }
             if(j.contains("includeAllProfiles")&&j["includeAllProfiles"].is_boolean()){
                 g["includeAllProfiles"]=j["includeAllProfiles"].get<bool>();

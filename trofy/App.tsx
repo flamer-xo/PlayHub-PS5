@@ -31,7 +31,7 @@ import {
   Icon,
   Label,
   Panel,
-  palettes,
+  getThemePalette,
   tierColor,
 } from "./ui";
 import {
@@ -118,7 +118,7 @@ function TrofyApp() {
   const showUpdatePopup=!opening&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&updateAvailable&&Boolean(appUpdate.status.latestVersion)&&appUpdate.status.latestVersion!==preferences.dismissedUpdateVersion&&appUpdate.status.state!=="applying";
   const showHolidayNotice=!opening&&hydrated&&rawSnapshot.mode==="live"&&!showUpdatePopup&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
   const snapshot=visibleCollection(rawSnapshot,preferences.hiddenGames);
-  const p = palettes[theme];
+  const p = getThemePalette(theme, preferences.themeMode);
   useEffect(()=>{
     if(confirmApplyOpen){
       pendingHeaderFocus.current=null;

@@ -30,6 +30,15 @@ interface TrophySetInfo {
   status: "unlinked" | "library" | "custom";
   matchedGameId: string;
   formatUnsupported: boolean;
+  catalogAvailable?: boolean;
+  unlocksAvailable?: boolean;
+}
+
+interface CaptureFolderInfo {
+  folder: string;
+  name: string;
+  category: string;
+  count: number;
 }
 
 interface ConsoleTitleInfo {
@@ -82,6 +91,8 @@ const emptyDraft: Draft = {
 const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
 const NPWR_RE = /^NPWR\d{5}_\d{2}$/;
 const TITLE_ID_RE = /^(PPSA|CUSA)\d{5}$/;
+const isValidCaptureLink = (v: string) =>
+  !v || TITLE_ID_RE.test(v.toUpperCase()) || (v.startsWith("_QkVidEdt/") && v.length > 10 && !v.includes("..") && !v.slice(10).includes("/"));
 
 function formatMinutes(total?: number): string {
   const m = Math.max(0, Math.round(total ?? 0));
@@ -129,6 +140,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
   const [slots, setSlots] = useState<CustomGameSlot[]>([]);
   const [trophySets, setTrophySets] = useState<TrophySetInfo[]>([]);
   const [consoleTitles, setConsoleTitles] = useState<ConsoleTitleInfo[]>([]);
+  const [captureFolders, setCaptureFolders] = useState<CaptureFolderInfo[]>([]);
   const [loading, setLoading] = useState(live);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -160,8 +172,9 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
         setTrophySets(Array.isArray(sdata.sets) ? sdata.sets : []);
       }
       if (titlesRes && titlesRes.ok) {
-        const tdata: { titles?: ConsoleTitleInfo[] } = await titlesRes.json();
+        const tdata: { titles?: ConsoleTitleInfo[]; captureFolders?: CaptureFolderInfo[] } = await titlesRes.json();
         setConsoleTitles(Array.isArray(tdata.titles) ? tdata.titles : []);
+        setCaptureFolders(Array.isArray(tdata.captureFolders) ? tdata.captureFolders : []);
       }
       setRev(r => r + 1);
     } catch {
@@ -244,9 +257,10 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
       setError("Linked NPWR must match NPWR00000_00 or be empty.");
       return;
     }
-    const capId = draft.linkedCaptureTitleId.trim().toUpperCase();
-    if (capId && !TITLE_ID_RE.test(capId)) {
-      setError("Linked Capture Title ID must match PPSA00000 or CUSA00000, or be empty.");
+    const rawCap = draft.linkedCaptureTitleId.trim();
+    const capId = rawCap.startsWith("_QkVidEdt/") ? rawCap : rawCap.toUpperCase();
+    if (!isValidCaptureLink(capId)) {
+      setError("Linked Capture ID must be PPSA00000, CUSA00000, or _QkVidEdt/<folder>.");
       return;
     }
     const h = Math.max(0, parseInt(draft.hours || "0", 10) || 0);
@@ -288,7 +302,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
   }
 
   async function quickCreateFromSet(set: TrophySetInfo) {
-    if (!live || busy || set.formatUnsupported || !set.npwrId) return;
+    if (!live || busy || !set.npwrId) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -424,8 +438,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
     }
   }
 
-  const orphanSets = trophySets.filter(s => !s.formatUnsupported && s.status === "unlinked");
-  const unsupportedPs4Sets = trophySets.filter(s => s.platform === "PS4" && s.formatUnsupported);
+  const orphanSets = trophySets.filter(s => Boolean(s.npwrId) && s.status === "unlinked");
   const selectedConsoleTitle = consoleTitles.find(item => item.titleId === draft.originalTitleId);
 
   return (
@@ -469,11 +482,34 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
               </select>
             </label>
             <label className="custom-field">
-              Linked Capture Title ID (optional)
-              <input type="text" maxLength={9} value={draft.linkedCaptureTitleId} disabled={busy}
-                onChange={e => setDraft({ ...draft, linkedCaptureTitleId: e.target.value.toUpperCase() })} placeholder="PPSA01411 / CUSA00000" />
+              Linked Capture ID or _QkVidEdt Folder (optional)
+              <input type="text" list="qk-capture-folders" maxLength={140} value={draft.linkedCaptureTitleId} disabled={busy}
+                onChange={e => {
+                  const v = e.target.value;
+                  setDraft({ ...draft, linkedCaptureTitleId: v.startsWith("_QkVidEdt/") ? v : v.toUpperCase() });
+                }} placeholder="PPSA01411 / CUSA00000 / _QkVidEdt/Game" />
+              <datalist id="qk-capture-folders">
+                {captureFolders.map(cf => <option key={cf.folder} value={cf.folder}>{cf.name} ({cf.count})</option>)}
+              </datalist>
             </label>
           </div>
+          {captureFolders.length > 0 && (
+            <label className="custom-field">
+              Discovered _QkVidEdt Clip Folders ({captureFolders.length})
+              <select value={captureFolders.some(cf => cf.folder === draft.linkedCaptureTitleId) ? draft.linkedCaptureTitleId : ""}
+                disabled={busy}
+                onChange={e => {
+                  if (e.target.value) setDraft({ ...draft, linkedCaptureTitleId: e.target.value });
+                }}>
+                <option value="">Bind a _QkVidEdt folder…</option>
+                {captureFolders.map(cf => (
+                  <option key={cf.folder} value={cf.folder}>
+                    {cf.name} ({cf.count} {cf.category}{cf.count === 1 ? "" : "s"})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {selectedConsoleTitle && (selectedConsoleTitle.hasIcon || selectedConsoleTitle.hasBackground) && (
             <div className="custom-art-hint" style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "10px" }}>
               {selectedConsoleTitle.hasIcon && (
@@ -525,8 +561,8 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           </div>
           <div className="custom-form-grid">
             <label className="custom-field">
-              Link Trophy Set (PS5 trophy2 / PS4 trophy_local.db)
-              <select value={trophySets.some(s => !s.formatUnsupported && s.npwrId === draft.linkedNpwr.toUpperCase()) ? draft.linkedNpwr.toUpperCase() : ""}
+              Link Trophy Set (PS5 trophy2 / PS4 TROPHY.TRP &amp; DB)
+              <select value={trophySets.some(s => Boolean(s.npwrId) && s.npwrId === draft.linkedNpwr.toUpperCase()) ? draft.linkedNpwr.toUpperCase() : ""}
                 disabled={busy}
                 onChange={e => {
                   const v = e.target.value;
@@ -540,17 +576,18 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                 }}>
                 <option value="">None / View-Only</option>
                 {trophySets.map((s, idx) => {
-                  const tag = s.formatUnsupported
-                    ? "PS4 (encrypted / unavailable)"
-                    : s.status === "library" ? `In Library (${s.matchedGameId})`
+                  const statusTag = s.status === "library" ? `In Library (${s.matchedGameId})`
                     : s.status === "custom" ? `Linked (${s.matchedGameId})`
-                    : "Unlinked / Orphan";
+                    : "Unlinked";
+                  const unlockTag = s.unlocksAvailable === false && s.catalogAvailable
+                    ? "Catalog ready · sync unlocks"
+                    : s.unlocksAvailable === false && !s.total
+                    ? "Link to sync manually"
+                    : `${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""}`;
                   const hasReadableTitle = s.title && s.title !== s.npwrId && s.title !== "PS4 (encrypted / unavailable)";
                   const titlePart = hasReadableTitle ? `${s.title} (${s.npwrId})` : s.npwrId;
-                  const label = s.formatUnsupported
-                    ? `${s.platform} · ${s.npwrId || "PS4 DB"} · ${tag}`
-                    : `${s.platform} · ${titlePart} · ${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""} · ${tag}`;
-                  return <option key={`${s.npwrId || "db"}-${idx}`} value={s.npwrId} disabled={s.formatUnsupported}>{label}</option>;
+                  const label = `${s.platform} · ${titlePart} · ${unlockTag} · ${statusTag}`;
+                  return <option key={`${s.npwrId || "db"}-${idx}`} value={s.npwrId} disabled={!s.npwrId}>{label}</option>;
                 })}
               </select>
             </label>
@@ -587,15 +624,19 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
           <h3>Unlinked Trophy Sets ({orphanSets.length})</h3>
           {orphanSets.map(s => (
             <div key={s.npwrId} className="custom-orphan-row">
-              <span><strong>{s.title && s.title !== s.npwrId ? s.title : s.npwrId}</strong> · <small>{s.platform}{s.title && s.title !== s.npwrId ? ` · ${s.npwrId}` : ""} · {s.earned}/{s.total}{s.platinumEarned ? " ★" : ""}</small></span>
+              <span>
+                <strong>{s.title && s.title !== s.npwrId ? s.title : s.npwrId}</strong> ·{" "}
+                <small>
+                  {s.platform}{s.title && s.title !== s.npwrId ? ` · ${s.npwrId}` : ""} ·{" "}
+                  {s.unlocksAvailable === false && s.catalogAvailable
+                    ? `${s.total} trophies (sync unlocks)`
+                    : `${s.earned}/${s.total}${s.platinumEarned ? " ★" : ""}`}
+                </small>
+              </span>
               <button type="button" className="secondary-btn" disabled={busy} onClick={() => void quickCreateFromSet(s)}>Create Slot</button>
             </div>
           ))}
         </div>
-      )}
-
-      {live && unsupportedPs4Sets.length > 0 && (
-        <p className="custom-note">Detected {unsupportedPs4Sets.length} unreadable/encrypted PS4 trophy folder(s); skipped safely.</p>
       )}
 
       {loading ? <p className="empty">Loading custom games…</p> : !slots.length ? (

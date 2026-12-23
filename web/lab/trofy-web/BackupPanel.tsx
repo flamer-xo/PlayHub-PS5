@@ -1,6 +1,6 @@
 import { useState, type ChangeEvent } from "react";
 import { observedFetch } from "./diagnostics";
-import { themeList, type ThemeId } from "../../../trofy/themes";
+import { getThemePalette, themeList, type ThemeId, type ThemeMode } from "../../../trofy/themes";
 
 interface ImportSummary {
   ok?: boolean;
@@ -16,14 +16,18 @@ interface ImportSummary {
 export function BackupPanel({
   live,
   themeId,
+  themeMode,
   onSelectTheme,
+  onSelectThemeMode,
   includeAllProfiles,
   onToggleAllProfiles,
   onCatalogRefresh,
 }: {
   live: boolean;
   themeId: ThemeId;
+  themeMode: ThemeMode;
   onSelectTheme: (id: ThemeId) => void;
+  onSelectThemeMode: (mode: ThemeMode) => void;
   includeAllProfiles: boolean;
   onToggleAllProfiles: (next: boolean) => void;
   onCatalogRefresh?: () => void;
@@ -104,7 +108,7 @@ export function BackupPanel({
       <p className="eyebrow">Format-Proof Recovery · /data/trofy/</p>
       <h1>Backup &amp; Settings</h1>
       <p className="muted">
-        Export or restore everything inside <code>/data/trofy/</code> in one integrity-checked <code>.tbak</code> bundle (custom games, covers, backgrounds, custom gallery, playtime overrides, Wrapped profile/avatar, and preferences).
+        Export or restore everything inside <code>/data/trofy/</code> in one integrity-checked <code>.tbak</code> bundle (custom games, covers, backgrounds, custom gallery, playtime overrides, PS4 trophy sync, Wrapped profile/avatar, and preferences).
       </p>
 
       {error && <p className="custom-error" role="alert">{error}</p>}
@@ -151,26 +155,35 @@ export function BackupPanel({
           />
           <span>
             <strong>Include captures &amp; trophies from all local profiles</strong>
-            <small className="muted">Default ON. Reads hidden captures under <code>/user/av_contents/</code> and read-only PS4 <code>trophy_local.db</code> across local accounts.</small>
+            <small className="muted">Default ON. Reads hidden captures under <code>/user/av_contents/</code> (including <code>_QkVidEdt</code>) and read-only PS4 <code>trophy_local.db</code> across local accounts.</small>
           </span>
         </label>
       </article>
 
       <article className="wrapped-card">
-        <h3>10 TV-Calibrated Themes</h3>
+        <div className="theme-card-head">
+          <h3>10 TV-Calibrated Themes</h3>
+          <div className="filters mode-toggle-group" role="group" aria-label="Color mode">
+            <button type="button" aria-pressed={themeMode === "dark"} onClick={() => onSelectThemeMode("dark")}>Dark</button>
+            <button type="button" aria-pressed={themeMode === "light"} onClick={() => onSelectThemeMode("light")}>Light</button>
+          </div>
+        </div>
         <div className="theme-swatch-grid">
-          {themeList.map(t => (
-            <button
-              key={t.id}
-              type="button"
-              className="theme-swatch"
-              aria-pressed={themeId === t.id}
-              onClick={() => onSelectTheme(t.id)}
-            >
-              <span className="swatch-dot" style={{ background: t.accent, borderColor: t.bg }} />
-              <span>{t.name}</span>
-            </button>
-          ))}
+          {themeList.map(t => {
+            const sw = getThemePalette(t.id, themeMode);
+            return (
+              <button
+                key={t.id}
+                type="button"
+                className="theme-swatch"
+                aria-pressed={themeId === t.id}
+                onClick={() => onSelectTheme(t.id)}
+              >
+                <span className="swatch-dot" style={{ background: sw.accent, borderColor: sw.bg }} />
+                <span>{t.name}</span>
+              </button>
+            );
+          })}
         </div>
       </article>
     </section>

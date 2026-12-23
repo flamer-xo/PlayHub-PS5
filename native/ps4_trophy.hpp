@@ -27,6 +27,7 @@ struct TrophySummary {
     bool valid = false;
     bool platinum = false;
     bool format_unsupported = false;
+    bool catalog_only = false;
     unsigned earned = 0;
     unsigned total = 0;
     unsigned unknown = 0;
@@ -261,14 +262,14 @@ inline std::vector<unsigned char> extract_sfm_from_trp(const std::vector<unsigne
     const uint64_t declared_size = be64(trp.data() + 8);
     const uint32_t count = be32(trp.data() + 16);
     const uint32_t entry_size = be32(trp.data() + 20);
-    if (version == 0 || version > 5 || declared_size != trp.size() || !count || count > 1024 || entry_size != 64) {
+    if (version > 5 || (declared_size != 0 && declared_size > trp.size()) || !count || count > 1024 || entry_size < 64 || entry_size > 128) {
         return {};
     }
-    const size_t table_end = 64 + size_t(count) * 64;
-    if (table_end > trp.size()) return {};
+    if (size_t(count) > (trp.size() - 64) / size_t(entry_size)) return {};
+    const size_t table_end = 64 + size_t(count) * size_t(entry_size);
     std::vector<unsigned char> fallback;
     for (uint32_t i = 0; i < count; ++i) {
-        const unsigned char* r = trp.data() + 64 + size_t(i) * 64;
+        const unsigned char* r = trp.data() + 64 + size_t(i) * size_t(entry_size);
         size_t len = 0;
         while (len < 32 && r[len]) {
             if (r[len] < 32 || r[len] > 126 || r[len] == '/' || r[len] == '\\') return {};
@@ -300,11 +301,11 @@ inline std::vector<unsigned char> extract_icon_from_trp(const std::vector<unsign
     const uint64_t declared_size = be64(trp.data() + 8);
     const uint32_t count = be32(trp.data() + 16);
     const uint32_t entry_size = be32(trp.data() + 20);
-    if (version == 0 || version > 5 || declared_size != trp.size() || !count || count > 1024 || entry_size != 64) {
+    if (version > 5 || (declared_size != 0 && declared_size > trp.size()) || !count || count > 1024 || entry_size < 64 || entry_size > 128) {
         return {};
     }
-    const size_t table_end = 64 + size_t(count) * 64;
-    if (table_end > trp.size()) return {};
+    if (size_t(count) > (trp.size() - 64) / size_t(entry_size)) return {};
+    const size_t table_end = 64 + size_t(count) * size_t(entry_size);
     std::string target_a, target_b;
     if (trophy_index < 0) {
         target_a = "ICON0.PNG";
@@ -320,7 +321,7 @@ inline std::vector<unsigned char> extract_icon_from_trp(const std::vector<unsign
     }
     std::vector<unsigned char> fallback;
     for (uint32_t i = 0; i < count; ++i) {
-        const unsigned char* r = trp.data() + 64 + size_t(i) * 64;
+        const unsigned char* r = trp.data() + 64 + size_t(i) * size_t(entry_size);
         size_t len = 0;
         while (len < 32 && r[len]) {
             if (r[len] < 32 || r[len] > 126 || r[len] == '/' || r[len] == '\\') return {};
@@ -511,10 +512,33 @@ inline TrophySummary read_trophy_set(OpenFn open_fn, const std::string& conf_roo
     }
 
     if (!usr.valid) {
-        // Without a validated TROPUSR.DAT we cannot prove unlocked progress.
-        // Mark unsupported if SFM/TRP was present or folder exists with encrypted/unknown data.
+        // Without a validated TROPUSR.DAT we cannot prove unlocked progress,
+        // but we ALWAYS expose the unencrypted TROPHY.TRP / TROPCONF.SFM catalog
+        // so the PS4 set is never hidden or disabled.
         if (sfm.valid) {
             out.title = sfm.title;
+            out.catalog_only = true;
+            for (const auto& [id, def] : sfm.defs) {
+                ++out.total;
+                ++out.unknown;
+                if (def.hidden) ++out.hidden_count;
+                if (need_trophies && !game_id.empty()) {
+                    char tid[8]{};
+                    std::snprintf(tid, sizeof tid, "%04u", id);
+                    out.trophies.push_back({
+                        {"id", game_id + "-" + tid},
+                        {"gameId", game_id},
+                        {"title", def.name.empty() ? (std::string("Trophy ") + tid) : def.name},
+                        {"description", def.detail},
+                        {"tier", detail::tier_name(def.grade)},
+                        {"earned", false},
+                        {"stateKnown", false},
+                        {"hidden", def.hidden}
+                    });
+                }
+            }
+            out.format_unsupported = false;
+        } else {
             out.format_unsupported = true;
         }
         return out;

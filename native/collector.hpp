@@ -26,8 +26,10 @@ std::string web_console_titles(const Roots&,unsigned);
 std::string web_custom_gallery(const Roots&,unsigned,const std::string& cust_id,std::size_t limit=36);
 std::string web_linked_capture_page(const Roots&,unsigned,const std::string& cust_id,
                                     const std::string& linked_title_id,const std::string& cursor,
-                                    const std::string& binding,const std::string& trophies);
+                                    const std::string& binding,const std::string& trophies,
+                                    const std::string& game_title="");
 std::string web_trophy_state_stamp(const Roots&,unsigned,const std::vector<std::string>& npwrs);
+std::string web_parse_uploaded_ps4_db(const Roots&,unsigned,const std::string& npwr,const std::string& db_path);
 #endif
 struct PageRequest {std::string game,kind,cursor;};
 std::string collect(const Roots&, unsigned profile, std::atomic<bool>& cancel, int budget_ms, const PageRequest& = {});

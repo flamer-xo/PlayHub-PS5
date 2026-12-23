@@ -213,6 +213,7 @@ export function hours(n: number) {
 // Native timestamps remain unchanged for ordering. Format only at display time;
 // do not depend on Intl/locale data that may be absent in the console runtime.
 export function playedDate(value: string, compact = false) {
+  if (!value || value === "Indisponível" || value === "Unavailable") return "Data indisponível";
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(value);
   if (!match) return /^\d{4}-/.test(value) ? "Data indisponível" : value;
   const [, year, month, day, hour, minute, second] = match;

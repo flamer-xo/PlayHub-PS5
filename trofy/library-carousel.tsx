@@ -6,7 +6,7 @@ import {FocusScope,View,Svg,Circle,Path,useFocus,useNavigationEvents} from "@ps5
 
 import {ControlHint,Footer} from "./footer";
 import {ConsoleHeader} from "./console-header";
-import {Artwork,Box,Button,Empty,GameBackdrop,Icon,Label} from "./ui";
+import {Artwork,Box,Button,Empty,Icon,Label} from "./ui";
 import {gameHours,normalized,percent} from "./model";
 import type {Game} from "./model";
 import {ringPath} from "./visual-geometry";
@@ -17,10 +17,9 @@ import type {ScreenProps} from "./screens";
 import {useCollectionPage} from "./collection-pages";
 import {ArtworkActivity,prefetchArtwork,useOriginalArtState} from "./original-art";
 type Props=ScreenProps&{onPhotoVisibilityChange?:(visible:boolean)=>void;index:number;setIndex:(i:number)=>void;filter:boolean;setFilter:(value:boolean)=>void;query:string;clearQuery:()=>void;search:()=>void;openTrophies:(g:Game)=>void};
-export function LibraryCarousel({p,s,go,open,openTrophies,homeArt,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange,updateAvailable}:Props){
+export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange,updateAvailable}:Props){
  const {focus,focusedKey}=useFocus();const {preferences,update}=useExperience();
  const [actions,setActions]=useState<Game|null>(null),[photo,setPhoto]=useState<Game|null>(null);
- const [spotlightGame,setSpotlightGame]=useState<Game|null>(null);
  useNavigationSound(["library-all","library-platinum","library-search","library-clear-search","action-"],`${filter}:${!!actions}`,!photo,true);
  const photoVisible=!!photo;
  useLayoutEffect(()=>{
@@ -41,12 +40,6 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt,index,setIndex
  const feedbackSelection=useRef(selected?.id);
  function select(next:number){const n=Math.max(0,Math.min(next,list.length-1)),g=list[n];if(g&&feedbackSelection.current!==g.id){if(feedbackSelection.current){playTone(preferences.sound);pulsePad(preferences.haptic);}feedbackSelection.current=g.id;}setIndex(n);}
  useEffect(()=>{feedbackSelection.current=selected?.id;},[selected?.id]);
- useEffect(()=>{
-  if(!selected||photo||actions){setSpotlightGame(null);return;}
-  if(selected.custom&&selected.hasBackground===false){setSpotlightGame(null);return;}
-  const timer=setTimeout(()=>setSpotlightGame(selected),220);
-  return ()=>clearTimeout(timer);
- },[selected?.id,selected?.custom,selected?.hasBackground,photo,actions]);
  useLayoutEffect(()=>{
   if(!focusCover.current||actions||photo)return;
   if(selected){
@@ -94,7 +87,6 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt,index,setIndex
  }}>
   <Box w={1600} h={900} c={p.bg}>
    <ArtworkActivity active={!photo}>
-   {spotlightGame && !photo && !actions && !(spotlightGame.id === s.games[0]?.id && !homeArt?.wallpaper) ? <GameBackdrop key={`spotlight-${spotlightGame.id}`} game={spotlightGame} p={p} cachedSource={spotlightGame.id === s.games[0]?.id && homeArt?.wallpaper ? homeArt.source : undefined} /> : null}
    <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"} updateAvailable={updateAvailable}/>
    <Box x={180} y={100} w={600}><Label size={39} bold color={p.ink}>Sua biblioteca</Label><Label size={18} color={p.muted} style={{marginTop:5}}>{list.length} jogos{query?` · “${query}”`:""}</Label></Box>
    <Box x={1044} y={129} w={450}><View style={{flexDirection:"row",gap:14}}>

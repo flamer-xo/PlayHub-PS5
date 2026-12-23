@@ -13,6 +13,9 @@ export const themeIds = [
 
 export type ThemeId = (typeof themeIds)[number];
 
+export const themeModes = ["dark", "light"] as const;
+export type ThemeMode = (typeof themeModes)[number];
+
 export interface ThemePalette {
   id: ThemeId;
   name: string;
@@ -33,7 +36,7 @@ export interface ThemePalette {
   isLight: boolean;
 }
 
-export const tvThemes: Record<ThemeId, ThemePalette> = {
+export const darkThemes: Record<ThemeId, ThemePalette> = {
   blue: {
     id: "blue",
     name: "PS5 Midnight",
@@ -201,13 +204,198 @@ export const tvThemes: Record<ThemeId, ThemePalette> = {
   frost: {
     id: "frost",
     name: "Trofy Frost",
+    subtitle: "Balanced slate · classic TV",
+    bg: "#10161E",
+    card: "#18212C",
+    ink: "#F1F5F9",
+    muted: "#9DB0C4",
+    side: "#0C141E",
+    sideText: "#C2D3E6",
+    accent: "#3B82F6",
+    soft: "#222E3D",
+    line: "#334357",
+    banner: "#1C3559",
+    backdropScrim: "#10161ED8",
+    onAccent: "#FFFFFF",
+    isLight: false,
+  },
+};
+
+export const lightThemes: Record<ThemeId, ThemePalette> = {
+  blue: {
+    id: "blue",
+    name: "PS5 Midnight",
+    subtitle: "Crisp daylight · electric blue",
+    bg: "#F1F5FB",
+    card: "#FFFFFF",
+    ink: "#0B1628",
+    muted: "#4A5E7A",
+    side: "#E3ECF8",
+    sideText: "#1E3A5F",
+    accent: "#0857DB",
+    soft: "#E4ECF7",
+    line: "#C9D7EA",
+    banner: "#D6E5FC",
+    backdropScrim: "#F1F5FBE4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  oled: {
+    id: "oled",
+    name: "OLED Pitch Black",
+    subtitle: "Pure paper white · sapphire",
+    bg: "#F7F8FA",
+    card: "#FFFFFF",
+    ink: "#0D1117",
+    muted: "#525D6B",
+    side: "#EAECEF",
+    sideText: "#242B35",
+    accent: "#1F6FEB",
+    soft: "#EBEEF2",
+    line: "#D0D7DE",
+    banner: "#DDF4FF",
+    backdropScrim: "#F7F8FAE4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  crimson: {
+    id: "crimson",
+    name: "Crimson Fury",
+    subtitle: "Warm porcelain · bold crimson",
+    bg: "#FAF3F4",
+    card: "#FFFFFF",
+    ink: "#231015",
+    muted: "#724E57",
+    side: "#F2E2E6",
+    sideText: "#5B1E2C",
+    accent: "#C91F3C",
+    soft: "#F4E4E8",
+    line: "#E2C6CD",
+    banner: "#FADCE1",
+    backdropScrim: "#FAF3F4E4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  gold: {
+    id: "gold",
+    name: "Platinum Gold",
+    subtitle: "Warm ivory · burnished gold",
+    bg: "#F9F6EE",
+    card: "#FFFFFF",
+    ink: "#241D0E",
+    muted: "#6E5F42",
+    side: "#EFE8D6",
+    sideText: "#52401E",
+    accent: "#A47214",
+    soft: "#F2EBD9",
+    line: "#DECFA8",
+    banner: "#F7E7C0",
+    backdropScrim: "#F9F6EEE4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  cyber: {
+    id: "cyber",
+    name: "Cyber Neon",
+    subtitle: "Bright lavender · electric cyan",
+    bg: "#F3F2FC",
+    card: "#FFFFFF",
+    ink: "#151233",
+    muted: "#56507D",
+    side: "#E5E2F8",
+    sideText: "#2D2564",
+    accent: "#007BA7",
+    accent2: "#C81E72",
+    soft: "#E9E6F9",
+    line: "#CFC9EE",
+    banner: "#D7F3FC",
+    backdropScrim: "#F3F2FCE4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  nordic: {
+    id: "nordic",
+    name: "Nordic Ice",
+    subtitle: "Frost white · glacier teal",
+    bg: "#F0F6F8",
+    card: "#FFFFFF",
+    ink: "#0E222A",
+    muted: "#476A77",
+    side: "#DFEDF1",
+    sideText: "#1B4452",
+    accent: "#0E7A90",
+    soft: "#E2EFF3",
+    line: "#C3DCE3",
+    banner: "#D2EFF5",
+    backdropScrim: "#F0F6F8E4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  emerald: {
+    id: "emerald",
+    name: "Emerald Tactical",
+    subtitle: "Crisp sage · deep emerald",
+    bg: "#EFF7F2",
+    card: "#FFFFFF",
+    ink: "#0C2117",
+    muted: "#436957",
+    side: "#DCECE3",
+    sideText: "#164A33",
+    accent: "#0D8A52",
+    soft: "#E1EFE7",
+    line: "#C1DDCB",
+    banner: "#CFF3E1",
+    backdropScrim: "#EFF7F2E4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  sakura: {
+    id: "sakura",
+    name: "Sakura Dusk",
+    subtitle: "Petal blush · rose coral",
+    bg: "#FAF2F6",
+    card: "#FFFFFF",
+    ink: "#291421",
+    muted: "#754F65",
+    side: "#F2E1EB",
+    sideText: "#5C2240",
+    accent: "#C83E61",
+    accent2: "#C26A1F",
+    soft: "#F5E4EE",
+    line: "#E4C5D6",
+    banner: "#FCDCE5",
+    backdropScrim: "#FAF2F6E4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  ps2: {
+    id: "ps2",
+    name: "PS2 Cosmos",
+    subtitle: "Cloud periwinkle · heritage blue",
+    bg: "#F0F3FC",
+    card: "#FFFFFF",
+    ink: "#10193F",
+    muted: "#4A598C",
+    side: "#E0E6FA",
+    sideText: "#1D2F73",
+    accent: "#2952CC",
+    soft: "#E4E9FA",
+    line: "#C4CFF0",
+    banner: "#D5E0FF",
+    backdropScrim: "#F0F3FCE4",
+    onAccent: "#FFFFFF",
+    isLight: true,
+  },
+  frost: {
+    id: "frost",
+    name: "Trofy Frost",
     subtitle: "Balanced light · classic TV",
     bg: "#F4F6F8",
     card: "#FFFFFF",
     ink: "#111923",
     muted: "#596573",
-    side: "#112236",
-    sideText: "#B7C9DD",
+    side: "#E4EBF2",
+    sideText: "#1C3552",
     accent: "#0864F7",
     soft: "#E9EFF5",
     line: "#D9E0E8",
@@ -218,6 +406,11 @@ export const tvThemes: Record<ThemeId, ThemePalette> = {
   },
 };
 
+export const tvThemes: Record<ThemeId, ThemePalette> = {
+  ...darkThemes,
+  frost: lightThemes.frost,
+};
+
 export const themeList: ThemePalette[] = themeIds.map((id) => tvThemes[id]);
 
 export function normalizeThemeId(value: unknown): ThemeId {
@@ -225,4 +418,16 @@ export function normalizeThemeId(value: unknown): ThemeId {
     return value as ThemeId;
   }
   return "blue";
+}
+
+export function normalizeThemeMode(value: unknown, fallbackTheme?: ThemeId): ThemeMode {
+  if (value === "light" || value === "dark") {
+    return value;
+  }
+  return fallbackTheme === "frost" ? "light" : "dark";
+}
+
+export function getThemePalette(id: ThemeId, mode: ThemeMode): ThemePalette {
+  const safeId = normalizeThemeId(id);
+  return mode === "light" ? lightThemes[safeId] : darkThemes[safeId];
 }

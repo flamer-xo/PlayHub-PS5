@@ -14,7 +14,7 @@ import { perimeterPath } from "./visual-geometry";
 import type { Game, Memory, Tier, Trophy } from "./model";
 import { hours, percent, complete, gameHours, trophyCount, playedDate } from "./model";
 import { tvThemes, type ThemePalette } from "./themes";
-export { tvThemes, themeList, type ThemeId, type ThemePalette } from "./themes";
+export { tvThemes, darkThemes, lightThemes, themeList, getThemePalette, type ThemeId, type ThemeMode, type ThemePalette } from "./themes";
 export const palettes = { ...tvThemes, night: tvThemes.oled };
 export type Colors = ThemePalette;
 export const tierLabels: Record<Tier, string> = {

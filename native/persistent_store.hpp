@@ -21,6 +21,8 @@ std::string load_custom_games_json();
 std::string custom_games_revision();
 std::string load_playtime_overrides_json();
 std::string playtime_overrides_revision();
+std::string load_ps4_progress_json();
+std::string ps4_progress_revision();
 int set_playtime_override(const std::string& id,std::int64_t minutes,bool reset,std::int64_t& out_minutes);
 bool read_custom_media(const std::string& filename,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev);
 #ifdef TROFY_WEB_HELPER
@@ -33,6 +35,9 @@ int delete_custom_game(const std::string& id);
 int reorder_custom_games(const std::string& body_json,std::string& out_list_json);
 int save_custom_media(const std::string& id,const std::string& kind,const unsigned char* bytes,std::size_t size,std::string& out_filename);
 int save_custom_gallery_image(const std::string& id,const unsigned char* bytes,std::size_t size,std::string& out_filename);
+int save_ps4_progress_set(const std::string& npwr,const std::string& body_json,std::string& out_json);
+int write_ps4_import_temp(const unsigned char* bytes,std::size_t size,std::string& out_path);
+void remove_ps4_import_temp();
 std::string load_global_preferences_json();
 int save_global_preferences(unsigned profile,const std::string& body_json,std::string& out_json);
 std::string load_wrapped_profile_json();

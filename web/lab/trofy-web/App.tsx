@@ -4,6 +4,7 @@ import {DiagnosticsPage} from "./DiagnosticsPage";
 import {CustomGamesManager} from "./CustomGames";
 import {WrappedStudio} from "./WrappedStudio";
 import {BackupPanel} from "./BackupPanel";
+import {Ps4TrophySync} from "./Ps4TrophySync";
 import {MediaPlayer} from "./MediaPlayer";
 import {installDiagnostics,observedFetch,recordDiagnostic} from "./diagnostics";
 import { WebLocale, WebLanguageSelect, useWebLanguage, useWebLocale, type WebLanguage, type Translate } from "./web-language";
@@ -12,7 +13,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "re
 import { ControllerRepeater, sampleController } from "../../controller";
 import logo from "../../../docs/images/trofy-logo.png";
 import type { Capture, Game, WebTrophy } from "./catalog";
-import { normalizeThemeId, themeIds, tvThemes, type ThemeId } from "../../../trofy/themes";
+import { getThemePalette, normalizeThemeId, normalizeThemeMode, tvThemes, type ThemeId, type ThemeMode } from "../../../trofy/themes";
 import "./styles.css";
 
 const icons = {
@@ -388,6 +389,7 @@ function Details({ selection, captureGameTitle, trophies, mediaCount, close, sho
           {(!selection.game.custom || selection.game.total > 0) && <a className="secondary-btn" href={gameTrophiesLink(selection.game.id)}><Icon name="trophy" /> {t("Ver todos os troféus")}</a>}
         </div>}
         {trophies.length ? <TrophyList trophies={trophies} /> : selection.game.custom ? <p className="empty">{selection.game.linked_npwr ? "No trophy progress found for linked NPWR ID." : "Custom game slot (view-only)."}</p> : redesign && <p className="empty">{t("Lista de troféus indisponível para este jogo.")}</p>}
+        <Ps4TrophySync game={selection.game} trophies={trophies} live={live} onSynced={onCatalogRefresh} />
       </div>
     </>}
   </dialog>;
@@ -429,9 +431,16 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     } catch {}
     return document.documentElement.dataset.theme === "light" ? "frost" : "blue";
   });
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    try {
+      const savedMode = localStorage.getItem("trofy-theme-mode");
+      if (savedMode === "dark" || savedMode === "light") return savedMode;
+    } catch {}
+    return tvThemes[themeId]?.isLight ? "light" : "dark";
+  });
   const [includeAllProfiles, setIncludeAllProfiles] = useState(true);
-  const themePalette = tvThemes[themeId] || tvThemes.blue;
-  const theme: "light" | "dark" = themePalette.isLight ? "light" : "dark";
+  const themePalette = getThemePalette(themeId, themeMode);
+  const theme: "light" | "dark" = themeMode;
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"recent" | "hours" | "title" | "trophies">("recent");
   const [media, setMedia] = useState<MediaFilter>("all");
@@ -452,22 +461,40 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   useEffect(() => {
     if (!live || demo) return;
     let active = true;
-    observedFetch("/api/preferences", { cache: "no-store" }, "prefs-get")
-      .then(res => res.ok ? res.json() : null)
-      .then((data: { theme?: string; includeAllProfiles?: boolean } | null) => {
-        if (!active || !data) return;
-        if (typeof data.theme === "string") {
-          const next = normalizeThemeId(data.theme);
-          setThemeId(next);
-          try { localStorage.setItem("trofy-tv-theme", next); } catch {}
-        }
-        if (typeof data.includeAllProfiles === "boolean") {
-          setIncludeAllProfiles(data.includeAllProfiles);
-        }
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [live, demo]);
+    const syncPrefs = () => {
+      observedFetch("/api/preferences", { cache: "no-store" }, "prefs-get")
+        .then(res => res.ok ? res.json() : null)
+        .then((data: { theme?: string; themeMode?: string; includeAllProfiles?: boolean } | null) => {
+          if (!active || !data) return;
+          const nextTheme = typeof data.theme === "string" ? normalizeThemeId(data.theme) : undefined;
+          if (nextTheme) {
+            setThemeId(nextTheme);
+            try { localStorage.setItem("trofy-tv-theme", nextTheme); } catch {}
+          }
+          if (data.themeMode === "dark" || data.themeMode === "light") {
+            const nextMode = normalizeThemeMode(data.themeMode, nextTheme ?? themeId);
+            setThemeMode(nextMode);
+            try {
+              localStorage.setItem("trofy-theme-mode", nextMode);
+              localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", nextMode);
+            } catch {}
+          }
+          if (typeof data.includeAllProfiles === "boolean") {
+            setIncludeAllProfiles(data.includeAllProfiles);
+          }
+        })
+        .catch(() => {});
+    };
+    syncPrefs();
+    const onVisible = () => { if (document.visibilityState === "visible") syncPrefs(); };
+    window.addEventListener("focus", syncPrefs);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", syncPrefs);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [live, demo, redesign]);
   useLayoutEffect(() => {
     const main = content.current;
     const scroller = main && getComputedStyle(main).overflowY === "auto" ? main : document.scrollingElement;
@@ -488,6 +515,8 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     el.style.setProperty("--art", themePalette.soft);
     el.style.setProperty("--action", themePalette.accent);
     el.style.setProperty("--on-accent", themePalette.onAccent);
+    el.style.setProperty("--side", themePalette.side);
+    el.style.setProperty("--soft", themePalette.soft);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themePalette.bg);
   }, [theme, themeId, themePalette]);
   useEffect(() => {
@@ -509,7 +538,6 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     setThemeId(next);
     try {
       localStorage.setItem("trofy-tv-theme", next);
-      localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", tvThemes[next].isLight ? "light" : "dark");
     } catch {}
     if (live && !demo) {
       void observedFetch("/api/preferences", {
@@ -517,6 +545,20 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ theme: next }),
       }, "prefs-theme").catch(() => {});
+    }
+  }
+  function selectThemeMode(next: ThemeMode) {
+    setThemeMode(next);
+    try {
+      localStorage.setItem("trofy-theme-mode", next);
+      localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", next);
+    } catch {}
+    if (live && !demo) {
+      void observedFetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ themeMode: next }),
+      }, "prefs-theme-mode").catch(() => {});
     }
   }
   function toggleAllProfiles(next: boolean) {
@@ -530,8 +572,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     }
   }
   function toggleTheme() {
-    const idx = themeIds.indexOf(themeId);
-    selectTheme(themeIds[(idx + 1) % themeIds.length]);
+    selectThemeMode(themeMode === "dark" ? "light" : "dark");
   }
   const lastPlayed = games.filter(game => /^\d{4}-\d{2}-\d{2}/.test(game.lastPlayed ?? ""))
     .sort((a, b) => (b.lastPlayed ?? "").localeCompare(a.lastPlayed ?? ""))[0];
@@ -578,7 +619,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
       <div className="header-tools">
         <WebLanguageSelect language={language} setLanguage={setLanguage} t={t} />
         {demo && !redesign && <span className="demo"><i /> {t("Demonstração")}</span>}
-        <button className="theme-toggle" onClick={toggleTheme} title={`Theme: ${themePalette.name}`} aria-label={`Switch theme (current: ${themePalette.name})`}>
+        <button className="theme-toggle" onClick={toggleTheme} title={`${themePalette.name} · ${themeMode === "dark" ? "Dark" : "Light"} mode`} aria-label={`Switch to ${themeMode === "dark" ? "light" : "dark"} mode (current: ${themePalette.name} ${themeMode})`}>
           <Icon name={theme === "dark" ? "sun" : "moon"} />
         </button>
         {redesign && <span className="profile-symbol" title={t("Coleção do perfil")}><Icon name="person" /></span>}
@@ -587,8 +628,8 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     <main className={redesign ? "layout" : "layout app-layout"} ref={content}>
       {page==="diagnostico"&&<DiagnosticsPage/>}
       {page==="custom"&&<CustomGamesManager live={live && !demo} onChanged={() => onCatalogRefresh?.()} />}
-      {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} onSelectTheme={selectTheme} live={live && !demo} />}
-      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} onSelectTheme={selectTheme} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
+      {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} live={live && !demo} />}
+      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
       {visited.has("trofeus") && <div hidden={page !== "trofeus"}>
         <TrophyBrowser catalog={catalog} gameFilter={trophyGameFilter.current} />
       </div>}
@@ -613,6 +654,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         {openedGame.custom && !(openedGame.total > 0) && !openedGame.trophyCounts
           ? <p className="empty">{openedGame.linked_npwr ? "No trophy progress found for linked NPWR ID." : "Custom game slot (view-only)."}</p>
           : <TrophyBreakdown trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} counts={openedGame.trophyCounts} />}
+        <Ps4TrophySync game={openedGame} trophies={trophies.filter(trophy => trophy.gameId === openedGame.id)} live={live && !demo} onSynced={onCatalogRefresh} />
       </article> : <p className="empty">{t("Nenhum jogo encontrado. Tente outro nome.")}</p>)}
       {visited.has("inicio") && <div hidden={page !== "inicio"}>
         {redesign

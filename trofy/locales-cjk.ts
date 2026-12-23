@@ -1300,6 +1300,26 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "日期不可用",
     "ja": "日付を取得できません"
   },
+  "Indisponível": {
+    "ko": "확인 불가",
+    "zh-CN": "不可用",
+    "ja": "利用不可"
+  },
+  "Modo": {
+    "ko": "모드",
+    "zh-CN": "模式",
+    "ja": "モード"
+  },
+  "Escuro": {
+    "ko": "다크",
+    "zh-CN": "Dark",
+    "ja": "ダーク"
+  },
+  "Claro": {
+    "ko": "라이트",
+    "zh-CN": "Light",
+    "ja": "ライト"
+  },
   "Não foi possível abrir a interface": {
     "ko": "인터페이스를 열지 못했습니다",
     "zh-CN": "无法打开界面",

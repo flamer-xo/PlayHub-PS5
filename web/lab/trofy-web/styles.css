@@ -342,4 +342,28 @@ dialog video, .dialog-photo { width: 100%; max-height: 55dvh; object-fit: contai
 .secondary-btn:hover:not(:disabled) { border-color: var(--accent); }
 .secondary-btn:disabled { opacity: .55; cursor: not-allowed; }
 .primary { color: var(--on-accent, #FFFFFF); }
+.theme-card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.theme-card-head h3 { margin: 0; }
+.mode-toggle-group { display: inline-flex; gap: 6px; }
+.mode-toggle-group button { min-height: 34px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--muted); font-size: 12px; font-weight: 700; }
+.mode-toggle-group button[aria-pressed='true'] { border-color: var(--accent); background: var(--active); color: var(--accent); }
+:root[data-theme='dark'] .mode-toggle-group button[aria-pressed='true'] { color: #FFFFFF; }
+.wrapped-layout-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wrapped-layout-toggle button { min-height: 36px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--muted); font-size: 13px; font-weight: 600; }
+.wrapped-layout-toggle button[aria-pressed='true'] { border-color: var(--accent); background: var(--active); color: var(--accent); }
+:root[data-theme='dark'] .wrapped-layout-toggle button[aria-pressed='true'] { color: #FFFFFF; }
+.theme-swatch[aria-pressed='true'] { color: var(--ink); }
+:root[data-theme='dark'] .theme-swatch[aria-pressed='true'] { color: #FFFFFF; }
+.ps4-sync-box { display: grid; gap: 10px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--art); color: var(--ink); }
+.ps4-sync-box summary { cursor: pointer; font-weight: 700; font-size: 14px; list-style-position: inside; }
+.ps4-sync-box summary code { font-size: 12px; color: var(--accent); }
+.ps4-sync-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ps4-sync-upload { cursor: pointer; }
+.ps4-sync-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }
+.ps4-sync-item { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); cursor: pointer; }
+.ps4-sync-item input[type='checkbox'] { width: 18px; height: 18px; margin-top: 2px; accent-color: var(--accent); flex: none; }
+.ps4-sync-title { display: grid; gap: 2px; min-width: 0; font-size: 13px; }
+.ps4-sync-title strong { overflow-wrap: anywhere; }
+.ps4-sync-title small { font-size: 12px; line-height: 1.35; }
+
 
