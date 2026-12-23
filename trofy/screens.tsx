@@ -130,6 +130,7 @@ export function Games({
   );
 }
 function LibraryCard({ game, p, open }: { game: Game; p: Colors; open: (g: Game) => void }) {
+  const { preferences } = useExperience();
   const g = game; // Summary index already supplies every field used by this card.
   return <Button p={p} onPress={() => open(g)} label={`Abrir ${g.title}`}
     style={{ width: 416, height: 220, padding: 2, gap: 0, flexDirection: "column", alignItems: "stretch", borderRadius: 6 }}>
@@ -140,7 +141,7 @@ function LibraryCard({ game, p, open }: { game: Game; p: Colors; open: (g: Game)
     <View style={{ width: 408, height: 58, paddingLeft: 12, paddingRight: 12, paddingTop: 5, backgroundColor: p.card, gap: 1 }}>
       <Label translate={false} size={18} bold color={p.ink} lines={1}>{g.title}</Label>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-        <Label size={14} color={p.muted}>{gameHours(g)}</Label>
+        <Label size={14} color={p.muted} lines={1}>{gameHours(g, preferences.playtimeFormat)}</Label>
         <Label size={14} color={p.muted}>{trophyCount(g)}</Label>
         <Label size={14} bold color={p.accent}>{g.total ? `${percent(g)}%${g.trophiesKnown === false ? " · parcial" : ""}` : "—"}</Label>
       </View>
@@ -490,9 +491,11 @@ export function GameSummary({
   setTab,
   inspect,
 }: ScreenProps & { game: Game; setTab: (tab: string) => void }) {
+  const { preferences } = useExperience();
   const showTrophies = (!game.custom || (game.total > 0 && !game.trophyDuplicate));
   const details=useCollectionPage("game",game.id,"",(!game.custom||game.hasTrophies===true)&&s.trophies.filter(t=>t.gameId===game.id).length<game.total);
   const trophies=details.value?.trophies??s.trophies;
+  const playLabel = gameHours(game, preferences.playtimeFormat);
   useNavigationSound(["detail-","milestone-"],game.id,true,true);
   return (
     <>
@@ -502,8 +505,8 @@ export function GameSummary({
           <Label size={14} color={p.accent}>
             {`${game.platform} · SUA JORNADA`}
           </Label>
-          <Label size={36} bold color={p.ink} style={{ marginTop: 12 }}>
-            {gameHours(game)} jogadas{game.playtimeOverridden ? " *" : ""}
+          <Label size={playLabel.length > 22 ? 27 : playLabel.length > 15 ? 31 : 36} bold color={p.ink} lines={1} style={{ marginTop: 12 }}>
+            {playLabel} jogadas{game.playtimeOverridden ? " *" : ""}
           </Label>
           <Label size={24} color={p.ink} style={{ marginTop: 8 }}>
             {trophyCount(game)} troféus
@@ -627,8 +630,10 @@ export function Stats({ p, s, open }: ScreenProps) {
     earnedTotal = s.games.reduce((sum, g) => sum + g.earned, 0),
     time = s.games.reduce((sum, g) => sum + g.minutes, 0);
   const {focusedKey}=useFocus();
+  const { preferences } = useExperience();
   useNavigationSound(["stats-"],"",true,true);
   const active=sorted.slice(0,5).findIndex(g=>focusedKey==="stats-"+g.id);
+  const totalTimeLabel = hours(time, preferences.playtimeFormat);
   return (
     <>
       <Title p={p}>Sua jornada em números</Title>
@@ -639,7 +644,9 @@ export function Stats({ p, s, open }: ScreenProps) {
         <Box x={26} y={20} w={704}>
           <Title p={p}>Mais jogados</Title>
           <View>
-          {sorted.slice(0, 5).map((g) => (
+          {sorted.slice(0, 5).map((g) => {
+            const gTime = gameHours(g, preferences.playtimeFormat);
+            return (
             <Button
               key={g.id}
               focusKey={"stats-"+g.id}
@@ -649,16 +656,17 @@ export function Stats({ p, s, open }: ScreenProps) {
             >
               <Artwork game={g} width={82} height={62} />
               <View style={{ flex: 1, gap: 10 }}>
-                <Label translate={false} color={p.ink} size={20} bold>
+                <Label translate={false} color={p.ink} size={20} bold lines={1}>
                   {g.title}
                 </Label>
-                <Progress p={p} value={(g.minutes / max) * 100} width={465} />
+                <Progress p={p} value={(g.minutes / max) * 100} width={gTime.length > 16 ? 330 : 420} />
               </View>
-              <Label size={20} color={p.accent}>
-                {gameHours(g)}
+              <Label translate={false} size={gTime.length > 16 ? 15 : 19} color={p.accent} lines={1} style={{ maxWidth: 230, textAlign: "right" }}>
+                {gTime}
               </Label>
             </Button>
-          ))}
+            );
+          })}
           <Slide rect={{x:0,y:Math.max(0,active)*93,width:704,height:93}} color={p.accent} border radius={10} layer={1} visible={active>=0}/>
           </View>
         </Box>
@@ -684,14 +692,14 @@ export function Stats({ p, s, open }: ScreenProps) {
           <Label size={24} bold color={p.ink}>
             Marcos pessoais
           </Label>
-          <View style={{flexDirection:"row",marginTop:22,gap:24}}>
-            <View style={{width:196}}>
+          <View style={{flexDirection:"row",marginTop:22,gap:20,alignItems:"flex-end"}}>
+            <View style={{width:136}}>
               <Label size={39} bold color={p.accent}>{s.games.filter(g=>complete(g)).length}</Label>
-              <Label size={17} color={p.muted}>jogos concluídos</Label>
+              <Label size={16} color={p.muted}>jogos concluídos</Label>
             </View>
-            <View style={{flex:1}}>
-              <Label size={39} bold color={p.ink} lines={1}>{hours(time)}</Label>
-              <Label size={17} color={p.muted}>de histórias</Label>
+            <View style={{flex:1,minWidth:0}}>
+              <Label translate={false} size={totalTimeLabel.length > 22 ? 20 : totalTimeLabel.length > 14 ? 25 : 36} bold color={p.ink} lines={2}>{totalTimeLabel}</Label>
+              <Label size={16} color={p.muted}>de histórias</Label>
             </View>
           </View>
           <Label size={18} color={p.muted} style={{ marginTop: 18 }}>

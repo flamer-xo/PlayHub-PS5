@@ -1,3 +1,5 @@
+import { formatPlaytime, type PlaytimeFormat } from "./ui-config.ts";
+export { formatPlaytime, type PlaytimeFormat };
 export type Tier = "platinum" | "gold" | "silver" | "bronze";
 export interface Game {
   id: string;
@@ -202,13 +204,10 @@ export function percent(g: Game) {
   return g.total > 0 ? Math.round((g.earned / g.total) * 100) : 0;
 }
 export function complete(g: Game) { return g.total > 0 && g.trophiesKnown !== false && g.earned === g.total; }
-export function gameHours(g: Game) { return g.timeKnown === false ? "—" : g.minutes > 0 && g.minutes < 60 ? `${Math.floor(g.minutes)} min` : hours(g.minutes); }
+export function gameHours(g: Game, format: PlaytimeFormat = "human") { return g.timeKnown === false ? "—" : formatPlaytime(g.minutes, format); }
 export function trophyCount(g: Game) { return g.total > 0 ? `${g.earned} / ${g.total}${g.trophiesKnown === false ? " · parcial" : ""}` : "—"; }
-export function hours(n: number) {
-  const total = Math.max(0, Math.floor(n));
-  const h = Math.floor(total / 60);
-  const m = total % 60;
-  return m > 0 ? `${h} h ${m} min` : `${h} h`;
+export function hours(n: number, format: PlaytimeFormat = "exact") {
+  return formatPlaytime(n, format);
 }
 // Native timestamps remain unchanged for ordering. Format only at display time;
 // do not depend on Intl/locale data that may be absent in the console runtime.

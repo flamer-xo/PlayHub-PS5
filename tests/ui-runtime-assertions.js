@@ -57,7 +57,7 @@ if(__case.startsWith('locale-')){
  check(textExists(en?'IMAGES / MEMORY':es?'IMÁGENES / MEMORIA':'IMAGES / MÉMOIRE'),'diagnostic translated');
  __ps5ReactDispatch('back');frames();__ps5ReactDispatch('back');frames();
  check(__ps5ReactFocus('home-record'),'localized game record reachable');__ps5ReactDispatch('confirm');frames();
- check(textExists(en?'18 h played':es?'18 h jugadas':'18 h jouées'),'composed game playtime translated');
+ check(textExists(en?'about 18 hours played':es?'about 18 hours jugadas':'about 18 hours jouées'),'composed game playtime translated');
  check(textExists(en?'PS5 · YOUR JOURNEY':es?'PS5 · TU RECORRIDO':'PS5 · VOTRE PARCOURS'),'game overview journey translated');
  check(!textExists('Dados locais do perfil. Horas baseadas nas sessões registradas.'),'generated reader description translated');
  check(__qa.errors.length===0,'localized UI has no native exceptions');

@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {normalizePreferences} from "../trofy/preferences.ts";
 import {themeIds} from "../trofy/themes.ts";
+import {uiLayoutIds} from "../trofy/ui-config.ts";
 test("final defaults replace all experimental settings, preserving hidden games and photo model",()=>{
  const p=normalizePreferences({theme:"night",motion:false,momentLimit:12,haptic:4,light:false,sound:-1,hiddenGames:["PPSA00001","PPSA00001","../bad"],photoStyle:"cinematic"});
- assert.deepEqual(p,{theme:"blue",themeMode:"dark",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,includeAllProfiles:true,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
+ assert.deepEqual(p,{theme:"blue",themeMode:"dark",uiLayout:"classic",playtimeFormat:"human",cardShape:"rounded",coverStatsMode:"always",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,includeAllProfiles:true,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
  assert.deepEqual(normalizePreferences({...p,sound:0,haptic:2,photoStyle:"ceramic"}),{...p,photoStyle:"ceramic"});
  assert.equal(normalizePreferences({photoStyle:"diagonal"}).photoStyle,"editorial");
  assert.equal(normalizePreferences({photoStyle:"editorial"}).photoStyle,"editorial");
@@ -15,6 +16,14 @@ test("final defaults replace all experimental settings, preserving hidden games 
  assert.equal(normalizePreferences({theme:"blue",themeMode:"light"}).themeMode,"light");
  assert.equal(normalizePreferences({theme:"frost",themeMode:"dark"}).themeMode,"dark");
  for(const id of themeIds)assert.equal(normalizePreferences({theme:id}).theme,id);
+ for(const layout of uiLayoutIds)assert.equal(normalizePreferences({uiLayout:layout}).uiLayout,layout);
+ assert.equal(normalizePreferences({uiLayout:"unknown"}).uiLayout,"classic");
+ assert.equal(normalizePreferences({playtimeFormat:"exact"}).playtimeFormat,"exact");
+ assert.equal(normalizePreferences({playtimeFormat:"bad"}).playtimeFormat,"human");
+ assert.equal(normalizePreferences({cardShape:"sharp"}).cardShape,"sharp");
+ assert.equal(normalizePreferences({cardShape:"bad"}).cardShape,"rounded");
+ assert.equal(normalizePreferences({coverStatsMode:"focus"}).coverStatsMode,"focus");
+ assert.equal(normalizePreferences({coverStatsMode:"bad"}).coverStatsMode,"always");
 });
 test("controller effects default on and independently survive a save and reload",()=>{
  const stored=normalizePreferences(JSON.parse(JSON.stringify(normalizePreferences({vibration:false}))));

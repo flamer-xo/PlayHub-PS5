@@ -14,6 +14,17 @@ import { ControllerRepeater, sampleController } from "../../controller";
 import logo from "../../../docs/images/trofy-logo.png";
 import type { Capture, Game, WebTrophy } from "./catalog";
 import { getThemePalette, normalizeThemeId, normalizeThemeMode, tvThemes, type ThemeId, type ThemeMode } from "../../../trofy/themes";
+import {
+  formatPlaytime,
+  normalizeCardShape,
+  normalizeCoverStatsMode,
+  normalizePlaytimeFormat,
+  normalizeUiLayout,
+  type CardShape,
+  type CoverStatsMode,
+  type PlaytimeFormat,
+  type UiLayoutId,
+} from "../../../trofy/ui-config";
 import "./styles.css";
 
 const icons = {
@@ -109,23 +120,24 @@ function Progress({ game, percent = false }: { game: Game; percent?: boolean }) 
   </div>;
 }
 
-const formatHours = (hours: number, language: WebLanguage) => {
+const formatHours = (hours: number, language: WebLanguage, fmt: PlaytimeFormat = "human") => {
   const totalMin = Math.round(Math.max(0, hours) * 60);
+  if (fmt === "human") return formatPlaytime(totalMin, "human");
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
   if (!m) return `${new Intl.NumberFormat(language).format(h)} h`;
   return h ? `${new Intl.NumberFormat(language).format(h)} h ${m} min` : `${m} min`;
 };
-const hoursLabel = (game: Game, language: WebLanguage, t: Translate) => game.timeKnown === false ? t("Tempo indisponível") : t("{time} jogadas", { time: formatHours(game.hours, language) });
+const hoursLabel = (game: Game, language: WebLanguage, t: Translate, fmt: PlaytimeFormat = "human") => game.timeKnown === false ? t("Tempo indisponível") : t("{time} jogadas", { time: formatHours(game.hours, language, fmt) });
 
-function GameCard({ game, open }: { game: Game; open: () => void }) {
+function GameCard({ game, open, playtimeFormat = "human" }: { game: Game; open: () => void; playtimeFormat?: PlaytimeFormat }) {
   const { t, language } = useWebLocale();
   return <button className="game-card" onClick={open}>
     <div className="game-art"><img src={game.art} alt="" loading="lazy" onLoad={imageLoaded} onError={imageError} />{game.platinum && <span className="platinum"><Icon name="trophy" /> {t("Platina")}</span>}</div>
     <div className="card-body">
       <span className="eyebrow">{t(game.genre)}</span>
       <span className="card-title"><span className="truncate">{game.title}</span><Icon name="arrow" /></span>
-      <span className="game-time"><Icon name="clock" /> {hoursLabel(game, language, t)}</span>
+      <span className="game-time"><Icon name="clock" /> {hoursLabel(game, language, t, playtimeFormat)}</span>
       <Progress game={game} />
     </div>
   </button>;
@@ -304,7 +316,7 @@ function EditableGameTitle({ game, heading, id, live, onRenamed }: {
   </div>;
 }
 
-function PlaytimeEditor({ game, live, onSaved }: { game: Game; live: boolean; onSaved?: () => void }) {
+function PlaytimeEditor({ game, live, playtimeFormat = "human", onSaved }: { game: Game; live: boolean; playtimeFormat?: PlaytimeFormat; onSaved?: () => void }) {
   const curMin = game.timeKnown === false ? 0 : Math.round(Math.max(0, game.hours) * 60);
   const [hours, setHours] = useState(String(Math.floor(curMin / 60)));
   const [mins, setMins] = useState(String(curMin % 60));
@@ -336,18 +348,20 @@ function PlaytimeEditor({ game, live, onSaved }: { game: Game; live: boolean; on
       setBusy(false);
     }
   }
+  const previewMinutes = Math.max(0, (parseInt(hours || "0", 10) || 0) * 60 + (parseInt(mins || "0", 10) || 0));
   return <div className="playtime-inline">
-    <label>Hours <input type="number" min={0} max={99999} value={hours} disabled={busy} onChange={e => setHours(e.target.value)} /></label>
-    <label>Min <input type="number" min={0} max={59} value={mins} disabled={busy} onChange={e => setMins(e.target.value)} /></label>
+    <label>Playtime (Hours) <input type="number" min={0} max={99999} value={hours} placeholder="e.g. 188" disabled={busy} onChange={e => setHours(e.target.value)} /></label>
+    <label>Min (optional) <input type="number" min={0} max={59} value={mins} placeholder="0" disabled={busy} onChange={e => setMins(e.target.value)} /></label>
     <button type="button" className="secondary-btn" disabled={busy} onClick={() => void save(false)}>Save</button>
     {!game.custom && <button type="button" className="secondary-btn" disabled={busy} onClick={() => void save(true)}>Reset to System Playtime</button>}
+    <small className="muted playtime-preview">Preview: {formatPlaytime(previewMinutes, playtimeFormat)}</small>
     {msg && <small>{msg}</small>}
   </div>;
 }
 
-function Details({ selection, captureGameTitle, trophies, mediaCount, close, showGallery, redesign, live, onGameTitleChange, onCatalogRefresh }: {
+function Details({ selection, captureGameTitle, trophies, mediaCount, close, showGallery, redesign, live, playtimeFormat = "human", onGameTitleChange, onCatalogRefresh }: {
   selection: Selection; captureGameTitle?: string; trophies: readonly WebTrophy[]; mediaCount: number;
-  close: () => void; showGallery: (id: string) => void; redesign: boolean; live: boolean;
+  close: () => void; showGallery: (id: string) => void; redesign: boolean; live: boolean; playtimeFormat?: PlaytimeFormat;
   onGameTitleChange?: (gameId: string, title: string) => void; onCatalogRefresh?: () => void;
 }) {
   const { t, language } = useWebLocale();
@@ -379,8 +393,8 @@ function Details({ selection, captureGameTitle, trophies, mediaCount, close, sho
         </div>
         <div className="game-stat-panel">
           {redesign && <h3>{t("Estatísticas gerais")}</h3>}
-          <div className="game-metrics"><span><Icon name="clock" /> {hoursLabel(selection.game, language, t)}{selection.game.playtimeOverridden ? " (edited)" : ""}</span>{selection.game.total>0&&<span><Icon name="trophy" /> {t("{earned} de {total} troféus", selection.game)}</span>}</div>
-          <PlaytimeEditor game={selection.game} live={live} onSaved={onCatalogRefresh} />
+          <div className="game-metrics"><span><Icon name="clock" /> {hoursLabel(selection.game, language, t, playtimeFormat)}{selection.game.playtimeOverridden ? " (edited)" : ""}</span>{selection.game.total>0&&<span><Icon name="trophy" /> {t("{earned} de {total} troféus", selection.game)}</span>}</div>
+          <PlaytimeEditor game={selection.game} live={live} playtimeFormat={playtimeFormat} onSaved={onCatalogRefresh} />
           <Progress game={selection.game} percent />
           {(trophies.length > 0 || selection.game.trophyCounts) && <TrophyBreakdown trophies={trophies} counts={selection.game.trophyCounts} />}
         </div>
@@ -438,6 +452,18 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     } catch {}
     return tvThemes[themeId]?.isLight ? "light" : "dark";
   });
+  const [uiLayout, setUiLayout] = useState<UiLayoutId>(() => {
+    try { return normalizeUiLayout(localStorage.getItem("trofy-ui-layout")); } catch { return "classic"; }
+  });
+  const [playtimeFormat, setPlaytimeFormat] = useState<PlaytimeFormat>(() => {
+    try { return normalizePlaytimeFormat(localStorage.getItem("trofy-playtime-format")); } catch { return "human"; }
+  });
+  const [cardShape, setCardShape] = useState<CardShape>(() => {
+    try { return normalizeCardShape(localStorage.getItem("trofy-card-shape")); } catch { return "rounded"; }
+  });
+  const [coverStatsMode, setCoverStatsMode] = useState<CoverStatsMode>(() => {
+    try { return normalizeCoverStatsMode(localStorage.getItem("trofy-cover-stats")); } catch { return "always"; }
+  });
   const [includeAllProfiles, setIncludeAllProfiles] = useState(true);
   const themePalette = getThemePalette(themeId, themeMode);
   const theme: "light" | "dark" = themeMode;
@@ -464,7 +490,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     const syncPrefs = () => {
       observedFetch("/api/preferences", { cache: "no-store" }, "prefs-get")
         .then(res => res.ok ? res.json() : null)
-        .then((data: { theme?: string; themeMode?: string; includeAllProfiles?: boolean } | null) => {
+        .then((data: { theme?: string; themeMode?: string; uiLayout?: string; playtimeFormat?: string; cardShape?: string; coverStatsMode?: string; includeAllProfiles?: boolean } | null) => {
           if (!active || !data) return;
           const nextTheme = typeof data.theme === "string" ? normalizeThemeId(data.theme) : undefined;
           if (nextTheme) {
@@ -478,6 +504,26 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
               localStorage.setItem("trofy-theme-mode", nextMode);
               localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", nextMode);
             } catch {}
+          }
+          if (typeof data.uiLayout === "string") {
+            const nextLayout = normalizeUiLayout(data.uiLayout);
+            setUiLayout(nextLayout);
+            try { localStorage.setItem("trofy-ui-layout", nextLayout); } catch {}
+          }
+          if (typeof data.playtimeFormat === "string") {
+            const nextFmt = normalizePlaytimeFormat(data.playtimeFormat);
+            setPlaytimeFormat(nextFmt);
+            try { localStorage.setItem("trofy-playtime-format", nextFmt); } catch {}
+          }
+          if (typeof data.cardShape === "string") {
+            const nextShape = normalizeCardShape(data.cardShape);
+            setCardShape(nextShape);
+            try { localStorage.setItem("trofy-card-shape", nextShape); } catch {}
+          }
+          if (typeof data.coverStatsMode === "string") {
+            const nextStats = normalizeCoverStatsMode(data.coverStatsMode);
+            setCoverStatsMode(nextStats);
+            try { localStorage.setItem("trofy-cover-stats", nextStats); } catch {}
           }
           if (typeof data.includeAllProfiles === "boolean") {
             setIncludeAllProfiles(data.includeAllProfiles);
@@ -504,6 +550,9 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     const el = document.documentElement;
     el.dataset.theme = theme;
     el.dataset.tvTheme = themeId;
+    el.dataset.uiLayout = uiLayout;
+    el.dataset.cardShape = cardShape;
+    el.dataset.coverStats = coverStatsMode;
     el.style.setProperty("--bg", themePalette.bg);
     el.style.setProperty("--header", themePalette.card);
     el.style.setProperty("--panel", themePalette.card);
@@ -518,7 +567,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     el.style.setProperty("--side", themePalette.side);
     el.style.setProperty("--soft", themePalette.soft);
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", themePalette.bg);
-  }, [theme, themeId, themePalette]);
+  }, [theme, themeId, themePalette, uiLayout, cardShape, coverStatsMode]);
   useEffect(() => {
     function update() {
       const next = currentRoute();
@@ -534,18 +583,19 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, [page, gameFilter, route.id, routeKey]);
-  function selectTheme(next: ThemeId) {
-    setThemeId(next);
-    try {
-      localStorage.setItem("trofy-tv-theme", next);
-    } catch {}
+  function persistPref(body: Record<string, unknown>, label: string) {
     if (live && !demo) {
       void observedFetch("/api/preferences", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ theme: next }),
-      }, "prefs-theme").catch(() => {});
+        body: JSON.stringify(body),
+      }, label).catch(() => {});
     }
+  }
+  function selectTheme(next: ThemeId) {
+    setThemeId(next);
+    try { localStorage.setItem("trofy-tv-theme", next); } catch {}
+    persistPref({ theme: next }, "prefs-theme");
   }
   function selectThemeMode(next: ThemeMode) {
     setThemeMode(next);
@@ -553,13 +603,27 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
       localStorage.setItem("trofy-theme-mode", next);
       localStorage.setItem(redesign ? "trofy-web-stitch-theme" : "trofy-web-theme", next);
     } catch {}
-    if (live && !demo) {
-      void observedFetch("/api/preferences", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ themeMode: next }),
-      }, "prefs-theme-mode").catch(() => {});
-    }
+    persistPref({ themeMode: next }, "prefs-theme-mode");
+  }
+  function selectUiLayout(next: UiLayoutId) {
+    setUiLayout(next);
+    try { localStorage.setItem("trofy-ui-layout", next); } catch {}
+    persistPref({ uiLayout: next }, "prefs-ui-layout");
+  }
+  function selectPlaytimeFormat(next: PlaytimeFormat) {
+    setPlaytimeFormat(next);
+    try { localStorage.setItem("trofy-playtime-format", next); } catch {}
+    persistPref({ playtimeFormat: next }, "prefs-playtime-format");
+  }
+  function selectCardShape(next: CardShape) {
+    setCardShape(next);
+    try { localStorage.setItem("trofy-card-shape", next); } catch {}
+    persistPref({ cardShape: next }, "prefs-card-shape");
+  }
+  function selectCoverStatsMode(next: CoverStatsMode) {
+    setCoverStatsMode(next);
+    try { localStorage.setItem("trofy-cover-stats", next); } catch {}
+    persistPref({ coverStatsMode: next }, "prefs-cover-stats");
   }
   function toggleAllProfiles(next: boolean) {
     setIncludeAllProfiles(next);
@@ -592,7 +656,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   const capturesForGame = requestedGame ? activeCaptures?.captures ?? [] : isUnlinked ? [] : captures.filter(capture => gameFilter === "all" || gameFilter === capture.gameId);
   const visibleCaptures = capturesForGame.filter(capture => media === "all" || media === capture.kind);
   const knownTimes = games.filter(game => game.timeKnown !== false && Number.isFinite(game.hours));
-  const totalHours = knownTimes.length ? formatHours(knownTimes.reduce((total, game) => total + game.hours, 0), language) : "—";
+  const totalHours = knownTimes.length ? formatHours(knownTimes.reduce((total, game) => total + game.hours, 0), language, playtimeFormat) : "—";
   const totalTrophies = games.reduce((total, game) => total + (game.trophyDuplicate ? 0 : game.earned), 0);
   const gameTitles = new Map(games.map(game => [game.id, game.title]));
   const captureLabel = (gameId: string) => gameId === "_unlinked" ? t("Fora de jogos") : gameTitles.get(gameId);
@@ -627,9 +691,9 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
     </div></header>
     <main className={redesign ? "layout" : "layout app-layout"} ref={content}>
       {page==="diagnostico"&&<DiagnosticsPage/>}
-      {page==="custom"&&<CustomGamesManager live={live && !demo} onChanged={() => onCatalogRefresh?.()} />}
-      {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} live={live && !demo} />}
-      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
+      {page==="custom"&&<CustomGamesManager live={live && !demo} playtimeFormat={playtimeFormat} onChanged={() => onCatalogRefresh?.()} />}
+      {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} themeMode={themeMode} playtimeFormat={playtimeFormat} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} live={live && !demo} />}
+      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} uiLayout={uiLayout} onSelectUiLayout={selectUiLayout} playtimeFormat={playtimeFormat} onSelectPlaytimeFormat={selectPlaytimeFormat} cardShape={cardShape} onSelectCardShape={selectCardShape} coverStatsMode={coverStatsMode} onSelectCoverStatsMode={selectCoverStatsMode} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
       {visited.has("trofeus") && <div hidden={page !== "trofeus"}>
         <TrophyBrowser catalog={catalog} gameFilter={trophyGameFilter.current} />
       </div>}
@@ -644,8 +708,8 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
           <div><p className="eyebrow">{[openedGame.platform, openedGame.custom ? "Custom" : ""].filter(Boolean).join(" · ")}</p><EditableGameTitle game={openedGame} heading="h1" live={live && !demo} onRenamed={onGameTitleChange} /></div>
         </div>
         {openedGame.description && <p className="trophy-description">{t(openedGame.description)}</p>}
-        <p className="game-time"><Icon name="clock" />{hoursLabel(openedGame, language, t)}{openedGame.playtimeOverridden ? " (edited)" : ""}</p>
-        <PlaytimeEditor game={openedGame} live={live && !demo} onSaved={onCatalogRefresh} />
+        <p className="game-time"><Icon name="clock" />{hoursLabel(openedGame, language, t, playtimeFormat)}{openedGame.playtimeOverridden ? " (edited)" : ""}</p>
+        <PlaytimeEditor game={openedGame} live={live && !demo} playtimeFormat={playtimeFormat} onSaved={onCatalogRefresh} />
         <Progress game={openedGame} percent />
         {(!openedGame.custom || openedGame.total > 0 || openedGame.linkedCaptureTitleId) && <div className="game-page-actions">
           {(!openedGame.custom || openedGame.total > 0) && <a className="primary" href={gameTrophiesLink(openedGame.id)}><Icon name="trophy" />{t("Ver todos os troféus")}</a>}
@@ -664,7 +728,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         {featured ? <section className="hero" aria-label={heroTitle}>
           <img src={featured.art} srcSet={heroSrcSet} sizes="(max-width: 650px) calc(100vw - 32px), (max-width: 1280px) calc(100vw - 72px), 1208px" alt="" fetchPriority="high" onLoad={imageLoaded} onError={imageError} />
           <div className="hero-content"><span className="hero-label"><i /> {heroTitle}</span><h2>{featured.title}</h2>{redesign
-            ? <p className="hero-time"><Icon name="clock" /> {hoursLabel(featured, language, t)}</p> : <p>{demo && featured.description ? featured.description : hoursLabel(featured, language, t)}</p>}
+            ? <p className="hero-time"><Icon name="clock" /> {hoursLabel(featured, language, t, playtimeFormat)}</p> : <p>{demo && featured.description ? featured.description : hoursLabel(featured, language, t, playtimeFormat)}</p>}
             {redesign && featuredTrophy && <div className="hero-trophy">
               <span className="tier-tile" data-tier={featuredTrophy.tier}><Icon name="trophy" /></span>
               <div><small>{t("Último troféu do jogo")}</small><strong>{featuredTrophy.title}</strong></div>
@@ -700,7 +764,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
           {([{ id: "recent", label: "Recentes" }, { id: "hours", label: "Mais jogados" }, { id: "title", label: "A–Z" }, { id: "trophies", label: "Troféus" }] as const).map(item => <button key={item.id} aria-pressed={sort === item.id} onClick={() => setSort(item.id)}>{t(item.label)}</button>)}
         </div>}
         {redesign && <h2 className="library-heading">{t("Jogos da coleção")} <span aria-live="polite">{visibleGames.length} {visibleGames.length === 1 ? t("título") : t("títulos")}</span></h2>}
-        {visibleGames.length ? <div className={redesign ? "card-grid game-list" : "card-grid library-grid"}>{visibleGames.map(game => <GameCard key={game.id} game={game} open={() => setSelection({ game })} />)}</div> : <p className="empty">{t("Nenhum jogo encontrado. Tente outro nome.")}</p>}
+        {visibleGames.length ? <div className={redesign ? "card-grid game-list" : "card-grid library-grid"}>{visibleGames.map(game => <GameCard key={game.id} game={game} playtimeFormat={playtimeFormat} open={() => setSelection({ game })} />)}</div> : <p className="empty">{t("Nenhum jogo encontrado. Tente outro nome.")}</p>}
       </div>}
       {visited.has("galeria") && <div hidden={page !== "galeria"}>
         {redesign ? <h1 className="stitch-sr-only">{t("Galeria")}</h1> : <div className="intro"><p className="eyebrow">{t("Momentos da coleção")}</p><h1>{t("Galeria")}</h1><p className="muted">{t("Veja suas capturas e salve as que quiser guardar.")}</p></div>}
@@ -727,7 +791,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
       const liveSelection: Selection = "game" in selection
         ? { game: games.find(g => g.id === selection.game.id) ?? selection.game }
         : selection;
-      return <Details key={"game" in liveSelection ? "game:"+liveSelection.game.id : "capture:"+liveSelection.capture.id} selection={liveSelection} redesign={redesign} live={live && !demo} trophies={selectionTrophies}
+      return <Details key={"game" in liveSelection ? "game:"+liveSelection.game.id : "capture:"+liveSelection.capture.id} selection={liveSelection} redesign={redesign} live={live && !demo} playtimeFormat={playtimeFormat} trophies={selectionTrophies}
         mediaCount={"game" in liveSelection ? captures.filter(capture => capture.gameId === liveSelection.game.id).length : 0}
         captureGameTitle={"capture" in liveSelection ? captureLabel(liveSelection.capture.gameId) : undefined}
         onGameTitleChange={onGameTitleChange}

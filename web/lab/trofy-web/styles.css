@@ -366,4 +366,78 @@ dialog video, .dialog-photo { width: 100%; max-height: 55dvh; object-fit: contai
 .ps4-sync-title strong { overflow-wrap: anywhere; }
 .ps4-sync-title small { font-size: 12px; line-height: 1.35; }
 
+/* 10 Gaming UI Layout CSS wireframes + micro-polish tokens */
+.layout-wireframe-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+.layout-wf-btn { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); text-align: left; }
+.layout-wf-btn:hover { border-color: var(--accent); }
+.layout-wf-btn[aria-pressed='true'] { border: 2px solid var(--accent); background: var(--active); }
+.layout-wf-btn strong { font-size: 12px; line-height: 1.25; }
+.layout-wf-btn small { font-size: 11px; line-height: 1.25; }
+:root[data-theme='dark'] .layout-wf-btn[aria-pressed='true'] { color: #FFFFFF; }
+:root[data-theme='dark'] .layout-wf-btn[aria-pressed='true'] small { color: #DCE8FF; }
+
+.wf-box { position: relative; display: block; width: 100%; height: 64px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); overflow: hidden; }
+.wf-box i { position: absolute; display: block; border-radius: 2px; background: var(--line); }
+.wf-box .wf-hi { background: var(--accent); }
+.wf-classic .wf-hero { left: 4%; top: 8%; width: 34%; height: 60%; background: var(--accent); }
+.wf-classic .wf-top { left: 42%; top: 8%; width: 54%; height: 14%; opacity: .6; }
+.wf-classic .wf-mid { left: 42%; top: 28%; width: 32%; height: 40%; }
+.wf-classic .wf-side { left: 77%; top: 28%; width: 19%; height: 40%; opacity: .55; }
+.wf-classic .wf-bot { left: 4%; top: 75%; width: 92%; height: 17%; }
+.wf-horizon .wf-r1 { left: 5%; top: 24%; width: 14%; height: 34%; opacity: .45; }
+.wf-horizon .wf-r2 { left: 22%; top: 14%; width: 20%; height: 50%; }
+.wf-horizon .wf-r3 { left: 45%; top: 24%; width: 14%; height: 34%; opacity: .7; }
+.wf-horizon .wf-r4 { left: 62%; top: 24%; width: 14%; height: 34%; opacity: .45; }
+.wf-horizon .wf-r5 { left: 79%; top: 24%; width: 15%; height: 34%; opacity: .35; }
+.wf-horizon .wf-bar { left: 5%; top: 72%; width: 90%; height: 18%; }
+.wf-switch .wf-s1 { left: 5%; top: 22%; width: 20%; height: 52%; }
+.wf-switch .wf-s2 { left: 28%; top: 22%; width: 20%; height: 52%; }
+.wf-switch .wf-s3 { left: 51%; top: 22%; width: 20%; height: 52%; opacity: .65; }
+.wf-switch .wf-s4 { left: 74%; top: 22%; width: 20%; height: 52%; opacity: .45; }
+.wf-steamdeck .wf-rib { left: 4%; top: 8%; width: 92%; height: 28%; }
+.wf-steamdeck .wf-g5 { left: 4%; top: 44%; width: 92%; height: 46%; background: repeating-linear-gradient(90deg, var(--line) 0 17%, transparent 17% 20%); border-bottom: 3px solid var(--accent); }
+.wf-xmb_split .wf-xlist { left: 4%; top: 10%; width: 36%; height: 80%; background: repeating-linear-gradient(180deg, var(--accent) 0 14%, transparent 14% 20%, var(--line) 20% 34%, transparent 34% 40%); }
+.wf-xmb_split .wf-xpanel { left: 44%; top: 10%; width: 52%; height: 80%; border: 1px solid var(--line); background: linear-gradient(180deg, var(--art) 0 60%, var(--accent) 60% 70%, var(--line) 76% 90%); }
+.wf-bento .wf-bh { left: 4%; top: 8%; width: 48%; height: 46%; }
+.wf-bento .wf-bs1 { left: 55%; top: 8%; width: 41%; height: 20%; background: repeating-linear-gradient(90deg, var(--line) 0 47%, transparent 47% 53%); }
+.wf-bento .wf-bs2 { left: 55%; top: 34%; width: 41%; height: 20%; background: repeating-linear-gradient(90deg, var(--line) 0 47%, transparent 47% 53%); opacity: .65; }
+.wf-bento .wf-g5b { left: 4%; top: 61%; width: 92%; height: 31%; background: repeating-linear-gradient(90deg, var(--line) 0 17%, transparent 17% 20%); }
+.wf-cinema .wf-cb { left: 4%; top: 8%; width: 92%; height: 42%; }
+.wf-cinema .wf-c3 { left: 4%; top: 57%; width: 92%; height: 35%; background: repeating-linear-gradient(90deg, var(--line) 0 30%, transparent 30% 35%); }
+.wf-trophy_hunter .wf-th { left: 4%; top: 8%; width: 58%; height: 34%; }
+.wf-trophy_hunter .wf-tc { left: 66%; top: 8%; width: 30%; height: 34%; }
+.wf-trophy_hunter .wf-t4 { left: 4%; top: 50%; width: 92%; height: 42%; background: repeating-linear-gradient(90deg, var(--line) 0 22%, transparent 22% 26%); border-bottom: 3px solid var(--accent); }
+.wf-collectors_wall .wf-wgrid { left: 4%; top: 8%; width: 92%; height: 68%; background: repeating-linear-gradient(90deg, var(--line) 0 14%, transparent 14% 17%), repeating-linear-gradient(180deg, transparent 0 30%, var(--panel) 30% 36%); }
+.wf-collectors_wall .wf-whud { left: 4%; top: 82%; width: 92%; height: 11%; background: var(--accent); opacity: .75; }
+.wf-compact_list .wf-rows { left: 4%; top: 10%; width: 92%; height: 80%; background: repeating-linear-gradient(180deg, var(--accent) 0 14%, transparent 14% 21%, var(--line) 21% 35%, transparent 35% 42%); }
+
+.polish-toggles { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.polish-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.polish-row > div:first-child { display: grid; gap: 2px; }
+.polish-row strong { font-size: 13px; }
+.polish-row small { font-size: 12px; }
+.playtime-preview { flex-basis: 100%; font-size: 12px; }
+
+:root[data-card-shape='sharp'] .game-card,
+:root[data-card-shape='sharp'] .capture-card,
+:root[data-card-shape='sharp'] .wrapped-card,
+:root[data-card-shape='sharp'] .collection-card,
+:root[data-card-shape='sharp'] .hero,
+:root[data-card-shape='sharp'] .primary,
+:root[data-card-shape='sharp'] .secondary-btn,
+:root[data-card-shape='sharp'] .filters,
+:root[data-card-shape='sharp'] .filters button,
+:root[data-card-shape='sharp'] .theme-swatch,
+:root[data-card-shape='sharp'] .layout-wf-btn,
+:root[data-card-shape='sharp'] .stats > div,
+:root[data-card-shape='sharp'] .game-detail-art img,
+:root[data-card-shape='sharp'] .custom-row { border-radius: 2px !important; }
+
+:root[data-cover-stats='focus'] .library-grid .card-body,
+:root[data-cover-stats='focus'] .game-list .card-body { opacity: 0.04; transition: opacity .16s ease; }
+:root[data-cover-stats='focus'] .library-grid .game-card:hover .card-body,
+:root[data-cover-stats='focus'] .library-grid .game-card:focus-visible .card-body,
+:root[data-cover-stats='focus'] .game-list .game-card:hover .card-body,
+:root[data-cover-stats='focus'] .game-list .game-card:focus-visible .card-body { opacity: 1; }
+
 

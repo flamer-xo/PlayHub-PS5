@@ -78,7 +78,7 @@ export function PhotoMode({game,s,background,close}:{game:Game;s:Snapshot;backgr
      </Box>
      <Box x={27} y={721} w={305}>
       <Label size={16} color="#DCE7F5" lines={1}>
-       {photoTrophyCount} troféus · {gameHours(value)}
+       {photoTrophyCount} troféus · {gameHours(value, preferences.playtimeFormat)}
       </Label>
      </Box>
      <Box x={355} y={668} w={78}>
@@ -97,13 +97,13 @@ export function PhotoMode({game,s,background,close}:{game:Game;s:Snapshot;backgr
      </Box>
      <Box x={20} y={577} w={410}><Label size={platinum||complete?30:39} bold color="#102947" lines={1} style={{textAlign:"center",lineHeight:42}}>{headline}</Label></Box>
      <Box x={22} y={630} w={406}><Label translate={false} size={value.title.length>27?20:24} bold color={p.ink} lines={2} style={{textAlign:"center",lineHeight:27}}>{value.title}</Label></Box>
-     <Box x={20} y={692} w={410}><Label size={15} color={p.muted} style={{textAlign:"center"}}>{photoTrophyCount} troféus · {gameHours(value)}</Label></Box>
+     <Box x={20} y={692} w={410}><Label size={15} color={p.muted} lines={1} style={{textAlign:"center"}}>{photoTrophyCount} troféus · {gameHours(value, preferences.playtimeFormat)}</Label></Box>
     </>:<>
      <Image source={nightFade} resizeMode="stretch" style={{position:"absolute",left:0,top:290,width:450,height:510}}/>
      <Box x={0} y={0} w={450} h={800}><Svg width={450} height={800} viewBox="0 0 450 800"><Path d="M424 0 H450 V800 H432 Q386 671 420 469 Q465 232 424 0Z" fill="#FFFFFF"/></Svg></Box>
      <Box x={30} y={480} w={370}><Label size={14} color="#C9D9ED" style={{letterSpacing:2}}>{platinum?"PLATINA CONQUISTADA":complete?"COLEÇÃO COMPLETA":"EM JOGO"}</Label><Label translate={false} size={value.title.length>27?24:30} bold color="#FFFFFF" lines={2} style={{lineHeight:36,marginTop:12}}>{value.title}</Label></Box>
      <Box x={30} y={594}><Label size={68} bold color="#FFFFFF" style={{lineHeight:74}}>{value.total?`${percent(value)}%`:"—"}</Label></Box>
-     <Box x={30} y={680} w={350}><Progress p={palettes.night} value={percent(value)} width={350}/><Label size={15} color="#DCE7F5" style={{marginTop:10}}>{photoTrophyCount} troféus · {gameHours(value)}</Label></Box>
+     <Box x={30} y={680} w={350}><Progress p={palettes.night} value={percent(value)} width={350}/><Label size={15} color="#DCE7F5" lines={1} style={{marginTop:10}}>{photoTrophyCount} troféus · {gameHours(value, preferences.playtimeFormat)}</Label></Box>
     </>}
     <Box x={light?145:30} y={editorial?754:light?726:730} w={180}><View style={{flexDirection:"row",gap:12,alignItems:"center"}}>{medals.map(t=><TrophyArtwork key={t.id} trophy={t} p={p} size={light?44:38}/>)}</View></Box>
     <Box x={22} y={772} w={406}><View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}><Label translate={false} size={12} color={light?p.muted:"#DCE7F5"} lines={1} style={{width:250}}>{editorial?"":s.profile}</Label><Label size={17} bold color={light?"#102947":"#FFFFFF"}>Trofy</Label></View></Box>

@@ -1,0 +1,337 @@
+export const uiLayoutIds = [
+  "classic",
+  "horizon",
+  "switch",
+  "steamdeck",
+  "xmb_split",
+  "bento",
+  "cinema",
+  "trophy_hunter",
+  "collectors_wall",
+  "compact_list",
+] as const;
+
+export type UiLayoutId = (typeof uiLayoutIds)[number];
+
+export const playtimeFormats = ["human", "exact"] as const;
+export type PlaytimeFormat = (typeof playtimeFormats)[number];
+
+export const cardShapes = ["rounded", "sharp"] as const;
+export type CardShape = (typeof cardShapes)[number];
+
+export const coverStatsModes = ["always", "focus"] as const;
+export type CoverStatsMode = (typeof coverStatsModes)[number];
+
+export type LibraryFilter = "all" | "ps5" | "ps4" | "platinum" | "in_progress";
+export type LibrarySort = "recent" | "most_played" | "highest_pct" | "alpha";
+
+export const libraryFilterOrder: readonly { id: LibraryFilter; label: string; width: number }[] = [
+  { id: "all", label: "Todos", width: 78 },
+  { id: "platinum", label: "Platinados", width: 112 },
+  { id: "ps5", label: "PS5", width: 64 },
+  { id: "ps4", label: "PS4", width: 64 },
+  { id: "in_progress", label: "In Progress", width: 116 },
+];
+
+export const librarySortOrder: readonly { id: LibrarySort; label: string }[] = [
+  { id: "recent", label: "Recently Played" },
+  { id: "most_played", label: "Most Played" },
+  { id: "highest_pct", label: "Highest %" },
+  { id: "alpha", label: "A–Z" },
+];
+
+export interface UiLayoutConfig {
+  id: UiLayoutId;
+  name: string;
+  shortName: string;
+  subtitle: string;
+  libraryMode: "grid" | "rail" | "split" | "list";
+  cols: number;
+  visibleCount: number;
+  pageStride: number;
+  cardW: number;
+  cardH: number;
+  artW: number;
+  artH: number;
+  colGap: number;
+  rowGap: number;
+  startX: number;
+  startY: number;
+  showBarFused?: boolean;
+  statsOnFocusByDefault?: boolean;
+  trophySpotlight?: boolean;
+  fit?: "contain" | "cover";
+  squareTile?: boolean;
+}
+
+export const uiLayouts: readonly UiLayoutConfig[] = [
+  {
+    id: "classic",
+    name: "Trofy Classic",
+    shortName: "Classic",
+    subtitle: "Split-hero Home · 4-col grid",
+    libraryMode: "grid",
+    cols: 4,
+    visibleCount: 12,
+    pageStride: 8,
+    cardW: 228,
+    cardH: 329,
+    artW: 216,
+    artH: 216,
+    colGap: 330,
+    rowGap: 316,
+    startX: 14,
+    startY: 10,
+    fit: "contain",
+  },
+  {
+    id: "horizon",
+    name: "PS5 Horizon",
+    shortName: "Horizon",
+    subtitle: "Floating 1-row game rail",
+    libraryMode: "rail",
+    cols: 5,
+    visibleCount: 5,
+    pageStride: 5,
+    cardW: 224,
+    cardH: 224,
+    artW: 212,
+    artH: 212,
+    colGap: 256,
+    rowGap: 0,
+    startX: 18,
+    startY: 84,
+    fit: "cover",
+    squareTile: true,
+  },
+  {
+    id: "switch",
+    name: "Switch Minimal",
+    shortName: "Switch",
+    subtitle: "Crisp square strip · minimal chrome",
+    libraryMode: "rail",
+    cols: 4,
+    visibleCount: 4,
+    pageStride: 4,
+    cardW: 294,
+    cardH: 294,
+    artW: 278,
+    artH: 278,
+    colGap: 316,
+    rowGap: 0,
+    startX: 14,
+    startY: 96,
+    fit: "cover",
+    squareTile: true,
+  },
+  {
+    id: "steamdeck",
+    name: "Steam Deck Big Picture",
+    shortName: "Steam Deck",
+    subtitle: "Rotation ribbon · 5-col fused bars",
+    libraryMode: "grid",
+    cols: 5,
+    visibleCount: 10,
+    pageStride: 5,
+    cardW: 236,
+    cardH: 312,
+    artW: 224,
+    artH: 238,
+    colGap: 254,
+    rowGap: 326,
+    startX: 8,
+    startY: 10,
+    showBarFused: true,
+    fit: "cover",
+  },
+  {
+    id: "xmb_split",
+    name: "XMB Split-View",
+    shortName: "XMB Split",
+    subtitle: "Left list · live right Showcase",
+    libraryMode: "split",
+    cols: 1,
+    visibleCount: 7,
+    pageStride: 7,
+    cardW: 560,
+    cardH: 82,
+    artW: 62,
+    artH: 62,
+    colGap: 0,
+    rowGap: 92,
+    startX: 0,
+    startY: 8,
+    fit: "cover",
+  },
+  {
+    id: "bento",
+    name: "Bento Esports HUD",
+    shortName: "Bento HUD",
+    subtitle: "Modular stat tiles · 5-col grid",
+    libraryMode: "grid",
+    cols: 5,
+    visibleCount: 10,
+    pageStride: 5,
+    cardW: 236,
+    cardH: 306,
+    artW: 224,
+    artH: 214,
+    colGap: 254,
+    rowGap: 320,
+    startX: 8,
+    startY: 10,
+    showBarFused: true,
+    fit: "cover",
+  },
+  {
+    id: "cinema",
+    name: "Cinema Showcase",
+    shortName: "Cinema",
+    subtitle: "Framed 4K hero · wide 3-col cards",
+    libraryMode: "grid",
+    cols: 3,
+    visibleCount: 6,
+    pageStride: 3,
+    cardW: 398,
+    cardH: 312,
+    artW: 386,
+    artH: 216,
+    colGap: 422,
+    rowGap: 328,
+    startX: 12,
+    startY: 10,
+    showBarFused: true,
+    fit: "cover",
+  },
+  {
+    id: "trophy_hunter",
+    name: "Trophy Hunter Pro",
+    shortName: "Trophy Pro",
+    subtitle: "Platinum & closest-to-100% focus",
+    libraryMode: "grid",
+    cols: 4,
+    visibleCount: 8,
+    pageStride: 4,
+    cardW: 298,
+    cardH: 314,
+    artW: 286,
+    artH: 204,
+    colGap: 316,
+    rowGap: 326,
+    startX: 10,
+    startY: 10,
+    showBarFused: true,
+    trophySpotlight: true,
+    fit: "cover",
+  },
+  {
+    id: "collectors_wall",
+    name: "Collector's Wall",
+    shortName: "Wall 6×3",
+    subtitle: "Edge-to-edge 6-col cover mosaic",
+    libraryMode: "grid",
+    cols: 6,
+    visibleCount: 18,
+    pageStride: 12,
+    cardW: 202,
+    cardH: 204,
+    artW: 194,
+    artH: 196,
+    colGap: 210,
+    rowGap: 214,
+    startX: 4,
+    startY: 10,
+    statsOnFocusByDefault: true,
+    fit: "cover",
+  },
+  {
+    id: "compact_list",
+    name: "Compact List Pro",
+    shortName: "List Pro",
+    subtitle: "High-speed rows for 100+ games",
+    libraryMode: "list",
+    cols: 1,
+    visibleCount: 8,
+    pageStride: 8,
+    cardW: 1252,
+    cardH: 72,
+    artW: 54,
+    artH: 54,
+    colGap: 0,
+    rowGap: 80,
+    startX: 6,
+    startY: 8,
+    fit: "cover",
+  },
+];
+
+export const uiLayoutMap: Record<UiLayoutId, UiLayoutConfig> = Object.fromEntries(
+  uiLayouts.map(l => [l.id, l]),
+) as Record<UiLayoutId, UiLayoutConfig>;
+
+export function normalizeUiLayout(value: unknown): UiLayoutId {
+  return typeof value === "string" && (uiLayoutIds as readonly string[]).includes(value)
+    ? (value as UiLayoutId)
+    : "classic";
+}
+
+export function normalizePlaytimeFormat(value: unknown): PlaytimeFormat {
+  return value === "exact" ? "exact" : "human";
+}
+
+export function normalizeCardShape(value: unknown): CardShape {
+  return value === "sharp" ? "sharp" : "rounded";
+}
+
+export function normalizeCoverStatsMode(value: unknown): CoverStatsMode {
+  return value === "focus" ? "focus" : "always";
+}
+
+export function getUiLayout(id: UiLayoutId): UiLayoutConfig {
+  return uiLayoutMap[normalizeUiLayout(id)];
+}
+
+export function cardRadius(shape: CardShape, base: number): number {
+  if (shape === "sharp") return base <= 4 ? 1 : base <= 10 ? 2 : 3;
+  return base;
+}
+
+function formatCommaInt(n: number): string {
+  const s = String(Math.max(0, Math.round(n)));
+  if (s.length <= 3) return s;
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 === 0) out += ",";
+    out += s[i];
+  }
+  return out;
+}
+
+export function formatExactPlaytime(totalMinutes: number): string {
+  const total = Math.max(0, Math.floor(Number.isFinite(totalMinutes) ? totalMinutes : 0));
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m > 0 ? `${h} h ${m} min` : `${h} h`;
+}
+
+export function formatPlaytime(totalMinutes: number, format: PlaytimeFormat = "human"): string {
+  const safeMin = Math.max(0, Number.isFinite(totalMinutes) ? totalMinutes : 0);
+  if (format === "exact") {
+    if (safeMin > 0 && safeMin < 60) return `${Math.floor(safeMin)} min`;
+    return formatExactPlaytime(safeMin);
+  }
+  if (safeMin <= 0) return "0 hours";
+  const totalHours = Math.round(safeMin / 60);
+  if (totalHours < 1) return "< 1 hour";
+  if (totalHours < 24) return totalHours === 1 ? "about 1 hour" : `about ${totalHours} hours`;
+  if (totalHours < 720) {
+    const days = Math.max(1, Math.round(totalHours / 24));
+    return `${days === 1 ? "1 day" : `${days} days`} (${formatCommaInt(totalHours)} hours)`;
+  }
+  if (totalHours < 8760) {
+    const months = Math.max(1, Math.round(totalHours / 730));
+    return `about ${months === 1 ? "1 month" : `${months} months`} (${formatCommaInt(totalHours)} hours)`;
+  }
+  const years = Math.max(1, Math.round(totalHours / 8760));
+  return `about ${years === 1 ? "1 year" : `${years} years`} (${formatCommaInt(totalHours)} hours)`;
+}

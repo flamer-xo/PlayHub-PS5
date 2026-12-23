@@ -791,8 +791,31 @@ bool valid_theme_id(const std::string& id){
 bool valid_theme_mode(const std::string& mode){
     return mode=="dark"||mode=="light";
 }
+bool valid_ui_layout(const std::string& v){
+    static constexpr const char* layouts[]={"classic","horizon","switch","steamdeck","xmb_split","bento","cinema","trophy_hunter","collectors_wall","compact_list"};
+    for(const char* l:layouts)if(v==l)return true;
+    return false;
+}
+bool valid_playtime_format(const std::string& v){
+    return v=="human"||v=="exact";
+}
+bool valid_card_shape(const std::string& v){
+    return v=="rounded"||v=="sharp";
+}
+bool valid_cover_stats_mode(const std::string& v){
+    return v=="always"||v=="focus";
+}
 CatalogJson read_global_prefs_locked(){
-    CatalogJson out={{"theme","blue"},{"themeMode","dark"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+    CatalogJson out={
+        {"theme","blue"},
+        {"themeMode","dark"},
+        {"includeAllProfiles",true},
+        {"uiLayout","classic"},
+        {"playtimeFormat","human"},
+        {"cardShape","rounded"},
+        {"coverStatsMode","always"},
+        {"updatedAt",now_iso_utc()}
+    };
     FD root(global_root(false));
     if(root.value<0)return out;
     auto bytes=read_fd_slot(root.value,"preferences.json",16384);
@@ -812,6 +835,22 @@ CatalogJson read_global_prefs_locked(){
     }
     if(parsed.contains("includeAllProfiles")&&parsed["includeAllProfiles"].is_boolean()){
         out["includeAllProfiles"]=parsed["includeAllProfiles"].get<bool>();
+    }
+    if(parsed.contains("uiLayout")&&parsed["uiLayout"].is_string()){
+        auto v=parsed["uiLayout"].get<std::string>();
+        if(valid_ui_layout(v))out["uiLayout"]=v;
+    }
+    if(parsed.contains("playtimeFormat")&&parsed["playtimeFormat"].is_string()){
+        auto v=parsed["playtimeFormat"].get<std::string>();
+        if(valid_playtime_format(v))out["playtimeFormat"]=v;
+    }
+    if(parsed.contains("cardShape")&&parsed["cardShape"].is_string()){
+        auto v=parsed["cardShape"].get<std::string>();
+        if(valid_card_shape(v))out["cardShape"]=v;
+    }
+    if(parsed.contains("coverStatsMode")&&parsed["coverStatsMode"].is_string()){
+        auto v=parsed["coverStatsMode"].get<std::string>();
+        if(valid_cover_stats_mode(v))out["coverStatsMode"]=v;
     }
     if(parsed.contains("updatedAt")&&parsed["updatedAt"].is_string())out["updatedAt"]=parsed["updatedAt"];
     return out;
@@ -846,8 +885,28 @@ int save_global_preferences(unsigned profile,const std::string& body_json,std::s
     if(input.contains("includeAllProfiles")&&input["includeAllProfiles"].is_boolean()){
         prefs["includeAllProfiles"]=input["includeAllProfiles"].get<bool>();
     }
+    if(input.contains("uiLayout")&&input["uiLayout"].is_string()){
+        auto v=input["uiLayout"].get<std::string>();
+        if(!valid_ui_layout(v))return 400;
+        prefs["uiLayout"]=v;
+    }
+    if(input.contains("playtimeFormat")&&input["playtimeFormat"].is_string()){
+        auto v=input["playtimeFormat"].get<std::string>();
+        if(!valid_playtime_format(v))return 400;
+        prefs["playtimeFormat"]=v;
+    }
+    if(input.contains("cardShape")&&input["cardShape"].is_string()){
+        auto v=input["cardShape"].get<std::string>();
+        if(!valid_card_shape(v))return 400;
+        prefs["cardShape"]=v;
+    }
+    if(input.contains("coverStatsMode")&&input["coverStatsMode"].is_string()){
+        auto v=input["coverStatsMode"].get<std::string>();
+        if(!valid_cover_stats_mode(v))return 400;
+        prefs["coverStatsMode"]=v;
+    }
     if(!write_global_prefs_locked(prefs))return 500;
-    // Also mirror theme + themeMode + includeAllProfiles into the active profile preferences if present so TV UI picks it up live.
+    // Also mirror shared display preferences into the active profile preferences if present so TV UI picks it up live.
     auto pbytes=read_slot(profile,"preferences.json",4096);
     if(!pbytes.empty()){
         auto pp=CatalogJson::parse(pbytes.begin(),pbytes.end(),nullptr,false);
@@ -855,6 +914,10 @@ int save_global_preferences(unsigned profile,const std::string& body_json,std::s
             pp["theme"]=prefs["theme"];
             pp["themeMode"]=prefs["themeMode"];
             pp["includeAllProfiles"]=prefs["includeAllProfiles"];
+            pp["uiLayout"]=prefs["uiLayout"];
+            pp["playtimeFormat"]=prefs["playtimeFormat"];
+            pp["cardShape"]=prefs["cardShape"];
+            pp["coverStatsMode"]=prefs["coverStatsMode"];
             auto dumped=pp.dump();
             if(dumped.size()<=4096)(void)write_slot(profile,"preferences.json",dumped.data(),dumped.size());
         }
@@ -1149,7 +1212,7 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
         }
     }
 
-    // 3. Global preferences.json (theme + themeMode + includeAllProfiles)
+    // 3. Global preferences.json (theme + themeMode + includeAllProfiles + UI layout/polish)
     if(auto* gf=find_file("preferences.json")){
         auto incoming=CatalogJson::parse(gf->bytes.begin(),gf->bytes.end(),nullptr,false);
         if(incoming.is_object()){
@@ -1160,6 +1223,10 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
                 if(incoming.contains("theme")&&incoming["theme"].is_string()&&valid_theme_id(incoming["theme"].get<std::string>()))cur["theme"]=incoming["theme"];
                 if(incoming.contains("themeMode")&&incoming["themeMode"].is_string()&&valid_theme_mode(incoming["themeMode"].get<std::string>()))cur["themeMode"]=incoming["themeMode"];
                 if(incoming.contains("includeAllProfiles")&&incoming["includeAllProfiles"].is_boolean())cur["includeAllProfiles"]=incoming["includeAllProfiles"];
+                if(incoming.contains("uiLayout")&&incoming["uiLayout"].is_string()&&valid_ui_layout(incoming["uiLayout"].get<std::string>()))cur["uiLayout"]=incoming["uiLayout"];
+                if(incoming.contains("playtimeFormat")&&incoming["playtimeFormat"].is_string()&&valid_playtime_format(incoming["playtimeFormat"].get<std::string>()))cur["playtimeFormat"]=incoming["playtimeFormat"];
+                if(incoming.contains("cardShape")&&incoming["cardShape"].is_string()&&valid_card_shape(incoming["cardShape"].get<std::string>()))cur["cardShape"]=incoming["cardShape"];
+                if(incoming.contains("coverStatsMode")&&incoming["coverStatsMode"].is_string()&&valid_cover_stats_mode(incoming["coverStatsMode"].get<std::string>()))cur["coverStatsMode"]=incoming["coverStatsMode"];
                 (void)write_global_prefs_locked(cur);
                 ++restored_files;
             }
@@ -1241,26 +1308,46 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
 bool save_preferences(unsigned profile,const std::string& value){
     if(value.empty()||value.size()>4096)return false;
     auto j=CatalogJson::parse(value,nullptr,false);
-    if(!j.is_object()||j.size()>24)return false;
+    if(!j.is_object()||j.size()>32)return false;
     std::lock_guard<std::mutex> lock(store_mutex);
     const bool ok=write_slot(profile,"preferences.json",value.data(),value.size());
     if(ok){
-        // Mirror shared display preferences (theme + themeMode + includeAllProfiles) to /data/trofy/preferences.json.
+        // Mirror shared display preferences to /data/trofy/preferences.json.
         FD root(global_root(true));
         if(root.value>=0){
-            CatalogJson g={{"theme","blue"},{"themeMode","dark"},{"includeAllProfiles",true},{"updatedAt",now_iso_utc()}};
+            CatalogJson g={
+                {"theme","blue"},
+                {"themeMode","dark"},
+                {"includeAllProfiles",true},
+                {"uiLayout","classic"},
+                {"playtimeFormat","human"},
+                {"cardShape","rounded"},
+                {"coverStatsMode","always"},
+                {"updatedAt",now_iso_utc()}
+            };
+            static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
+            static constexpr const char* layouts[]={"classic","horizon","switch","steamdeck","xmb_split","bento","cinema","trophy_hunter","collectors_wall","compact_list"};
             auto existing=read_fd_slot(root.value,"preferences.json",16384);
             if(!existing.empty()){
                 auto ep=CatalogJson::parse(existing.begin(),existing.end(),nullptr,false);
                 if(ep.is_object()){
-                    if(ep.contains("theme")&&ep["theme"].is_string())g["theme"]=ep["theme"];
+                    if(ep.contains("theme")&&ep["theme"].is_string()){
+                        auto t=ep["theme"].get<std::string>();
+                        for(const char* allowed:themes)if(t==allowed){g["theme"]=t;break;}
+                    }
                     if(ep.contains("themeMode")&&ep["themeMode"].is_string()&&(ep["themeMode"]=="dark"||ep["themeMode"]=="light"))g["themeMode"]=ep["themeMode"];
                     if(ep.contains("includeAllProfiles")&&ep["includeAllProfiles"].is_boolean())g["includeAllProfiles"]=ep["includeAllProfiles"];
+                    if(ep.contains("uiLayout")&&ep["uiLayout"].is_string()){
+                        auto v=ep["uiLayout"].get<std::string>();
+                        for(const char* allowed:layouts)if(v==allowed){g["uiLayout"]=v;break;}
+                    }
+                    if(ep.contains("playtimeFormat")&&ep["playtimeFormat"].is_string()&&(ep["playtimeFormat"]=="human"||ep["playtimeFormat"]=="exact"))g["playtimeFormat"]=ep["playtimeFormat"];
+                    if(ep.contains("cardShape")&&ep["cardShape"].is_string()&&(ep["cardShape"]=="rounded"||ep["cardShape"]=="sharp"))g["cardShape"]=ep["cardShape"];
+                    if(ep.contains("coverStatsMode")&&ep["coverStatsMode"].is_string()&&(ep["coverStatsMode"]=="always"||ep["coverStatsMode"]=="focus"))g["coverStatsMode"]=ep["coverStatsMode"];
                 }
             }
             if(j.contains("theme")&&j["theme"].is_string()){
                 auto t=j["theme"].get<std::string>();
-                static constexpr const char* themes[]={"blue","oled","crimson","gold","cyber","nordic","emerald","sakura","ps2","frost"};
                 for(const char* allowed:themes)if(t==allowed){g["theme"]=t;break;}
             }
             if(j.contains("themeMode")&&j["themeMode"].is_string()){
@@ -1269,6 +1356,22 @@ bool save_preferences(unsigned profile,const std::string& value){
             }
             if(j.contains("includeAllProfiles")&&j["includeAllProfiles"].is_boolean()){
                 g["includeAllProfiles"]=j["includeAllProfiles"].get<bool>();
+            }
+            if(j.contains("uiLayout")&&j["uiLayout"].is_string()){
+                auto v=j["uiLayout"].get<std::string>();
+                for(const char* allowed:layouts)if(v==allowed){g["uiLayout"]=v;break;}
+            }
+            if(j.contains("playtimeFormat")&&j["playtimeFormat"].is_string()){
+                auto v=j["playtimeFormat"].get<std::string>();
+                if(v=="human"||v=="exact")g["playtimeFormat"]=v;
+            }
+            if(j.contains("cardShape")&&j["cardShape"].is_string()){
+                auto v=j["cardShape"].get<std::string>();
+                if(v=="rounded"||v=="sharp")g["cardShape"]=v;
+            }
+            if(j.contains("coverStatsMode")&&j["coverStatsMode"].is_string()){
+                auto v=j["coverStatsMode"].get<std::string>();
+                if(v=="always"||v=="focus")g["coverStatsMode"]=v;
             }
             auto dumped=g.dump(2,' ',false,CatalogJson::error_handler_t::replace);
             if(dumped.size()<=16384)(void)write_fd_slot(root.value,"preferences.json",dumped.data(),dumped.size(),nullptr,0,disk_limit);

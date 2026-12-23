@@ -1,5 +1,6 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { observedFetch } from "./diagnostics";
+import { formatPlaytime, type PlaytimeFormat } from "../../../trofy/ui-config";
 import "./custom-games.css";
 
 export interface CustomGameSlot {
@@ -94,12 +95,10 @@ const TITLE_ID_RE = /^(PPSA|CUSA)\d{5}$/;
 const isValidCaptureLink = (v: string) =>
   !v || TITLE_ID_RE.test(v.toUpperCase()) || (v.startsWith("_QkVidEdt/") && v.length > 10 && !v.includes("..") && !v.slice(10).includes("/"));
 
-function formatMinutes(total?: number): string {
+function formatMinutes(total?: number, fmt: PlaytimeFormat = "human"): string {
   const m = Math.max(0, Math.round(total ?? 0));
   if (!m) return "";
-  const h = Math.floor(m / 60);
-  const rem = m % 60;
-  return rem ? `${h}h ${rem}m` : `${h}h`;
+  return formatPlaytime(m, fmt);
 }
 
 async function resizeImage(file: File, maxW: number, maxH: number, keepPng: boolean): Promise<Blob> {
@@ -136,7 +135,7 @@ async function resizeImage(file: File, maxW: number, maxH: number, keepPng: bool
   }
 }
 
-export function CustomGamesManager({ live, onChanged }: { live: boolean; onChanged: () => void }) {
+export function CustomGamesManager({ live, onChanged, playtimeFormat = "human" }: { live: boolean; onChanged: () => void; playtimeFormat?: PlaytimeFormat }) {
   const [slots, setSlots] = useState<CustomGameSlot[]>([]);
   const [trophySets, setTrophySets] = useState<TrophySetInfo[]>([]);
   const [consoleTitles, setConsoleTitles] = useState<ConsoleTitleInfo[]>([]);
@@ -549,14 +548,20 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
                 onChange={e => setDraft({ ...draft, lastPlayed: e.target.value })} placeholder="2024-08-14" />
             </label>
             <label className="custom-field">
-              Playtime Hours
+              Playtime (Hours)
               <input type="number" min={0} max={99999} value={draft.hours} disabled={busy}
-                onChange={e => setDraft({ ...draft, hours: e.target.value })} />
+                onChange={e => setDraft({ ...draft, hours: e.target.value })} placeholder="e.g. 188" />
+              <small className="muted">
+                Preview: {formatPlaytime(
+                  Math.max(0, (parseInt(draft.hours || "0", 10) || 0) * 60 + (parseInt(draft.mins || "0", 10) || 0)),
+                  playtimeFormat,
+                )}
+              </small>
             </label>
             <label className="custom-field">
-              Playtime Minutes
+              Minutes (optional)
               <input type="number" min={0} max={59} value={draft.mins} disabled={busy}
-                onChange={e => setDraft({ ...draft, mins: e.target.value })} />
+                onChange={e => setDraft({ ...draft, mins: e.target.value })} placeholder="0" />
             </label>
           </div>
           <div className="custom-form-grid">
@@ -649,7 +654,7 @@ export function CustomGamesManager({ live, onChanged }: { live: boolean; onChang
             const bgSrc = slot.backgroundFile ? `/api/background/${encodeURIComponent(slot.id)}?v=${ver}` : "";
             const npwr = slot.linked_npwr || slot.trophyNpwrId || "";
             const cap = slot.linkedCaptureTitleId || "";
-            const ptime = formatMinutes(slot.minutes);
+            const ptime = formatMinutes(slot.minutes, playtimeFormat);
             return (
               <article key={slot.id} className="custom-row">
                 <div className="custom-thumb">

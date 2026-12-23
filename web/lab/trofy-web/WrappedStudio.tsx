@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { observedFetch } from "./diagnostics";
 import type { Game, WebTrophy } from "./catalog";
 import { getThemePalette, themeList, type ThemeId, type ThemeMode, type ThemePalette } from "../../../trofy/themes";
+import { formatPlaytime, type PlaytimeFormat } from "../../../trofy/ui-config";
 
 type FormatId = "story" | "allstory" | "pack" | "tall" | "portrait" | "square" | "wide";
 
@@ -25,12 +26,19 @@ interface WrappedProfile {
   updatedAt?: string;
 }
 
-function fmtHours(hours: number): string {
+function fmtHours(hours: number, fmt: PlaytimeFormat = "human"): string {
   const mins = Math.max(0, Math.round(hours * 60));
+  if (fmt === "human") return formatPlaytime(mins, "human");
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   if (!h && !m) return "0h";
   return m ? `${h}h ${m}m` : `${h}h`;
+}
+
+function fmtCompactHours(hours: number): string {
+  const mins = Math.max(0, Math.round(hours * 60));
+  const h = Math.round(mins / 60);
+  return `${h}h`;
 }
 
 function gamePercent(g: Game): number {
@@ -168,8 +176,13 @@ function drawStatTile(
   ctx.fillText(label.toUpperCase(), x + 28, y + 26);
 
   ctx.fillStyle = accentColor || t.ink;
-  ctx.font = `800 ${h > 160 ? 54 : 44}px Inter, system-ui, sans-serif`;
-  ctx.fillText(truncText(ctx, value, w - 52), x + 28, y + 66);
+  let fs = h > 160 ? 54 : 44;
+  ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+  while (fs > 22 && ctx.measureText(value).width > w - 52) {
+    fs -= 2;
+    ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+  }
+  ctx.fillText(truncText(ctx, value, w - 52), x + 28, y + (fs < 34 ? 76 : 66));
 }
 
 function drawTierRow(
@@ -300,6 +313,7 @@ export function WrappedStudio({
   trophies,
   themeId,
   themeMode,
+  playtimeFormat = "human",
   onSelectTheme,
   onSelectThemeMode,
   live,
@@ -308,6 +322,7 @@ export function WrappedStudio({
   trophies: readonly WebTrophy[];
   themeId: ThemeId;
   themeMode: ThemeMode;
+  playtimeFormat?: PlaytimeFormat;
   onSelectTheme: (id: ThemeId) => void;
   onSelectThemeMode: (mode: ThemeMode) => void;
   live: boolean;
@@ -529,7 +544,7 @@ export function WrappedStudio({
       const sW = (innerW - sGap * 3) / 4;
       const headline: [string, string, string][] = [
         ["GAMES", String(stats.totalGames), theme.ink],
-        ["HOURS", fmtHours(stats.totalHours), theme.accent],
+        ["HOURS", playtimeFormat === "human" ? fmtCompactHours(stats.totalHours) : fmtHours(stats.totalHours, "exact"), theme.accent],
         ["TROPHIES", String(stats.totalEarned), theme.ink],
         ["PLATS / AVG", `${stats.tiers.platinum} · ${stats.avgCompletion}%`, theme.accent],
       ];
@@ -615,7 +630,7 @@ export function WrappedStudio({
             ctx.font = `700 ${Math.max(13, badgeFs)}px Inter, system-ui, sans-serif`;
             ctx.fillText(truncText(ctx, g.title, cellW - padX * 2), x + padX, y + drawH - badgeH - 5);
           }
-          const hTxt = g.timeKnown === false ? "" : fmtHours(g.hours).replace(" ", "");
+          const hTxt = g.timeKnown === false ? "" : fmtCompactHours(g.hours);
           const pTxt = g.total > 0 ? `${gamePercent(g)}%` : "";
           ctx.font = `700 ${badgeFs}px Inter, system-ui, sans-serif`;
           if (hTxt && pTxt && cellW >= 82) {
@@ -679,8 +694,8 @@ export function WrappedStudio({
           }
 
           const rightStr = g.total > 0
-            ? `${g.timeKnown === false ? "—" : fmtHours(g.hours).replace(" ", "")} · ${cols <= 2 ? `${g.earned}/${g.total} ` : ""}${pct}%`
-            : (g.timeKnown === false ? "—" : fmtHours(g.hours).replace(" ", ""));
+            ? `${g.timeKnown === false ? "—" : fmtCompactHours(g.hours)} · ${cols <= 2 ? `${g.earned}/${g.total} ` : ""}${pct}%`
+            : (g.timeKnown === false ? "—" : fmtCompactHours(g.hours));
           ctx.font = `700 ${metaFs}px Inter, system-ui, sans-serif`;
           const rightW = ctx.measureText(rightStr).width + 12;
           const textY = y + Math.floor((rowH - barH) / 2);
@@ -738,7 +753,7 @@ export function WrappedStudio({
 
         ctx.fillStyle = theme.muted;
         ctx.font = "600 24px Inter, system-ui, sans-serif";
-        const meta = `${g.platform || "PS5"}${g.custom ? " · Custom" : ""} · ${g.timeKnown === false ? "—" : fmtHours(g.hours)} · ${g.total ? `${g.earned}/${g.total} trophies` : "No trophies"}`;
+        const meta = `${g.platform || "PS5"}${g.custom ? " · Custom" : ""} · ${g.timeKnown === false ? "—" : fmtHours(g.hours, playtimeFormat)} · ${g.total ? `${g.earned}/${g.total} trophies` : "No trophies"}`;
         ctx.fillText(truncText(ctx, meta, contentW - 220), pad + 172, ry + 72);
 
         const pct = gamePercent(g);
@@ -766,7 +781,7 @@ export function WrappedStudio({
       const gap = 18;
       const halfW = (contentW - gap) / 2;
       drawStatTile(ctx, pad, y, halfW, 128, "Games", String(stats.totalGames), theme);
-      drawStatTile(ctx, pad + halfW + gap, y, halfW, 128, "Total Hours", fmtHours(stats.totalHours), theme, theme.accent);
+      drawStatTile(ctx, pad + halfW + gap, y, halfW, 128, "Total Hours", fmtHours(stats.totalHours, playtimeFormat), theme, theme.accent);
       y += 148;
       drawStatTile(ctx, pad, y, halfW, 128, "Trophies", String(stats.totalEarned), theme);
       drawStatTile(ctx, pad + halfW + gap, y, halfW, 128, "Avg Completion", `${stats.avgCompletion}%`, theme, theme.accent);
@@ -804,7 +819,7 @@ export function WrappedStudio({
           ctx.fillText(truncText(ctx, g.title, colW - 114), bx + 100, by + 20);
           ctx.fillStyle = theme.muted;
           ctx.font = "600 18px Inter, system-ui, sans-serif";
-          ctx.fillText(truncText(ctx, `${g.timeKnown === false ? "—" : fmtHours(g.hours)} · ${g.earned}/${g.total} (${gamePercent(g)}%)`, colW - 114), bx + 100, by + 54);
+          ctx.fillText(truncText(ctx, `${g.timeKnown === false ? "—" : fmtHours(g.hours, playtimeFormat)} · ${g.earned}/${g.total} (${gamePercent(g)}%)`, colW - 114), bx + 100, by + 54);
         });
       } else {
         shown.forEach((g, idx) => {
@@ -825,7 +840,7 @@ export function WrappedStudio({
           ctx.fillText(truncText(ctx, g.title, contentW - 220), pad + 108, by + 22);
           ctx.fillStyle = theme.muted;
           ctx.font = "600 20px Inter, system-ui, sans-serif";
-          ctx.fillText(`${g.platform || "PS5"} · ${g.timeKnown === false ? "—" : fmtHours(g.hours)} · ${g.earned}/${g.total}`, pad + 108, by + 58);
+          ctx.fillText(truncText(ctx, `${g.platform || "PS5"} · ${g.timeKnown === false ? "—" : fmtHours(g.hours, playtimeFormat)} · ${g.earned}/${g.total}`, contentW - 220), pad + 108, by + 58);
 
           ctx.textAlign = "right";
           ctx.fillStyle = theme.accent;
@@ -847,7 +862,7 @@ export function WrappedStudio({
       const gap = 20;
       const tileW = (leftW - gap) / 2;
       drawStatTile(ctx, pad, y, tileW, 150, "Games", String(stats.totalGames), theme);
-      drawStatTile(ctx, pad + tileW + gap, y, tileW, 150, "Hours Played", fmtHours(stats.totalHours), theme, theme.accent);
+      drawStatTile(ctx, pad + tileW + gap, y, tileW, 150, "Hours Played", fmtHours(stats.totalHours, playtimeFormat), theme, theme.accent);
       drawStatTile(ctx, pad, y + 172, tileW, 150, "Trophies", String(stats.totalEarned), theme);
       drawStatTile(ctx, pad + tileW + gap, y + 172, tileW, 150, "Avg Completion", `${stats.avgCompletion}%`, theme, theme.accent);
       drawTierRow(ctx, pad, y + 346, leftW, stats.tiers, theme);
@@ -875,7 +890,7 @@ export function WrappedStudio({
         ctx.fillText(truncText(ctx, `#${idx + 1} ${g.title}`, rw - 140), rx + 128, ry + 26);
         ctx.fillStyle = theme.muted;
         ctx.font = "600 22px Inter, system-ui, sans-serif";
-        ctx.fillText(`${g.timeKnown === false ? "—" : fmtHours(g.hours)} · ${g.earned}/${g.total} (${gamePercent(g)}%)`, rx + 128, ry + 70);
+        ctx.fillText(truncText(ctx, `${g.timeKnown === false ? "—" : fmtHours(g.hours, playtimeFormat)} · ${g.earned}/${g.total} (${gamePercent(g)}%)`, rw - 148), rx + 128, ry + 70);
       });
       drawFooter();
       return;
@@ -885,7 +900,7 @@ export function WrappedStudio({
     const halfW = (contentW - gap) / 2;
     const tileH = fmt === "square" ? 132 : 162;
     drawStatTile(ctx, pad, y, halfW, tileH, "Total Games", String(stats.totalGames), theme);
-    drawStatTile(ctx, pad + halfW + gap, y, halfW, tileH, "Total Hours", fmtHours(stats.totalHours), theme, theme.accent);
+    drawStatTile(ctx, pad + halfW + gap, y, halfW, tileH, "Total Hours", fmtHours(stats.totalHours, playtimeFormat), theme, theme.accent);
     y += tileH + gap;
     drawStatTile(ctx, pad, y, halfW, tileH, "Trophies Earned", String(stats.totalEarned), theme);
     drawStatTile(ctx, pad + halfW + gap, y, halfW, tileH, "Avg Completion", `${stats.avgCompletion}%`, theme, theme.accent);
@@ -921,7 +936,7 @@ export function WrappedStudio({
       ctx.fillText(truncText(ctx, `#${idx + 1} ${g.title}`, contentW - artSz - 160), pad + artSz + 38, ry + Math.max(18, rowH * 0.22));
       ctx.fillStyle = theme.muted;
       ctx.font = `600 ${rowH >= 130 ? 23 : 20}px Inter, system-ui, sans-serif`;
-      ctx.fillText(`${g.platform || "PS5"} · ${g.timeKnown === false ? "—" : fmtHours(g.hours)} · ${g.earned}/${g.total}`, pad + artSz + 38, ry + Math.max(54, rowH * 0.56));
+      ctx.fillText(truncText(ctx, `${g.platform || "PS5"} · ${g.timeKnown === false ? "—" : fmtHours(g.hours, playtimeFormat)} · ${g.earned}/${g.total}`, contentW - artSz - 160), pad + artSz + 38, ry + Math.max(54, rowH * 0.56));
 
       ctx.textAlign = "right";
       ctx.fillStyle = theme.accent;
@@ -940,7 +955,7 @@ export function WrappedStudio({
     void renderToCanvas(canvas, format, format === "pack" ? Math.min(slideIdx, totalPackSlides - 1) : 0)
       .finally(() => { if (!cancelled) setRendering(false); });
     return () => { cancelled = true; };
-  }, [format, allStoryLayout, slideIdx, totalPackSlides, themeId, themeMode, profile.displayName, profile.avatarFile, avatarVer, games, trophies]);
+  }, [format, allStoryLayout, slideIdx, totalPackSlides, themeId, themeMode, playtimeFormat, profile.displayName, profile.avatarFile, avatarVer, games, trophies]);
 
   function triggerDownload(blob: Blob, filename: string) {
     const url = URL.createObjectURL(blob);

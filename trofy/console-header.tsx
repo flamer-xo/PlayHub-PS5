@@ -10,11 +10,24 @@ import { useExperience } from "./experience";
 import { SantaHat } from "./seasonal-snow";
 
 export function CollectionMetrics({ s, p, width = 900 }: { s: Snapshot; p: Colors; width?: number }) {
+  const { preferences } = useExperience();
+  const items = collectionMetrics(s, preferences.playtimeFormat);
+  const isHuman = preferences.playtimeFormat === "human";
+  const widths = isHuman
+    ? [Math.round(width * 0.16), Math.round(width * 0.48), Math.round(width * 0.19), width - Math.round(width * 0.16) - Math.round(width * 0.48) - Math.round(width * 0.19)]
+    : [width / 4, width / 4, width / 4, width / 4];
   return <View style={{ flexDirection: "row", width }}>
-    {collectionMetrics(s).map((item, i) => <View key={item.label} style={{ width: width / 4, flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: i ? 26 : 0, borderLeftWidth: i ? 1 : 0, borderLeftColor: p.line }}>
-      <Icon name={item.icon} size={27} color={i === 3 ? "#6D91BA" : p.muted} />
-      <View><Label size={26} bold color={p.ink}>{item.value}</Label><Label size={15} color={p.muted}>{item.label}</Label></View>
-    </View>)}
+    {items.map((item, i) => {
+      const valLen = item.value.length;
+      const valSize = isHuman && i === 1 ? (valLen > 24 ? 17 : valLen > 16 ? 19 : 22) : 26;
+      return <View key={item.label} style={{ width: widths[i], flexDirection: "row", alignItems: "center", gap: isHuman ? 10 : 14, paddingLeft: i ? (isHuman ? 16 : 26) : 0, paddingRight: 6, borderLeftWidth: i ? 1 : 0, borderLeftColor: p.line }}>
+        <Icon name={item.icon} size={isHuman ? 22 : 27} color={i === 3 ? "#6D91BA" : p.muted} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Label translate={false} size={valSize} bold color={p.ink} lines={1}>{item.value}</Label>
+          <Label size={14} color={p.muted} lines={1}>{item.label}</Label>
+        </View>
+      </View>;
+    })}
   </View>;
 }
 

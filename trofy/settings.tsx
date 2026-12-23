@@ -14,8 +14,10 @@ import {UpdateSettings} from "./update-settings";
 import {useAppUpdate,type AppUpdateController} from "./update";
 import {LanguageFlag} from "./language-flags";
 import {getThemePalette, themeList} from "./themes";
+import {LayoutWireframe} from "./layout-wireframe";
+import {cardRadius, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
-const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["hidden","Jogos ocultos","eyeOff"],["telegram","Telegram","telegram"],["github","GitHub","github"]] as const;
+const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["telegram","Telegram","telegram"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
 
 export function Settings({p,diagnostics,games=[],initialSection="language",appUpdate,onOpenPinEditor,onRequestApply}:{p:Colors;diagnostics:()=>void;games?:Game[];initialSection?:SettingsSection;appUpdate?:AppUpdateController;onOpenPinEditor?:()=>void;onRequestApply?:()=>void}){
@@ -56,7 +58,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
  const restoreKey=(id:string)=>`restore-${id}`;
  const hiddenPager=page>0?"settings-hidden-previous":count>1?"settings-hidden-next":undefined;
  const showUpdateAction=activeUpdate.status.state==="downloading"||activeUpdate.status.state==="ready"||(activeUpdate.supported&&activeUpdate.status.available&&activeUpdate.status.state!=="applying");
- const right={web:"settings-web-refresh",update:showUpdateAction?"settings-update-action":"settings-update-check",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",telegram:"settings-telegram",github:"settings-github"};
+ const right={web:"settings-web-refresh",update:showUpdateAction?"settings-update-action":"settings-update-check",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",layout:`settings-layout-${preferences.uiLayout}`,hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",telegram:"settings-telegram",github:"settings-github"};
  const lastVolumeStep=useRef(0);
  const stepVolume=(delta:number)=>{
   const now=Date.now();
@@ -90,11 +92,11 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
   </View>
   <Panel y={60} w={268} h={585} p={p}>
    <Box x={14} y={14} w={240}>
-    <SelectionRail p={p} vertical height={53} gap={6} selected={"settings-"+section} choices={sections.map(([id,title,icon],index)=>({
+    <SelectionRail p={p} vertical height={48} gap={4} selected={"settings-"+section} choices={sections.map(([id,title,icon],index)=>({
       id:"settings-"+id,label:title,width:240,onFocus:()=>setSection(id),activate:()=>{if(right[id]!=="settings-"+id)playSectionTone(cue.record);focus(right[id]);},
       navigation:{nextFocusLeft:"settings-"+id,nextFocusRight:right[id],nextFocusDown:index+1<sections.length?"settings-"+sections[index+1][0]:"settings-diagnostics"},
       render:(ink,active)=><View style={{width:216,flexDirection:"row",alignItems:"center",gap:10}}>
-       <Icon name={icon} color={active?"#FFFFFF":p.muted}/><Label size={19} bold={active} color={ink} style={{flex:1}}>{title}</Label>
+       <Icon name={icon} color={active?"#FFFFFF":p.muted}/><Label size={18} bold={active} color={ink} style={{flex:1}}>{title}</Label>
        {id==="update"&&(activeUpdate.status.available||activeUpdate.status.state==="ready")?<View style={{width:8,height:8,borderRadius:4,backgroundColor:active?"#FFFFFF":p.accent}}/>:null}
        {active&&id!=="telegram"&&id!=="github"?<Icon name="right" size={16} color={ink}/>:null}
       </View>
@@ -278,6 +280,110 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
        enabled={preferences.includeAllProfiles} change={()=>update({includeAllProfiles:!preferences.includeAllProfiles})} section="interface" up="settings-holiday" down="settings-all-profiles" rowHeight={rowH}/>
      </View>;
     })()}
+   </Box>
+  </Panel>}
+  {section==="layout"&&<Panel w={998} h={585} p={p}>
+   <Box x={26} y={20} w={946}>
+    <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
+     <View>
+      <Label translate={false} size={26} bold color={p.ink}>UI Layout</Label>
+      <Label translate={false} size={14} color={p.muted} style={{marginTop:2}}>Pick one of 10 gaming layouts. Changes apply live across Home &amp; Library.</Label>
+     </View>
+     <View style={{paddingLeft:12,paddingRight:12,paddingTop:4,paddingBottom:4,borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:p.soft,borderWidth:1,borderColor:p.line}}>
+      <Label translate={false} size={13} bold color={p.accent}>{uiLayouts.find(l=>l.id===preferences.uiLayout)?.name??"Trofy Classic"}</Label>
+     </View>
+    </View>
+    <View style={{position:"relative",width:946,height:278,marginTop:14}}>
+     {uiLayouts.map((layout,idx)=>{
+      const row=Math.floor(idx/5),col=idx%5;
+      const id=`settings-layout-${layout.id}`;
+      const chosen=preferences.uiLayout===layout.id;
+      const active=focusedKey===id;
+      const left=col>0?`settings-layout-${uiLayouts[idx-1].id}`:"settings-layout";
+      const rightNav=col<4?`settings-layout-${uiLayouts[idx+1].id}`:id;
+      const up=row>0?`settings-layout-${uiLayouts[idx-5].id}`:id;
+      const down=row===0?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":col<3?"settings-shape-rounded":"settings-coverstats-always");
+      return <Box key={layout.id} x={col*191} y={row*140} w={182} h={130}>
+       <Button p={p} focusKey={id} label={layout.name} onPress={()=>{playTone(cue.key);update({uiLayout:layout.id});}}
+        nextFocusLeft={left} nextFocusRight={rightNav} nextFocusUp={up} nextFocusDown={down}
+        style={{
+         width:182,height:130,padding:8,borderRadius:cardRadius(preferences.cardShape,12),
+         flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:5,
+         backgroundColor:active?p.accent:chosen?p.soft:p.bg,
+         borderWidth:chosen||active?2:1,
+         borderColor:active?p.ink:chosen?p.accent:p.line,
+        }}>
+        <LayoutWireframe id={layout.id} p={p} active={active} width={162} height={74}/>
+        <View style={{width:162,flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
+         <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{layout.shortName}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </View>
+       </Button>
+      </Box>;
+     })}
+    </View>
+    <View style={{height:1,backgroundColor:p.line,marginTop:10,marginBottom:12}}/>
+    <View style={{gap:10}}>
+     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
+      <View style={{width:320}}>
+       <Label translate={false} size={16} bold color={p.ink}>Playtime Format</Label>
+       <Label translate={false} size={12} color={p.muted}>Days &amp; Months drops minutes across TV &amp; Web.</Label>
+      </View>
+      <View style={{flexDirection:"row",gap:10}}>
+       {([["human","Days & Months","settings-playtime-human"],["exact","Exact","settings-playtime-exact"]] as const).map(([val,lbl,key])=>{
+        const chosen=preferences.playtimeFormat===val,active=focusedKey===key;
+        return <Button key={val} p={p} focusKey={key} label={lbl} onPress={()=>{playTone(cue.key);update({playtimeFormat:val});}}
+         nextFocusLeft={val==="human"?"settings-layout":"settings-playtime-human"}
+         nextFocusRight={val==="human"?"settings-playtime-exact":key}
+         nextFocusUp="settings-layout-bento" nextFocusDown={val==="human"?"settings-shape-rounded":"settings-shape-sharp"}
+         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>;
+       })}
+      </View>
+     </View>
+     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
+      <View style={{width:320}}>
+       <Label translate={false} size={16} bold color={p.ink}>Card Shape</Label>
+       <Label translate={false} size={12} color={p.muted}>Applies rounded or sharp corners globally.</Label>
+      </View>
+      <View style={{flexDirection:"row",gap:10}}>
+       {([["rounded","Rounded","settings-shape-rounded"],["sharp","Sharp","settings-shape-sharp"]] as const).map(([val,lbl,key])=>{
+        const chosen=preferences.cardShape===val,active=focusedKey===key;
+        return <Button key={val} p={p} focusKey={key} label={lbl} onPress={()=>{playTone(cue.key);update({cardShape:val});}}
+         nextFocusLeft={val==="rounded"?"settings-layout":"settings-shape-rounded"}
+         nextFocusRight={val==="rounded"?"settings-shape-sharp":key}
+         nextFocusUp={val==="rounded"?"settings-playtime-human":"settings-playtime-exact"}
+         nextFocusDown={val==="rounded"?"settings-coverstats-always":"settings-coverstats-focus"}
+         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>;
+       })}
+      </View>
+     </View>
+     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
+      <View style={{width:320}}>
+       <Label translate={false} size={16} bold color={p.ink}>Library Tile Stats</Label>
+       <Label translate={false} size={12} color={p.muted}>Show text/bars always or only on focused cover.</Label>
+      </View>
+      <View style={{flexDirection:"row",gap:10}}>
+       {([["always","Always Show","settings-coverstats-always"],["focus","Focus Only","settings-coverstats-focus"]] as const).map(([val,lbl,key])=>{
+        const chosen=preferences.coverStatsMode===val,active=focusedKey===key;
+        return <Button key={val} p={p} focusKey={key} label={lbl} onPress={()=>{playTone(cue.key);update({coverStatsMode:val});}}
+         nextFocusLeft={val==="always"?"settings-layout":"settings-coverstats-always"}
+         nextFocusRight={val==="always"?"settings-coverstats-focus":key}
+         nextFocusUp={val==="always"?"settings-shape-rounded":"settings-shape-sharp"}
+         nextFocusDown={key}
+         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>;
+       })}
+      </View>
+     </View>
+    </View>
    </Box>
   </Panel>}
   {section==="telegram"&&<Panel w={998} h={585} p={p}>

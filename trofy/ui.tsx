@@ -14,6 +14,7 @@ import { perimeterPath } from "./visual-geometry";
 import type { Game, Memory, Tier, Trophy } from "./model";
 import { hours, percent, complete, gameHours, trophyCount, playedDate } from "./model";
 import { tvThemes, type ThemePalette } from "./themes";
+import { cardRadius } from "./ui-config";
 export { tvThemes, darkThemes, lightThemes, themeList, getThemePalette, type ThemeId, type ThemeMode, type ThemePalette } from "./themes";
 export const palettes = { ...tvThemes, night: tvThemes.oled };
 export type Colors = ThemePalette;
@@ -183,6 +184,7 @@ export function Panel({
   h: number;
   p: Colors;
 }) {
+  const { preferences } = useExperience();
   return (
     <Box
       x={x}
@@ -190,7 +192,7 @@ export function Panel({
       w={w}
       h={h}
       c={p.card}
-      style={{ borderRadius: 16, borderWidth: 1, borderColor: p.line }}
+      style={{ borderRadius: cardRadius(preferences.cardShape, 16), borderWidth: 1, borderColor: p.line }}
     >
       {children}
     </Box>
@@ -220,7 +222,8 @@ export function Button({
   onFocus?: ()=>void;
   nextFocusUp?:string;nextFocusDown?:string;nextFocusLeft?:string;nextFocusRight?:string;
 }) {
-  useExperience();
+  const { preferences } = useExperience();
+  const baseRadius = typeof style.borderRadius === "number" ? style.borderRadius : 10;
   return (
     <View
       onPress={onPress}
@@ -230,13 +233,13 @@ export function Button({
       accessibilityLabel={label?tr(label):undefined}
       style={({ focused, pressed }: { focused: boolean; pressed: boolean }) => ({
         padding: 10,
-        borderRadius: 10,
         borderWidth: 2,
         backgroundColor: primary ? p.accent : focused ? p.soft : "transparent",
         flexDirection: "row",
         alignItems: "center",
         gap: 10,
         ...style,
+        borderRadius: cardRadius(preferences.cardShape, baseRadius),
         ...(pressScale ? {transform:[{scale:pressed?pressScale:1}]} : {}),
         borderColor: focused ? (primary ? "#FFFFFF" : p.accent) : (style.borderColor ?? "transparent"),
       })}
@@ -249,27 +252,31 @@ export function Progress({
   value,
   p,
   width = 260,
+  height = 7,
 }: {
   value: number;
   p: Colors;
   width?: number;
+  height?: number;
 }) {
+  const { preferences } = useExperience();
+  const r = cardRadius(preferences.cardShape, Math.max(2, Math.round(height / 2) + 1));
   return (
     <View
       style={{
         width,
-        height: 7,
+        height,
         backgroundColor: p.line,
-        borderRadius: 4,
+        borderRadius: r,
         overflow: "hidden",
       }}
     >
       <View
         style={{
           width: Math.round((width * Math.min(100, Math.max(0, value))) / 100),
-          height: 7,
+          height,
           backgroundColor: p.accent,
-          borderRadius: 4,
+          borderRadius: r,
         }}
       />
     </View>
@@ -290,9 +297,11 @@ export function Artwork({
   radius?: number;
   fit?: "cover" | "contain";
 }) {
+  const { preferences } = useExperience();
+  const r = cardRadius(preferences.cardShape, radius);
   const original = useOriginalArt("cover", game.id, /^(PPSA|CUSA|CUST)\d{5}$/.test(game.id));
   const source = original ?? game.cover ?? art[`${game.id}_${kind}` as keyof typeof art];
-  if (!source) return <View style={{ width, height, borderRadius: radius, backgroundColor: "#293A50", alignItems: "center", justifyContent: "center" }}><Icon name="game" size={Math.min(56, height / 2)} color="#B7C9DD" /></View>;
+  if (!source) return <View style={{ width, height, borderRadius: r, backgroundColor: "#293A50", alignItems: "center", justifyContent: "center" }}><Icon name="game" size={Math.min(56, height / 2)} color="#B7C9DD" /></View>;
   return (
     <Image
       source={source}
@@ -300,7 +309,7 @@ export function Artwork({
       style={{
         width,
         height,
-        borderRadius: radius,
+        borderRadius: r,
         backgroundColor: "#293A50",
       }}
     />
@@ -485,6 +494,7 @@ export function GameMini({
   onPress: () => void;
   width?: number;
 }) {
+  const { preferences } = useExperience();
   return (
     <Button
       onPress={onPress}
@@ -505,7 +515,7 @@ export function GameMini({
         </Label>
         <View style={{ flexDirection: "row", gap: 14, alignItems: "center" }}>
           <Label size={14} color={p.muted}>
-            {gameHours(game)}
+            {gameHours(game, preferences.playtimeFormat)}
           </Label>
           <Label size={14} color={p.muted}>
             {trophyCount(game)}

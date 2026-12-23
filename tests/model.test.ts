@@ -54,3 +54,19 @@ test("native dates fit the timeline and preserve their declared UTC clock", () =
   assert.equal(playedDate("2026-10-16T25:31:50Z"), "Data indisponível");
   assert.equal(playedDate("Hoje"), "Hoje");
 });
+test("formatPlaytime supports Days & Months human mode and Exact mode cleanly", async () => {
+  const { formatPlaytime } = await import("../trofy/ui-config.ts");
+  assert.equal(formatPlaytime(0, "human"), "0 hours");
+  assert.equal(formatPlaytime(20, "human"), "< 1 hour");
+  assert.equal(formatPlaytime(60, "human"), "about 1 hour");
+  assert.equal(formatPlaytime(17 * 60, "human"), "about 17 hours");
+  assert.equal(formatPlaytime(35 * 60, "human"), "1 day (35 hours)");
+  assert.equal(formatPlaytime(188 * 60, "human"), "8 days (188 hours)");
+  assert.equal(formatPlaytime(352 * 60, "human"), "15 days (352 hours)");
+  assert.equal(formatPlaytime(744 * 60, "human"), "about 1 month (744 hours)");
+  assert.equal(formatPlaytime(1500 * 60, "human"), "about 2 months (1,500 hours)");
+  assert.equal(formatPlaytime(8760 * 60, "human"), "about 1 year (8,760 hours)");
+  assert.equal(formatPlaytime(351 * 60 + 59, "exact"), "351 h 59 min");
+  assert.equal(formatPlaytime(50 * 60 + 37, "exact"), "50 h 37 min");
+  assert.equal(formatPlaytime(45, "exact"), "45 min");
+});
