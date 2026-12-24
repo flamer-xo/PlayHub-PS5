@@ -26,12 +26,19 @@ def main(binary):
     legacy=root/'own-data/trofy';legacy.mkdir()
     (legacy/'custom_games.json').write_text('{"schemaVersion":1,"games":[]}')
     (legacy/'owner').write_text('TROFY-OWNED-STORE-1\n')
+    legacy_prof=legacy/'00000001';legacy_prof.mkdir()
+    (legacy_prof/'preferences.json').write_text('{"theme":"blue","sound":3}')
+    with (legacy_prof/'cover-PPSA00009.argb').open('wb') as f: f.truncate(8*1024*1024)
     first=startup(binary,root)
-    assert first['_store']=={'disk':True,'preferences':''}
+    assert first['_store']=={'disk':True,'preferences':'{"theme":"blue","sound":3}'}
     own=root/'own-data/playhub';profile=own/'00000001'
     assert (own/'owner').read_text()=='TROFY-OWNED-STORE-1\n'
+    assert (own/'.migrated_from_trofy').exists()
     assert (own/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
     assert (legacy/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
+    assert (legacy_prof/'cover-PPSA00009.argb').stat().st_size==8*1024*1024
+    assert not (profile/'cover-PPSA00009.argb').exists(),'Bulky .argb cache must be skipped during migration'
+    assert (profile/'preferences.json').read_text()=='{"theme":"blue","sound":3}'
     assert (profile/'index.json').exists()
     body=b'{"theme":"night","sound":3}'
     assert preferences(binary,root,body)=={'stored':True}

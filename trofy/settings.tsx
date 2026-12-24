@@ -392,7 +392,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
      <Label size={25} bold color={p.ink}>Play Hub no GitHub</Label>
      <Label size={18} color={p.muted} style={{lineHeight:28,marginTop:12}}>Encontre o código-fonte, baixe novas versões e relate problemas.</Label>
      <Label translate={false} size={16} bold color={p.accent} style={{marginTop:24}}>flamer-xo/PlayHub-PS5</Label>
-     <Label size={15} color={p.muted} style={{marginTop:8}}>por flamer</Label>
+     <Label translate={false} size={15} color={p.muted} style={{marginTop:8}}>Made by flamer</Label>
     </Box>
    </Panel>
    <Panel x={454} y={77} w={520} h={484} p={p}>
@@ -454,9 +454,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
   </Box>
      <Box x={292} y={651} w={998}>
       <View style={{flexDirection:"row",alignItems:"center",justifyContent:"flex-end",gap:5}}>
-       <Label size={16} color={p.muted}>Desenvolvido com</Label>
-       <Svg width={16} height={16} viewBox="0 0 24 24"><Path d="M12 21 3.8 13A5 5 0 0 1 12 7.5 5 5 0 0 1 20.2 13Z" fill="#F5B92E"/></Svg>
-       <Label size={16} color={p.muted}>por flamer</Label>
+       <Label translate={false} size={16} color={p.muted}>Made by flamer</Label>
       </View>
      </Box>
  </FocusScope>;

@@ -15,6 +15,7 @@
 #else
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <ctime>
@@ -26,7 +27,7 @@
 #include <dirent.h>
 #include <vector>
 // The only bypass of write barriers: fixed basenames under a verified directory
-// descriptor rooted at /data/trofy. No API exposes paths or descriptors to JS.
+// descriptor rooted at /data/playhub. No API exposes paths or descriptors to JS.
 #ifdef TROFY_STORE_TEST
 #define real_open open
 #ifdef TROFY_STORE_TEST_WRAPPED
@@ -89,8 +90,55 @@ constexpr std::size_t custom_media_upload_limit=2*1024*1024,custom_covers_quota=
 constexpr unsigned custom_games_max=256;
 std::string disk_diagnostic="CACHE:UNINITIALIZED";
 struct FD {int value=-1;explicit FD(int v=-1):value(v){}~FD(){if(value>=0)close(value);}FD(const FD&)=delete;FD& operator=(const FD&)=delete;};
-void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::uint64_t& copied_bytes){
-    if(depth>4||copied_bytes>=512ULL*1024*1024)return;
+bool is_hex_profile_dir(const std::string& name){
+    if(name.size()!=8)return false;
+    for(char c:name){
+        if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return false;
+    }
+    return true;
+}
+bool copy_file_readonly_locked(int src_dir,int dst_dir,const std::string& name,std::vector<unsigned char>& buf,
+                               std::uint64_t& copied_bytes,std::uint64_t byte_limit,
+                               std::chrono::steady_clock::time_point deadline,bool& hit_limit,bool& wrote_any){
+    if(copied_bytes>=byte_limit||std::chrono::steady_clock::now()>=deadline){hit_limit=true;return false;}
+    struct stat src_st{};
+    if(fstatat(src_dir,name.c_str(),&src_st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(src_st.st_mode)||src_st.st_nlink!=1||src_st.st_size<0)return false;
+    if(static_cast<std::uint64_t>(src_st.st_size)>16ULL*1024*1024)return false;
+    struct stat dst_st{};
+    if(!fstatat(dst_dir,name.c_str(),&dst_st,AT_SYMLINK_NOFOLLOW))return false;
+    if(copied_bytes+static_cast<std::uint64_t>(src_st.st_size)>byte_limit){hit_limit=true;return false;}
+    FD sf(openat(src_dir,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+    if(sf.value<0)return false;
+    std::string tmp=name+".tmp";
+    FD df(openat(dst_dir,tmp.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600));
+    if(df.value<0)return false;
+    bool ok=true;
+    std::uint64_t file_bytes=0;
+    for(;;){
+        if(std::chrono::steady_clock::now()>=deadline){hit_limit=true;ok=false;break;}
+        auto r=read(sf.value,buf.data(),buf.size());
+        if(r==0)break;
+        if(r<0){ok=false;break;}
+        ssize_t off=0;
+        while(off<r){
+            auto w=real_write(df.value,buf.data()+off,static_cast<size_t>(r-off));
+            if(w<=0){ok=false;break;}
+            off+=w;
+        }
+        if(!ok)break;
+        file_bytes+=static_cast<std::uint64_t>(r);
+        if(copied_bytes+file_bytes>byte_limit){hit_limit=true;ok=false;break;}
+    }
+    if(ok)ok=!fsync(df.value);
+    if(ok)ok=!renameat(dst_dir,tmp.c_str(),dst_dir,name.c_str());
+    if(ok){copied_bytes+=file_bytes;wrote_any=true;return true;}
+    (void)unlinkat(dst_dir,tmp.c_str(),0);
+    return false;
+}
+void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::vector<unsigned char>& buf,
+                              std::uint64_t& copied_bytes,std::uint64_t byte_limit,
+                              std::chrono::steady_clock::time_point deadline,bool& hit_limit){
+    if(depth>3||hit_limit||copied_bytes>=byte_limit||std::chrono::steady_clock::now()>=deadline){if(depth<=3)hit_limit=true;return;}
     FD scan_fd(dup(src_dir));
     DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
     if(!dir)return;
@@ -98,62 +146,93 @@ void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::uint64_t& c
     std::vector<std::string> names;
     while(auto e=readdir(dir)){
         std::string n=e->d_name;
-        if(n=="."||n==".."||(depth==0&&n=="owner")||n.ends_with(".tmp"))continue;
+        if(n=="."||n==".."||(depth==0&&(n=="owner"||n==".migrated_from_trofy"))||n.ends_with(".tmp")||n.ends_with(".argb"))continue;
         if(names.size()<4096)names.push_back(std::move(n));
     }
     closedir(dir);
+    bool wrote_any=false;
     for(const auto& n:names){
-        if(copied_bytes>=512ULL*1024*1024)break;
+        if(hit_limit||copied_bytes>=byte_limit||std::chrono::steady_clock::now()>=deadline){hit_limit=true;break;}
         struct stat st{};
         if(fstatat(src_dir,n.c_str(),&st,AT_SYMLINK_NOFOLLOW))continue;
         if(S_ISDIR(st.st_mode)){
             if(mkdirat(dst_dir,n.c_str(),0700)&&errno!=EEXIST)continue;
             FD ssub(openat(src_dir,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
             FD dsub(openat(dst_dir,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
-            if(ssub.value>=0&&dsub.value>=0)copy_dir_readonly_locked(ssub.value,dsub.value,depth+1,copied_bytes);
-        }else if(S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>=0&&static_cast<std::uint64_t>(st.st_size)<=64ULL*1024*1024){
-            struct stat dst_st{};
-            if(!fstatat(dst_dir,n.c_str(),&dst_st,AT_SYMLINK_NOFOLLOW))continue;
-            FD sf(openat(src_dir,n.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
-            if(sf.value<0)continue;
-            std::string tmp=n+".tmp";
-            FD df(openat(dst_dir,tmp.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600));
-            if(df.value<0)continue;
-            unsigned char buf[16384];
-            bool ok=true;
-            std::uint64_t file_bytes=0;
-            for(;;){
-                auto r=read(sf.value,buf,sizeof buf);
-                if(r==0)break;
-                if(r<0){ok=false;break;}
-                ssize_t off=0;
-                while(off<r){
-                    auto w=real_write(df.value,buf+off,static_cast<size_t>(r-off));
-                    if(w<=0){ok=false;break;}
-                    off+=w;
-                }
-                if(!ok)break;
-                file_bytes+=static_cast<std::uint64_t>(r);
-                if(copied_bytes+file_bytes>512ULL*1024*1024){ok=false;break;}
-            }
-            if(ok)ok=!fsync(df.value);
-            if(ok)ok=!renameat(dst_dir,tmp.c_str(),dst_dir,n.c_str());
-            if(ok){copied_bytes+=file_bytes;(void)fsync(dst_dir);}
-            else (void)unlinkat(dst_dir,tmp.c_str(),0);
+            if(ssub.value>=0&&dsub.value>=0)copy_dir_readonly_locked(ssub.value,dsub.value,depth+1,buf,copied_bytes,byte_limit,deadline,hit_limit);
+        }else if(S_ISREG(st.st_mode)){
+            (void)copy_file_readonly_locked(src_dir,dst_dir,n,buf,copied_bytes,byte_limit,deadline,hit_limit,wrote_any);
         }
     }
+    if(wrote_any)(void)fsync(dst_dir);
+}
+void write_migration_marker_locked(int playhub_fd){
+    constexpr char done[]="1\n";
+    FD mf(openat(playhub_fd,".migrated_from_trofy",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+    if(mf.value>=0){(void)real_write(mf.value,done,sizeof done-1);(void)fsync(mf.value);(void)fsync(playhub_fd);}
 }
 void migrate_from_legacy_trofy_locked(int data_fd,int playhub_fd,bool newly_created){
-    if(!newly_created){
-        struct stat st_cg{},st_pref{};
-        const bool has_cg=fstatat(playhub_fd,"custom_games.json",&st_cg,AT_SYMLINK_NOFOLLOW)==0;
-        const bool has_pref=fstatat(playhub_fd,"preferences.json",&st_pref,AT_SYMLINK_NOFOLLOW)==0;
-        if(has_cg||has_pref)return;
-    }
+    struct stat st_done{};
+    if(!newly_created&&fstatat(playhub_fd,".migrated_from_trofy",&st_done,AT_SYMLINK_NOFOLLOW)==0)return;
     FD legacy(openat(data_fd,"trofy",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
-    if(legacy.value<0)return;
+    if(legacy.value<0){
+        write_migration_marker_locked(playhub_fd);
+        return;
+    }
+    // Single heap buffer avoids stack growth; strict budget prevents blowing the 3s/5s helper deadline.
+    constexpr std::uint64_t max_bytes=24ULL*1024*1024;
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(900);
+    std::vector<unsigned char> buf(65536);
     std::uint64_t copied=0;
-    copy_dir_readonly_locked(legacy.value,playhub_fd,0,copied);
+    bool hit_limit=false,wrote_root=false;
+    // Phase 1: Critical root JSON and profile metadata first so startup never stalls on artwork caches.
+    for(const char* priority:{"preferences.json","custom_games.json","playtime_overrides.json",
+                              "ps4_trophy_progress.json","wrapped_profile.json",
+                              "wrapped_avatar.png","wrapped_avatar.jpg","portable_catalog_snapshot.json"}){
+        (void)copy_file_readonly_locked(legacy.value,playhub_fd,priority,buf,copied,max_bytes,deadline,hit_limit,wrote_root);
+        if(hit_limit)break;
+    }
+    if(wrote_root)(void)fsync(playhub_fd);
+    // Phase 2: Per-profile preferences.json and index.json (skipping bulky re-generable *.argb caches).
+    if(!hit_limit){
+        FD scan_fd(dup(legacy.value));
+        DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+        if(dir){
+            scan_fd.value=-1;
+            std::vector<std::string> profiles;
+            while(auto e=readdir(dir)){
+                std::string n=e->d_name;
+                if(is_hex_profile_dir(n)&&profiles.size()<64)profiles.push_back(std::move(n));
+            }
+            closedir(dir);
+            for(const auto& p:profiles){
+                if(hit_limit||std::chrono::steady_clock::now()>=deadline){hit_limit=true;break;}
+                if(mkdirat(playhub_fd,p.c_str(),0700)&&errno!=EEXIST)continue;
+                FD sp(openat(legacy.value,p.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+                FD dp(openat(playhub_fd,p.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+                if(sp.value<0||dp.value<0)continue;
+                bool wrote_p=false;
+                for(const char* pf:{"preferences.json","index.json"}){
+                    (void)copy_file_readonly_locked(sp.value,dp.value,pf,buf,copied,max_bytes,deadline,hit_limit,wrote_p);
+                    if(hit_limit)break;
+                }
+                if(wrote_p)(void)fsync(dp.value);
+            }
+        }
+    }
+    // Phase 3: Remaining user media/portable directories (still skipping *.argb and *.tmp).
+    if(!hit_limit){
+        for(const char* sub:{"custom_covers","custom_backgrounds","custom_gallery","portable_trophies","portable_covers"}){
+            if(hit_limit||std::chrono::steady_clock::now()>=deadline){hit_limit=true;break;}
+            struct stat st{};
+            if(fstatat(legacy.value,sub,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
+            if(mkdirat(playhub_fd,sub,0700)&&errno!=EEXIST)continue;
+            FD ss(openat(legacy.value,sub,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            FD ds(openat(playhub_fd,sub,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(ss.value>=0&&ds.value>=0)copy_dir_readonly_locked(ss.value,ds.value,1,buf,copied,max_bytes,deadline,hit_limit);
+        }
+    }
+    if(!hit_limit)write_migration_marker_locked(playhub_fd);
 }
 int global_root(bool create){
 #ifdef TROFY_STORE_TEST

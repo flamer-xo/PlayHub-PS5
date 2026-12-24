@@ -1754,6 +1754,7 @@ bool request_stop_existing_server(std::uint32_t address) {
 }
 
 void serve_web(unsigned profile,const Roots& roots,const std::function<bool(const std::string&)>& ack) {
+    if(config(profile).availability==Availability::unavailable)(void)initialize_store(profile);
     FD lease(web_profile_lease(profile));
     if(lease.n<0){
         if(config(profile).pin.empty()){ack("WEB:STANDBY");return;}

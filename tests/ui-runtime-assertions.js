@@ -77,7 +77,7 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
   const advance = () => { for (let i = 0; i < 20; i++) { NativeUI.tick(16); __ps5ReactFrame(16); NativeUI.commit(); } };
   __ps5ReactDispatch("touchpad"); advance();
   check(textExists("Configurações") && textExists("Jogos ocultos"), "final settings rendered natively");
-  check(textExists("por flamer"),"flamer byline appears in shared settings footer");
+  check(textExists("Made by flamer"),"flamer byline appears in shared settings footer");
   check(!textExists("Padrão")&&!textExists("Modo noturno")&&!textExists("12 momentos")&&!textExists("Aparência")&&!textExists("Estalo")&&!textExists("Pluma"), "fixed defaults have no controls or decorative labels");
   check([...__qa.nodes.values()].some(n=>/^v\d+\.\d+\.\d+$/.test(n.text??"")),"settings display the app version");
   check(!textExists("Pôster claro")&&!textExists("Pôster imersivo"),"photo model selection exists only in photo mode");
@@ -90,7 +90,7 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
   check(!__ps5ReactFocus("settings-telegram")&&!textExists("Telegram"),"upstream Telegram tab removed from settings");
   check(__ps5ReactFocus("settings-github"),"controller can focus GitHub");
   advance();
-  check(textExists("por flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
+  check(textExists("Made by flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
   check(__ps5ReactFocus("settings-diagnostics"), "controller can focus diagnostics");
   __ps5ReactDispatch("confirm"); advance();
   check(textExists("IMAGENS / MEMÓRIA"), "diagnostic screen rendered natively");

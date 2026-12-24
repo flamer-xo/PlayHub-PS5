@@ -80,7 +80,7 @@ export function PinEditorModal({p,close}:{p:Colors;close:()=>void}){
      <View style={{flexDirection:"row",alignItems:"center",gap:10}}>
       <View style={{width:26,height:26,borderRadius:7,backgroundColor:"#0B2E82",alignItems:"center",justifyContent:"center"}}><TrofyMark size={16}/></View>
       <View style={{flexDirection:"row",alignItems:"center",gap:6}}>
-       <Label translate={false} size={12} bold color={p.muted} style={{letterSpacing:1.4}}>TROFY</Label>
+       <Label translate={false} size={12} bold color={p.muted} style={{letterSpacing:1.4}}>PLAY HUB</Label>
        <Label translate={false} size={12} bold color={p.muted}>·</Label>
        <Label size={12} bold color={p.muted} style={{letterSpacing:1.4}}>Acesso web</Label>
       </View>

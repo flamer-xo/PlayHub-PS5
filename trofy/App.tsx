@@ -527,7 +527,7 @@ function PlayHub() {
                       </View>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                         <Label translate={false} size={12} bold color={p.muted} style={{ letterSpacing: 1.4 }}>
-                          TROFY
+                          PLAY HUB
                         </Label>
                         <Label translate={false} size={12} bold color={p.muted}>
                           ·

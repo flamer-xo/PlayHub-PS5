@@ -1,6 +1,6 @@
 // GPL-3.0-or-later. One-shot query. The pinned SDK initializes its own process
 // permissions before main; see docs/LOCAL_READER.md. Source data is read-only;
-// the owned-store module alone may write fixed files under /data/trofy/.
+// the owned-store module alone may write fixed files under /data/playhub/.
 #include "collector.hpp"
 #include "reader_protocol.hpp"
 #include "system_language.hpp"
@@ -84,7 +84,7 @@ int main(int argc,char** argv){
     if(argc!=2)return 1;
     std::string test_root=argv[1];roots={test_root+"/appmeta",test_root,test_root+"/conf",test_root+"/sl2_log.db",test_root+"/user-appmeta",test_root+"/av_contents"};
 #ifdef TROFY_DISK_HELPER
-    std::string own_parent=test_root+"/own-data";trofy_store_test_root=own_parent.c_str();roots.cache=own_parent+"/trofy/"+profile;
+    std::string own_parent=test_root+"/own-data";trofy_store_test_root=own_parent.c_str();roots.cache=own_parent+"/playhub/"+profile;
 #endif
 #endif
     auto send=[&](const void* bytes,size_t size){auto q=static_cast<const unsigned char*>(bytes);
@@ -107,7 +107,7 @@ int main(int argc,char** argv){
     if(!memcmp(request.magic,"TFW1",4)){
 #ifndef TROFY_READER_TEST
         // Payload Manager classifies resident user payloads by the .elf suffix.
-        (void)syscall(SYS_thr_set_name,-1,"Trofy.elf");
+        (void)syscall(SYS_thr_set_name,-1,"PlayHub.elf");
 #endif
         serving_web=true;
         trofy::serve_web(request.profile,roots,[&](const std::string& status){

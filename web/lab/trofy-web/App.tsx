@@ -783,7 +783,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         {requestedGame && activeCaptures && (activeCaptures.status === "error" || (activeCaptures.next && activeCaptures.status === "ready"))
           && <button className="primary gallery-more" onClick={activeCaptures.loadMore}>{activeCaptures.status === "error" ? t("Tentar novamente") : t("Carregar mais mídias")}</button>}
       </div>}
-      <footer className="web-footer"><p>Made with <span aria-label="love">💛</span> <a href="https://github.com/flamer-xo/PlayHub-PS5" target="_blank" rel="noopener noreferrer">flamer</a></p><p><a href="#diagnostico">{t("Diagnóstico web")}</a></p>
+      <footer className="web-footer"><p>Made by <a href="https://github.com/flamer-xo/PlayHub-PS5" target="_blank" rel="noopener noreferrer">flamer</a></p><p><a href="#diagnostico">{t("Diagnóstico web")}</a></p>
         {demo && <p>{t("Coleção e mídias fictícias para demonstração")}</p>}
       </footer>
     </main>

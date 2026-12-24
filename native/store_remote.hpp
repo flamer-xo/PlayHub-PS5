@@ -42,7 +42,7 @@ std::string cached_catalog(unsigned){return {};}
 std::string cached_preferences(unsigned profile){std::lock_guard<std::mutex> lock(remote_mutex);return remote_profile==profile?remote_preferences:std::string{};}
 bool save_preferences(unsigned profile,const std::string& value){
  if(value.empty()||value.size()>4096)return false;
- auto j=parse_catalog(value);if(!j.is_object()||j.size()>24)return false;
+ auto j=parse_catalog(value);if(!j.is_object()||j.size()>32)return false;
  std::lock_guard<std::mutex> lock(remote_mutex);
  if(!remote_ready||!remote_disk||profile!=remote_profile)return false;
  if(value==remote_preferences&&pending_preferences.empty()){pref_state=2;return true;}

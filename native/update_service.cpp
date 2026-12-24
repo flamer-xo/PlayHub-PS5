@@ -1,5 +1,5 @@
 // GPL-3.0-or-later. Confined updater store & validator.
-// Only touches /data/trofy/update (own state) and validated /data/homebrew/.exfat targets.
+// Only touches /data/playhub/update (own state) and validated /data/homebrew/.exfat targets.
 #include "update_service.hpp"
 #include "update_http.hpp"
 #include <algorithm>
