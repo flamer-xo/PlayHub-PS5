@@ -24,6 +24,7 @@
 ![Play Hub ](assets/757529632-25816cc7-d669-42f2-8c29-2eaaca005826.jpg)
 - **10 Dark & Light Color Themes** — TV-calibrated palettes (PS5 Midnight, OLED Pitch Black, Crimson Fury, Platinum Gold, Cyber Neon, Nordic Ice, Emerald Tactical, Sakura Dusk, PS2 Cosmos, Play Hub Frost) synced live across TV and Web.
 - **Native + Custom Game Slots** — Cleanly blends installed PS5/PS4 titles with custom entries (covers, backgrounds, custom galleries, playtime overrides, and linked `NPWR` trophy sets) without cluttering cards with `CUSTOM` tags.
+![Play Hub](assets/757531224-e36e1941-ad10-43c0-b1a8-c000c31d7845.jpg)
 - **PS5 `trophy2` & PS4 Trophy Sync** — Native read-only PS5 `trophy2` reader plus PS4 `TROPHY.TRP`, `trophy_local.db`, and Web PS4 Trophy Sync. Never modifies Sony system databases (`sl2_log.db`, `app.db`, `TRPTITLE.DAT`, `trophy_local.db`, `av_content.db`, or `/user/av_contents/`).
 - **Cross-Profile & `_QkVidEdt` Captures** — Browse screenshots and clips across local profiles, including edited `_QkVidEdt` media, with a Home Platinum / Closest-to-100% strip and Smart Library Filters/Sort.
 - **Wrapped Studio** — Generate shareable PNG summaries in any theme (Dark/Light), including the **9:16 All-Games Story (Single Page)** supporting 100+ games in either Cover Mosaic Grid or Compact Stats Sheet layout, honoring your active `Days & Months` / `Exact` playtime format.
