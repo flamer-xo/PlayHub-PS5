@@ -65,7 +65,7 @@ export function Ps4TrophySync({
         body: JSON.stringify({ source: "manual", earnedIds }),
       }, "ps4-progress-save");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setStatus(`Synced ${earnedIds.length} earned trophy(s) to /data/trofy/ps4_trophy_progress.json.`);
+      setStatus(`Synced ${earnedIds.length} earned trophy(s) to /data/playhub/ps4_trophy_progress.json.`);
       onSynced?.();
     } catch {
       setError("Could not save PS4 trophy progress.");
@@ -131,7 +131,7 @@ export function Ps4TrophySync({
     <details className="ps4-sync-box" open={hasUnknown || (isPs4 && trophies.length > 0 && game.earned === 0)}>
       <summary>PS4 Trophy Sync · <code>{npwr}</code></summary>
       <p className="custom-note">
-        Upload a <code>trophy_local.db</code> file or toggle earned trophies from the loaded <code>TROPHY.TRP</code> catalog. Stored safely in <code>/data/trofy/ps4_trophy_progress.json</code> (included in Backup &amp; Restore).
+        Upload a <code>trophy_local.db</code> file or toggle earned trophies from the loaded <code>TROPHY.TRP</code> catalog. Stored safely in <code>/data/playhub/ps4_trophy_progress.json</code> (included in Backup &amp; Restore).
       </p>
       {error && <p className="custom-error" role="alert">{error}</p>}
       {status && <p className="custom-ok" role="status">{status}</p>}

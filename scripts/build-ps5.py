@@ -306,7 +306,8 @@ run([tool,'self','--sign','--in',elf,'--out',package/'eboot.bin','--magic','0x1D
 shutil.copy2(runtime,package/'sce_module/libc.prx')
 param=json.loads((hui/'sce_sys/param.json').read_text())
 param.update(titleId=config['titleId'],conceptId=config['titleId'][4:],contentId=config['contentId'],contentVersion=config['version'])
-param['localizedParameters']['en-US']['titleName']='Trofy'
+param['localizedParameters']['en-US']['titleName']='Play Hub'
+param['publisher']='flamer'
 (package/'sce_sys/param.json').write_text(json.dumps(param,indent=2))
 art_files=presentation_files(ROOT/'trofy/sce_sys')
 # Remove omitted menu art and obsolete launch PNG from local staging only.
@@ -348,21 +349,21 @@ for source in sources:
         raise RuntimeError('Owned-store write bypass escaped its reviewed module: '+str(source))
 if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
-receipt={'app':'Trofy','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
+receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
 receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero','pixel_cache_MiB':192,'pixel_cache_fallbacks_MiB':[128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':4,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':False,'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
 receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}
 receipt['web'].update(protocol_revision=8,session_idle_seconds=7200,catalog_cache='own-index revision + ETag',image_cache_MiB=16,image_cache_entries=128,image_workers=2,image_worker_stack_KiB=1024,photo_download='direct authenticated attachment in original format',browser_catalog_refresh='on page load',browser_request_timeout_seconds=10,player_wait_timeout_seconds=15,browser_diagnostic_event_limit=200)
 receipt['network']=args.local_reader
-receipt['owned_store']={'enabled':args.local_reader,'mode':'descriptor-confined-one-shot-helper' if args.local_reader else 'session-only','root':'/data/trofy','profile_quota_MiB':256,'cover_quota_MiB':248,'index_limit_MiB':4,'preferences_limit_bytes':4096,'preference_debounce_ms':350,'bounded_transport_retries':2,'sdk_error_adapter':'carry-to-errno; payload owned-store only','native_title_filesystem':False,'fallback':'session RAM','sources_read_only':True,'permission_changes':False}
+receipt['owned_store']={'enabled':args.local_reader,'mode':'descriptor-confined-one-shot-helper' if args.local_reader else 'session-only','root':'/data/playhub','profile_quota_MiB':256,'cover_quota_MiB':248,'index_limit_MiB':4,'preferences_limit_bytes':4096,'preference_debounce_ms':350,'bounded_transport_retries':2,'sdk_error_adapter':'carry-to-errno; payload owned-store only','native_title_filesystem':False,'fallback':'session RAM','sources_read_only':True,'permission_changes':False}
 receipt['hidden_games']={'button':'square','restore':'settings','preferences_only':True,'limit':200,'source_deletion':False}
 receipt['ui_feedback']={'sounds':5,'haptics':5,'max_weak_motor':0.10,'strong_motor':0,'optional_cover_light':True,'hardware_tested':False}
 receipt['fatal_diagnostics']={'assertion_details':True,'fields':['file','line','function','condition','caller'],'notification':'optional weak export; checked before call','writes_files':False,'assertions_disabled':False}
 receipt['native_json']=native_json_receipt
-(package.parent/f'Trofy-{version}.receipt.json').write_text(json.dumps(receipt,indent=2))
-with zipfile.ZipFile(package.parent/f'Trofy-{version}-folder.zip','w',zipfile.ZIP_DEFLATED) as archive:
+(package.parent/f'PlayHub-{version}.receipt.json').write_text(json.dumps(receipt,indent=2))
+with zipfile.ZipFile(package.parent/f'PlayHub-{version}-folder.zip','w',zipfile.ZIP_DEFLATED) as archive:
     for p in package.rglob('*'):
         if p.is_file():archive.write(p,p.relative_to(package.parent))
-build_image(package,package.parent/f"Trofy-{config['titleId']}-{version}.exfat")
-print('Trofy native package ready:',package.parent,flush=True)
+build_image(package,package.parent/f"PlayHub-{config['titleId']}-{version}.exfat")
+print('Play Hub native package ready:',package.parent,flush=True)

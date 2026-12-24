@@ -164,7 +164,7 @@ export function Collection({ catalog }: { catalog: WebCatalog }) {
 
   return <div className="shelf-shell">
     <header className="shelf-header"><div className="shelf-header-inner">
-      <a href="#inicio" className="shelf-brand" aria-label="Trofy Web · Diário">trofy<span>.</span></a>
+      <a href="#inicio" className="shelf-brand" aria-label="Play Hub Web · Diário">play hub<span>.</span></a>
       <div className="shelf-tools">
         <button className="shelf-icon-button" aria-label={theme === "dark" ? "Ativar tema claro" : "Ativar tema escuro"}
           onClick={() => setTheme(theme === "dark" ? "light" : "dark")}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>

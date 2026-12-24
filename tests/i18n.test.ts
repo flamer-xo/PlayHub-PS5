@@ -35,10 +35,10 @@ test("translation preserves technical codes and dynamic game names",()=>{
  assert.equal(translate("Configurações","en"),"Settings");
  assert.equal(translate("Jogos ocultos","es"),"Juegos ocultos");
  assert.equal(translate("Galeria","fr"),"Galerie");
- assert.equal(translate("Compartilhe no X com #trofy","pt-BR"),"Compartilhe no X com #trofy");
- assert.equal(translate("Compartilhe no X com #trofy","en"),"Share on X with #trofy");
- assert.equal(translate("Compartilhe no X com #trofy","es"),"Comparte en X con #trofy");
- assert.equal(translate("Compartilhe no X com #trofy","fr"),"Partagez sur X avec #trofy");
+ assert.equal(translate("Compartilhe no X com #playhub","pt-BR"),"Compartilhe no X com #playhub");
+ assert.equal(translate("Compartilhe no X com #playhub","en"),"Share on X with #playhub");
+ assert.equal(translate("Compartilhe no X com #playhub","es"),"Comparte en X con #playhub");
+ assert.equal(translate("Compartilhe no X com #playhub","fr"),"Partagez sur X avec #playhub");
  assert.equal(translate("Ver registro: PRAGMATA","fr"),"Voir le suivi : PRAGMATA");
  assert.equal(translate("Página 3 de 12","en"),"Page 3 of 12");
  assert.equal(translate("Bronze · Conquistado","fr"),"Bronze · Obtenu");

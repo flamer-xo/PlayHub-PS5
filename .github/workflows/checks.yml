@@ -1,12 +1,13 @@
-name: Trofy checks and candidate
+name: Play Hub checks and candidate
 on:
   push:
     branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_call:
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -60,15 +61,15 @@ jobs:
       - run: python3 scripts/test-runtime-shims.py
       - run: python3 scripts/test-ui-runtime.py --bundle output/native-build/generated/app.bundle.js
       - run: python3 scripts/verify-candidate.py
-      - name: Stage fork release artifacts
+      - name: Stage Play Hub release artifacts
         run: |
-          mkdir -p dist/fork-artifacts
-          cp dist/ps5/Trofy-PPSA09111-*.exfat dist/fork-artifacts/Trofy.exfat
-          cp dist/ps5/Trofy-*-folder.zip dist/fork-artifacts/PPSA09111.zip
-          (cd dist/fork-artifacts && sha256sum Trofy.exfat PPSA09111.zip > SHA256SUMS)
+          mkdir -p dist/playhub-artifacts
+          cp dist/ps5/PlayHub-PLHB00001-*.exfat dist/playhub-artifacts/PlayHub.exfat
+          cp dist/ps5/PlayHub-*-folder.zip dist/playhub-artifacts/PLHB00001.zip
+          (cd dist/playhub-artifacts && sha256sum PlayHub.exfat PLHB00001.zip > SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: trofy-candidate
+          name: playhub-candidate
           if-no-files-found: error
           retention-days: 14
           path: |
@@ -80,10 +81,20 @@ jobs:
             output/runtime-check/results.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: trofy-ps5-build
+          name: playhub-ps5-build
           if-no-files-found: error
           retention-days: 30
           path: |
-            dist/fork-artifacts/Trofy.exfat
-            dist/fork-artifacts/PPSA09111.zip
-            dist/fork-artifacts/SHA256SUMS
+            dist/playhub-artifacts/PlayHub.exfat
+            dist/playhub-artifacts/PLHB00001.zip
+            dist/playhub-artifacts/SHA256SUMS
+      - name: Publish GitHub Release on version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --title "Play Hub $TAG" --generate-notes \
+            dist/playhub-artifacts/PlayHub.exfat \
+            dist/playhub-artifacts/PLHB00001.zip \
+            dist/playhub-artifacts/SHA256SUMS

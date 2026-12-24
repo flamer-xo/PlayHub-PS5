@@ -41,6 +41,24 @@ function fmtCompactHours(hours: number): string {
   return `${h}h`;
 }
 
+function fmtMosaicPlaytime(hours: number, fmt: PlaytimeFormat, ultraDense: boolean): string {
+  if (ultraDense) return fmtCompactHours(hours);
+  const mins = Math.max(0, Math.round(hours * 60));
+  if (fmt === "human") {
+    return formatPlaytime(mins, "human")
+      .replace(" hours)", "h)")
+      .replace(" hour)", "h)")
+      .replace(" hours", "h")
+      .replace(" hour", "h");
+  }
+  return fmtHours(hours, "exact");
+}
+
+function fmtSheetPlaytime(hours: number, fmt: PlaytimeFormat): string {
+  const mins = Math.max(0, Math.round(hours * 60));
+  return formatPlaytime(mins, fmt);
+}
+
 function gamePercent(g: Game): number {
   return g.total > 0 ? Math.round((g.earned / g.total) * 100) : 0;
 }
@@ -407,7 +425,7 @@ export function WrappedStudio({
       const data: { avatarFile?: string } = await res.json();
       setProfile(p => ({ ...p, avatarFile: data.avatarFile || "wrapped_avatar.png" }));
       setAvatarVer(v => v + 1);
-      setStatus("Avatar saved to /data/trofy/.");
+      setStatus("Avatar saved to /data/playhub/.");
     } catch {
       setStatus("Could not upload avatar.");
     } finally {
@@ -468,7 +486,7 @@ export function WrappedStudio({
       ctx.textBaseline = "top";
       ctx.fillStyle = theme.accent;
       ctx.font = "800 22px Inter, system-ui, sans-serif";
-      ctx.fillText("TROFY WRAPPED", pad + avSize + 28, y + (compact ? 10 : 18));
+      ctx.fillText("PLAY HUB WRAPPED", pad + avSize + 28, y + (compact ? 10 : 18));
 
       ctx.fillStyle = theme.ink;
       ctx.font = `800 ${compact ? 44 : 52}px Inter, system-ui, sans-serif`;
@@ -487,7 +505,7 @@ export function WrappedStudio({
       ctx.font = "600 22px Inter, system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
-      ctx.fillText(`Trofy · ${theme.name} ${themeMode === "dark" ? "Dark" : "Light"} · ${stats.totalGames} Games`, cw / 2, ch - 26);
+      ctx.fillText(`Play Hub · ${theme.name} ${themeMode === "dark" ? "Dark" : "Light"} · ${stats.totalGames} Games`, cw / 2, ch - 26);
       ctx.textAlign = "left";
     };
 
@@ -524,7 +542,7 @@ export function WrappedStudio({
       ctx.textBaseline = "top";
       ctx.fillStyle = theme.accent;
       ctx.font = "800 18px Inter, system-ui, sans-serif";
-      ctx.fillText(`TROFY WRAPPED · ALL GAMES (${new Date().getFullYear()})`, sp + avSize + 20, hy + 6);
+      ctx.fillText(`PLAY HUB WRAPPED · ALL GAMES (${new Date().getFullYear()})`, sp + avSize + 20, hy + 6);
       ctx.fillStyle = theme.ink;
       ctx.font = "800 36px Inter, system-ui, sans-serif";
       ctx.fillText(truncText(ctx, profile.displayName || "Player", innerW - avSize - 210), sp + avSize + 20, hy + 30);
@@ -537,35 +555,74 @@ export function WrappedStudio({
       ctx.font = "800 22px Inter, system-ui, sans-serif";
       ctx.fillText(`${stats.totalGames} Games`, cw - sp, hy + 38);
 
-      // 4 compact headline stat tiles
+      // 4 compact headline stat tiles (wider Playtime box + crisp 2-line wrap in Days & Months mode)
       const statY = hy + avSize + 18;
-      const statH = 88;
+      const statH = playtimeFormat === "human" ? 96 : 88;
       const sGap = 12;
-      const sW = (innerW - sGap * 3) / 4;
+      const availW = innerW - sGap * 3;
+      const weights = playtimeFormat === "human" ? [0.18, 0.34, 0.22, 0.26] : [0.20, 0.28, 0.24, 0.28];
+      const boxWidths = weights.map(w => Math.floor(availW * w));
+      boxWidths[3] = availW - boxWidths[0] - boxWidths[1] - boxWidths[2];
+      const totalMins = Math.max(0, Math.round(stats.totalHours * 60));
+      const playtimeDisplay = playtimeFormat === "human"
+        ? formatPlaytime(totalMins, "human")
+        : fmtHours(stats.totalHours, "exact");
       const headline: [string, string, string][] = [
         ["GAMES", String(stats.totalGames), theme.ink],
-        ["HOURS", playtimeFormat === "human" ? fmtCompactHours(stats.totalHours) : fmtHours(stats.totalHours, "exact"), theme.accent],
+        ["PLAYTIME", playtimeDisplay, theme.accent],
         ["TROPHIES", String(stats.totalEarned), theme.ink],
         ["PLATS / AVG", `${stats.tiers.platinum} · ${stats.avgCompletion}%`, theme.accent],
       ];
+      let curX = sp;
       headline.forEach(([label, val, color], i) => {
-        const sx = sp + i * (sW + sGap);
+        const sx = curX;
+        const bw = boxWidths[i];
+        curX += bw + sGap;
         ctx.fillStyle = theme.card;
-        roundRect(ctx, sx, statY, sW, statH, 16);
+        roundRect(ctx, sx, statY, bw, statH, 16);
         ctx.fill();
         ctx.strokeStyle = theme.line;
         ctx.lineWidth = 1.5;
-        roundRect(ctx, sx, statY, sW, statH, 16);
+        roundRect(ctx, sx, statY, bw, statH, 16);
         ctx.stroke();
 
         ctx.textAlign = "left";
         ctx.textBaseline = "top";
         ctx.fillStyle = theme.muted;
-        ctx.font = "700 15px Inter, system-ui, sans-serif";
-        ctx.fillText(label, sx + 16, statY + 14);
-        ctx.fillStyle = color;
-        ctx.font = "800 30px Inter, system-ui, sans-serif";
-        ctx.fillText(truncText(ctx, val, sW - 30), sx + 16, statY + 40);
+        ctx.font = "700 14px Inter, system-ui, sans-serif";
+        ctx.fillText(label, sx + 15, statY + 13);
+
+        const maxValW = bw - 28;
+        if (i === 1 && playtimeFormat === "human" && val.includes(" (")) {
+          const splitAt = val.indexOf(" (");
+          const line1 = val.slice(0, splitAt);
+          const line2 = val.slice(splitAt + 1);
+          let fs1 = 26;
+          ctx.font = `800 ${fs1}px Inter, system-ui, sans-serif`;
+          while (fs1 > 16 && ctx.measureText(line1).width > maxValW) {
+            fs1 -= 1;
+            ctx.font = `800 ${fs1}px Inter, system-ui, sans-serif`;
+          }
+          ctx.fillStyle = color;
+          ctx.fillText(truncText(ctx, line1, maxValW), sx + 15, statY + 34);
+          let fs2 = 17;
+          ctx.font = `700 ${fs2}px Inter, system-ui, sans-serif`;
+          while (fs2 > 12 && ctx.measureText(line2).width > maxValW) {
+            fs2 -= 1;
+            ctx.font = `700 ${fs2}px Inter, system-ui, sans-serif`;
+          }
+          ctx.fillStyle = theme.muted;
+          ctx.fillText(truncText(ctx, line2, maxValW), sx + 15, statY + 64);
+        } else {
+          let fs = 30;
+          ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+          while (fs > 16 && ctx.measureText(val).width > maxValW) {
+            fs -= 2;
+            ctx.font = `800 ${fs}px Inter, system-ui, sans-serif`;
+          }
+          ctx.fillStyle = color;
+          ctx.fillText(truncText(ctx, val, maxValW), sx + 15, statY + (fs < 24 ? 46 : 40));
+        }
       });
 
       const bodyY = statY + statH + 18;
@@ -603,6 +660,7 @@ export function WrappedStudio({
         const badgeFs = cols >= 9 ? 11 : cols >= 7 ? 12 : cols >= 5 ? 14 : 17;
         const badgeH = Math.min(Math.round(badgeFs * 1.55), Math.max(16, Math.floor(drawH * 0.28)));
         const scrimH = Math.min(drawH * 0.52, drawH >= 130 ? 58 : badgeH + 14);
+        const ultraDense = n > 24;
 
         list.forEach((g, idx) => {
           const r = Math.floor(idx / cols);
@@ -628,15 +686,23 @@ export function WrappedStudio({
             ctx.textAlign = "left";
             ctx.fillStyle = "#FFFFFF";
             ctx.font = `700 ${Math.max(13, badgeFs)}px Inter, system-ui, sans-serif`;
-            ctx.fillText(truncText(ctx, g.title, cellW - padX * 2), x + padX, y + drawH - badgeH - 5);
+            ctx.fillText(truncText(ctx, g.title, cellW - padX * 2), x + padX, y + drawH - badgeH - 6);
           }
-          const hTxt = g.timeKnown === false ? "" : fmtCompactHours(g.hours);
+          const hTxt = g.timeKnown === false ? "" : fmtMosaicPlaytime(g.hours, playtimeFormat, ultraDense);
           const pTxt = g.total > 0 ? `${gamePercent(g)}%` : "";
-          ctx.font = `700 ${badgeFs}px Inter, system-ui, sans-serif`;
+          let tileMetaFs = badgeFs;
+          ctx.font = `700 ${tileMetaFs}px Inter, system-ui, sans-serif`;
           if (hTxt && pTxt && cellW >= 82) {
+            const pW = ctx.measureText(pTxt).width;
+            const maxBoth = cellW - padX * 2 - 6;
+            while (tileMetaFs > 10 && ctx.measureText(hTxt).width + pW > maxBoth) {
+              tileMetaFs -= 1;
+              ctx.font = `700 ${tileMetaFs}px Inter, system-ui, sans-serif`;
+            }
+            const finalPW = ctx.measureText(pTxt).width;
             ctx.textAlign = "left";
             ctx.fillStyle = "#F0F4F8";
-            ctx.fillText(hTxt, x + padX, y + drawH - 4);
+            ctx.fillText(truncText(ctx, hTxt, Math.max(24, cellW - padX * 2 - finalPW - 6)), x + padX, y + drawH - 4);
             ctx.textAlign = "right";
             ctx.fillStyle = g.platinum ? "#7CC4FF" : "#FFFFFF";
             ctx.fillText(pTxt, x + cellW - padX, y + drawH - 4);
@@ -667,7 +733,7 @@ export function WrappedStudio({
         const sheetH = rows * rowH + (rows - 1) * rGap;
         const startY = bodyY + Math.max(0, Math.floor((bodyH - sheetH) / 2));
         const titleFs = rowH >= 48 ? 20 : rowH >= 38 ? 16 : rowH >= 30 ? 14 : 12;
-        const metaFs = Math.max(10, titleFs - 2);
+        const metaFs = Math.max(9, titleFs - 2);
         const barH = rowH >= 36 ? 4 : 3;
 
         list.forEach((g, idx) => {
@@ -693,17 +759,25 @@ export function WrappedStudio({
             ctx.fillRect(x + 8, y + rowH - barH - 2, Math.max(4, ((colW - 16) * pct) / 100), barH);
           }
 
+          const ptStr = g.timeKnown === false ? "—" : fmtSheetPlaytime(g.hours, playtimeFormat);
           const rightStr = g.total > 0
-            ? `${g.timeKnown === false ? "—" : fmtCompactHours(g.hours)} · ${cols <= 2 ? `${g.earned}/${g.total} ` : ""}${pct}%`
-            : (g.timeKnown === false ? "—" : fmtCompactHours(g.hours));
-          ctx.font = `700 ${metaFs}px Inter, system-ui, sans-serif`;
-          const rightW = ctx.measureText(rightStr).width + 12;
+            ? `${ptStr} · ${cols <= 2 ? `${g.earned}/${g.total} ` : ""}${pct}%`
+            : ptStr;
+          const maxRightW = Math.floor(colW * (cols >= 3 ? 0.52 : 0.48));
+          let effMetaFs = metaFs;
+          ctx.font = `700 ${effMetaFs}px Inter, system-ui, sans-serif`;
+          while (effMetaFs > 8 && ctx.measureText(rightStr).width > maxRightW) {
+            effMetaFs -= 1;
+            ctx.font = `700 ${effMetaFs}px Inter, system-ui, sans-serif`;
+          }
+          const rightShown = truncText(ctx, rightStr, maxRightW);
+          const rightW = ctx.measureText(rightShown).width + 12;
           const textY = y + Math.floor((rowH - barH) / 2);
 
           ctx.textBaseline = "middle";
           ctx.textAlign = "right";
           ctx.fillStyle = g.platinum ? theme.accent : theme.muted;
-          ctx.fillText(rightStr, x + colW - 10, textY);
+          ctx.fillText(rightShown, x + colW - 10, textY);
 
           ctx.textAlign = "left";
           ctx.fillStyle = theme.ink;
@@ -977,7 +1051,7 @@ export function WrappedStudio({
       const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw new Error("Export failed");
       const suffix = format === "pack" ? `pack-${slideIdx + 1}` : format === "allstory" ? `all-games-${allStoryLayout}` : format;
-      triggerDownload(blob, `trofy-wrapped-${suffix}-${themeId}-${themeMode}.png`);
+      triggerDownload(blob, `playhub-wrapped-${suffix}-${themeId}-${themeMode}.png`);
       setStatus("PNG downloaded.");
     } catch {
       setStatus("Could not export PNG.");
@@ -995,7 +1069,7 @@ export function WrappedStudio({
         await renderToCanvas(offscreen, "pack", i);
         const blob = await new Promise<Blob | null>(resolve => offscreen.toBlob(resolve, "image/png"));
         if (!blob) continue;
-        triggerDownload(blob, `trofy-wrapped-slide-${i + 1}of${totalPackSlides}-${themeId}-${themeMode}.png`);
+        triggerDownload(blob, `playhub-wrapped-slide-${i + 1}of${totalPackSlides}-${themeId}-${themeMode}.png`);
         await new Promise(r => window.setTimeout(r, 250));
       }
       setStatus(`Downloaded all ${totalPackSlides} story slides.`);
@@ -1007,7 +1081,7 @@ export function WrappedStudio({
   }
 
   return (
-    <section className="wrapped-panel" aria-label="Trofy Wrapped Studio">
+    <section className="wrapped-panel" aria-label="Play Hub Wrapped Studio">
       <div className="wrapped-head">
         <div>
           <p className="eyebrow">Canvas Poster Studio · 100% Local</p>

@@ -59,9 +59,9 @@ const nav: { id: Page; label: string; icon: string }[] = [
   { id: "stats", label: "Estatísticas", icon: "chart" },
 ];
 export default function App() {
-  return <ExperienceProvider><InterfaceBoundary><TrofyApp /></InterfaceBoundary></ExperienceProvider>;
+  return <ExperienceProvider><InterfaceBoundary><PlayHub /></InterfaceBoundary></ExperienceProvider>;
 }
-function TrofyApp() {
+function PlayHub() {
   const {focus,focusedKey}=useFocus();
   const pendingHeaderFocus=useRef<string|null>(null);
   const {preferences,update}=useExperience();
@@ -383,7 +383,7 @@ function TrofyApp() {
               <Box x={110} y={112}>
                 <MemoryImage memory={image} width={1380} height={665} />
               </Box>
-              {image.kind === "video" ? <Box x={110} y={780} w={1380}><Label size={19} color="#B7C9DD">Prévia do clipe · Veja o vídeo no Trofy Web.</Label></Box> : null}
+              {image.kind === "video" ? <Box x={110} y={780} w={1380}><Label size={19} color="#B7C9DD">Prévia do clipe · Veja o vídeo no Play Hub Web.</Label></Box> : null}
               <Box x={110} y={825} w={1380}>
                 <View
                   style={{

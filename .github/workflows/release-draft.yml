@@ -38,23 +38,23 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: trofy-candidate
+          name: playhub-candidate
           path: candidate
       - name: Prepare release assets
         run: |
           mkdir -p release-assets
-          cp candidate/dist/ps5/Trofy-PPSA09111-*.exfat release-assets/Trofy.exfat
-          cp candidate/dist/ps5/Trofy-*-folder.zip release-assets/PPSA09111.zip
-          (cd release-assets && sha256sum Trofy.exfat PPSA09111.zip > SHA256SUMS)
+          cp candidate/dist/ps5/PlayHub-PLHB00001-*.exfat release-assets/PlayHub.exfat
+          cp candidate/dist/ps5/PlayHub-*-folder.zip release-assets/PLHB00001.zip
+          (cd release-assets && sha256sum PlayHub.exfat PLHB00001.zip > SHA256SUMS)
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            release-assets/Trofy.exfat
-            release-assets/PPSA09111.zip
+            release-assets/PlayHub.exfat
+            release-assets/PLHB00001.zip
       - name: Create unpublished release draft
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Trofy $RELEASE_TAG" --notes-file docs/RELEASE_TEMPLATE.md release-assets/Trofy.exfat release-assets/PPSA09111.zip release-assets/SHA256SUMS
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "Play Hub $RELEASE_TAG" --notes-file docs/RELEASE_TEMPLATE.md release-assets/PlayHub.exfat release-assets/PLHB00001.zip release-assets/SHA256SUMS

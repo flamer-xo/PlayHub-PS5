@@ -915,7 +915,7 @@ Json activity(const std::string& path,unsigned profile,const Context& context,bo
         auto title=text(log,"appTitleId",9),session=text(log,"appSessionId",128),category=text(log,"appCategoryType",40);
         if((!identifier(title,"PPSA",9)&&!identifier(title,"CUSA",9))||session.empty()
            ||(category!="ps5_native_game"&&category!="ps4_native_game"))continue;
-        if((title=="PPSA09111"||title=="PPSA99873"))continue;
+        if((title=="PPSA09111"||title=="PPSA99873"||title=="PLHB00001"))continue;
         auto& entry=sessions[title+":"+session];entry.title=title;
         auto raw=column(1);std::string date(raw.begin(),raw.end());
         auto event=column(0);bool ended=std::string(event.begin(),event.end())=="ApplicationSessionEnd";
@@ -1872,6 +1872,64 @@ std::string custom_linked_npwr(const std::string& cust_id){
     }
     return {};
 }
+Ps5TrophySummary load_portable_trophies_as_summary(const std::string& safe_key,const std::string& game_id,bool need_trophies){
+    Ps5TrophySummary out;
+    if(safe_key.empty())return out;
+    auto raw=read_portable_trophies_json(safe_key);
+    if(raw.empty())return out;
+    auto j=Json::parse(raw,nullptr,false);
+    if(!j.is_object()||!j.contains("trophies")||!j["trophies"].is_array())return out;
+    const auto& arr=j["trophies"];
+    out.valid=true;
+    out.total=static_cast<unsigned>(arr.size());
+    out.trophies=Json::array();
+    unsigned idx=0;
+    for(const auto& tr:arr){
+        if(!tr.is_object())continue;
+        auto grade=text(tr,"grade",16);
+        if(grade.empty())grade=text(tr,"tier",16);
+        if(grade!="platinum"&&grade!="gold"&&grade!="silver"&&grade!="bronze")grade="bronze";
+        const bool unlocked=tr.value("unlocked",tr.value("earned",false));
+        const bool hidden=tr.value("hidden",false);
+        if(hidden)++out.hidden_count;
+        if(unlocked){
+            ++out.earned;
+            if(grade=="platinum"){++out.plat_earned;out.platinum=true;}
+            else if(grade=="gold")++out.gold_earned;
+            else if(grade=="silver")++out.silver_earned;
+            else ++out.bronze_earned;
+        }
+        if(need_trophies){
+            char id_buf[32]{};
+            const auto raw_tid=text(tr,"id",32);
+            std::string tid;
+            if(raw_tid.size()==14&&raw_tid.starts_with(game_id+"-"))tid=raw_tid;
+            else{
+                std::snprintf(id_buf,sizeof id_buf,"%s-%04u",game_id.c_str(),idx);
+                tid=id_buf;
+            }
+            auto name=text(tr,"name",200);
+            if(name.empty())name=text(tr,"title",200);
+            auto detail=text(tr,"detail",1000);
+            if(detail.empty())detail=text(tr,"description",1000);
+            auto when=text(tr,"unlockTimestamp",40);
+            if(when.empty())when=text(tr,"earnedAt",40);
+            Json entry={{"id",tid},{"gameId",game_id},{"tier",grade},{"title",name},
+                {"description",detail},{"earned",unlocked},{"stateKnown",true},{"hidden",hidden}};
+            if(unlocked&&!when.empty())entry["earnedAt"]=when;
+            out.trophies.push_back(std::move(entry));
+        }
+        ++idx;
+    }
+    if(j.contains("summary")&&j["summary"].is_object()){
+        const auto& s=j["summary"];
+        if(out.total==0&&s.contains("total")&&s["total"].is_number_unsigned())out.total=s["total"].get<unsigned>();
+        if(out.earned==0&&s.contains("earned")&&s["earned"].is_number_unsigned())out.earned=s["earned"].get<unsigned>();
+        if(!out.platinum&&s.value("platinumEarned",false))out.platinum=true;
+    }
+    out.valid=out.total>0||out.earned>0;
+    return out;
+}
 #endif
 #ifdef TROFY_WEB_HELPER
 std::string web_trophy_state_stamp(const Roots& roots,unsigned profile,const std::vector<std::string>& npwrs){
@@ -2151,7 +2209,7 @@ std::string web_console_titles(const Roots& roots,unsigned profile){
     if(!roots.metadata.empty()){
         for(const auto& tid:direct_entries(roots.metadata,context,scanned,partial,1024)){
             if(!context.alive()){partial=true;break;}
-            if((!identifier(tid,"PPSA",9)&&!identifier(tid,"CUSA",9))||tid=="PPSA09111"||tid=="PPSA99873")continue;
+            if((!identifier(tid,"PPSA",9)&&!identifier(tid,"CUSA",9))||tid=="PPSA09111"||tid=="PPSA99873"||tid=="PLHB00001")continue;
             auto& e=map[tid];
             e.platform=tid.starts_with("CUSA")?"PS4":"PS5";
             auto base=roots.metadata+"/"+tid;
@@ -2354,6 +2412,14 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
             if(root.empty())continue;
             auto image=read_file(root+"/"+title+"/icon0.png","png");if(!image.bytes.empty())return image;
         }
+#ifdef TROFY_DISK_HELPER
+        if(request.kind=="cover"){
+            std::vector<unsigned char> pbytes;std::string pfmt,prev;
+            if(read_portable_cover(title,pbytes,pfmt,prev)&&!pbytes.empty()){
+                return {pfmt=="jpg"?"custom-jpg":pfmt=="webp"?"custom-webp":"custom-png",std::move(pbytes)};
+            }
+        }
+#endif
     }else if(request.kind!="trophy"||request.key.size()!=14||request.key[9]!='-'
              ||request.key.find_first_not_of("0123456789",10)!=std::string::npos)return {};
     std::string npwr;
@@ -2471,6 +2537,11 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     if(page.kind=="game"){
                         if(npwr.empty())break;
                         auto summary=read_any_trophy_set(roots,npwr,cplat,ctx,page.game,true);
+                        if(!summary.valid||summary.total==0){
+                            auto fallback=load_portable_trophies_as_summary(npwr,page.game,true);
+                            if(!fallback.valid||fallback.total==0)fallback=load_portable_trophies_as_summary(page.game,page.game,true);
+                            if(fallback.valid)summary=std::move(fallback);
+                        }
                         if(!summary.valid)break;
                         const std::int64_t mins=item.contains("minutes")&&item["minutes"].is_number_integer()?item["minutes"].get<std::int64_t>():0;
                         Json game={
@@ -2597,7 +2668,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
         if(!same_profile(profile)){cancel=true;return "{}";}
         if(!context.alive()||accepted>=1024){result["partial"]=true;break;}
         auto base=roots.metadata+"/"+title;File param(base+"/param.json",65536);
-        if((title=="PPSA09111"||title=="PPSA99873"))continue;
+        if((title=="PPSA09111"||title=="PPSA99873"||title=="PLHB00001"))continue;
         auto config=parse(param.read(0,param.fd>=0?param.original.st_size:0,context));
         bool installed=text(config,"titleId",9)==title;
         if(!installed&&!times.contains(title)&&!previous_games.contains(title))continue;
@@ -2780,6 +2851,11 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                 if(!npwr.empty()&&context.alive()){
                     c_dup=real_npwrs.contains(npwr);
                     auto summary=read_any_trophy_set(roots,npwr,cplat,context,cid,true);
+                    if(!summary.valid||summary.total==0){
+                        auto fallback=load_portable_trophies_as_summary(npwr,cid,true);
+                        if(!fallback.valid||fallback.total==0)fallback=load_portable_trophies_as_summary(cid,cid,true);
+                        if(fallback.valid)summary=std::move(fallback);
+                    }
                     if(summary.valid&&summary.total>0){
                         c_earned=summary.earned;
                         c_total=summary.total;
@@ -2832,6 +2908,100 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
             }
             if(custom_added)result["diagnostics"].push_back("CUSTOM:OK:"+std::to_string(custom_added));
         }
+        // Zero-duplicate native game recovery from portable_catalog_snapshot.json
+        auto portable_store=Json::parse(load_portable_catalog_json(),nullptr,false);
+        if(portable_store.is_object()&&portable_store.contains("games")&&portable_store["games"].is_array()){
+            std::set<std::string> present_ids;
+            for(const auto& existing:result["games"])present_ids.insert(text(existing,"id",9));
+            unsigned portable_added=0;
+            for(const auto& pg:portable_store["games"]){
+                if(!pg.is_object()||accepted>=1024)break;
+                auto tid=text(pg,"originalTitleId",9);
+                if((!identifier(tid,"PPSA",9)&&!identifier(tid,"CUSA",9))||present_ids.contains(tid))continue;
+                if(tid=="PPSA09111"||tid=="PPSA99873"||tid=="PLHB00001")continue;
+                present_ids.insert(tid);
+                auto ptitle=text(pg,"title",120);if(ptitle.empty())ptitle=tid;
+                auto pplat=text(pg,"platform",4);if(pplat!="PS4"&&pplat!="PS5")pplat=tid.starts_with("CUSA")?"PS4":"PS5";
+                auto pnpwr=text(pg,"npCommId",12);if(!identifier(pnpwr,"NPWR",12))pnpwr.clear();
+                auto plast=text(pg,"lastPlayed",40);
+                std::int64_t pmins=0;
+                if(pg.contains("minutes")&&pg["minutes"].is_number_integer()){
+                    const auto m=pg["minutes"].get<std::int64_t>();
+                    if(m>=0&&m<=6000000)pmins=m;
+                }
+                if(playtime_overrides.contains(tid)&&playtime_overrides[tid].is_object()&&playtime_overrides[tid].contains("minutes")&&playtime_overrides[tid]["minutes"].is_number_integer()){
+                    const auto ov=playtime_overrides[tid]["minutes"].get<std::int64_t>();
+                    if(ov>=0&&ov<=6000000)pmins=ov;
+                }
+                unsigned pearned=0,ptotal=0,punknown=0,phidden=0,pplat_c=0,pgold_c=0,psilver_c=0,pbronze_c=0;
+                bool pplatinum=false,pknown=false;
+                if(pg.contains("trophySummary")&&pg["trophySummary"].is_object()){
+                    const auto& ts=pg["trophySummary"];
+                    pearned=ts.value("earned",0u);
+                    ptotal=ts.value("total",0u);
+                    punknown=ts.value("unknownTrophies",0u);
+                    phidden=ts.value("hiddenCount",0u);
+                    pplat_c=ts.value("platinum",0u);
+                    pgold_c=ts.value("gold",0u);
+                    psilver_c=ts.value("silver",0u);
+                    pbronze_c=ts.value("bronze",0u);
+                    pplatinum=ts.value("platinumEarned",pplat_c>0);
+                    pknown=ts.value("trophiesKnown",ptotal>0&&punknown==0);
+                }
+                Json rec={
+                    {"detailLoaded",false},{"id",tid},{"title",ptitle},{"platform",pplat},
+                    {"minutes",pmins},{"timeKnown",pmins>0},{"earned",pearned},{"total",ptotal},
+                    {"trophiesKnown",pknown},{"unknownTrophies",punknown},{"hiddenCount",phidden},
+                    {"platinum",pplatinum},
+                    {"trophyCounts",{{"platinum",pplat_c},{"gold",pgold_c},{"silver",psilver_c},{"bronze",pbronze_c}}},
+                    {"lastPlayed",plast.empty()?Json("Indisponível"):Json(plast)},
+                    {"genre",text(pg,"genre",60)},{"description",text(pg,"description",400)},
+                    {"historical",true},{"portableSnapshot",true},
+                    {"hasTrophies",ptotal>0},{"trophyBinding",pnpwr},
+                    {"sourceRevision","portable:"+tid+":"+std::to_string(pmins)+":"+std::to_string(pearned)}
+                };
+                if(!pnpwr.empty())game_bindings[tid]=pnpwr;
+                size_t encoded=rec.dump().size();
+                if(snapshot_bytes+encoded>2*1024*1024-8192){result["partial"]=true;break;}
+                snapshot_bytes+=encoded;
+                result["games"].push_back(std::move(rec));
+                accepted++;portable_added++;
+            }
+            if(portable_added)result["diagnostics"].push_back("PORTABLE:OK:"+std::to_string(portable_added));
+        }
+    }
+    if(demand&&result["trophies"].empty()){
+        // Lazy-load portable trophy snapshot when live trophy DB is absent for a recovered native game.
+        auto portable_store=Json::parse(load_portable_catalog_json(),nullptr,false);
+        std::string tkey=page.game;
+        if(portable_store.is_object()&&portable_store.contains("games")&&portable_store["games"].is_array()){
+            for(const auto& pg:portable_store["games"]){
+                if(!pg.is_object()||text(pg,"originalTitleId",9)!=page.game)continue;
+                auto tf=text(pg,"trophyFile",80);
+                if(tf.starts_with("portable_trophies/")&&tf.ends_with(".json")){
+                    tkey=tf.substr(18,tf.size()-23);
+                }else{
+                    auto pnpwr=text(pg,"npCommId",12);
+                    if(identifier(pnpwr,"NPWR",12))tkey=pnpwr;
+                }
+                break;
+            }
+        }
+        auto fallback=load_portable_trophies_as_summary(tkey,page.game,true);
+        if(!fallback.valid||fallback.total==0)fallback=load_portable_trophies_as_summary(page.game,page.game,true);
+        if(fallback.valid){
+            for(auto& t:fallback.trophies)result["trophies"].push_back(std::move(t));
+            for(auto& g:result["games"]){
+                if(text(g,"id",9)==page.game){
+                    g["detailLoaded"]=true;
+                    g["earned"]=fallback.earned;
+                    g["total"]=fallback.total;
+                    g["platinum"]=fallback.platinum;
+                    g["trophiesKnown"]=fallback.total>0;
+                    g["trophyCounts"]={{"platinum",fallback.plat_earned},{"gold",fallback.gold_earned},{"silver",fallback.silver_earned},{"bronze",fallback.bronze_earned}};
+                }
+            }
+        }
     }
 #endif
     std::sort(result["games"].begin(),result["games"].end(),[](const Json& a,const Json& b){
@@ -2876,7 +3046,7 @@ namespace {std::atomic<bool> canceled{false},ready{false};std::mutex mutex;std::
 pthread_t worker{};bool started=false;unsigned selected=0;
 void* work(void*){char profile[9];snprintf(profile,sizeof(profile),"%08x",selected);
     Roots roots{"/system_data/priv/appmeta",std::string("/user/home/")+profile+"/trophy2/nobackup/data",
-                "/user/trophy2/nobackup/conf","/system_data/priv/system_logger2/nobackup/database/sl2_log.db","/user/appmeta","/user/av_contents",std::string("/data/trofy/")+profile};
+                "/user/trophy2/nobackup/conf","/system_data/priv/system_logger2/nobackup/database/sl2_log.db","/user/appmeta","/user/av_contents",std::string("/data/playhub/")+profile};
     std::string data;
 #if !defined(TROFY_READER_TEST) && defined(TROFY_LOCAL_READER)
     // Use one consistent source. A nonempty sandbox-visible subset must not

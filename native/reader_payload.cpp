@@ -79,7 +79,7 @@ int main(int argc,char** argv){
     if(sceUserServiceGetForegroundUser(&current)||current==-1||static_cast<unsigned>(current)!=request.profile)return 1;
     char profile[9];snprintf(profile,sizeof profile,"%08x",request.profile);
     trofy::Roots roots{"/system_data/priv/appmeta",std::string("/user/home/")+profile+"/trophy2/nobackup/data",
-        "/user/trophy2/nobackup/conf","/system_data/priv/system_logger2/nobackup/database/sl2_log.db","/user/appmeta","/user/av_contents",std::string("/data/trofy/")+profile};
+        "/user/trophy2/nobackup/conf","/system_data/priv/system_logger2/nobackup/database/sl2_log.db","/user/appmeta","/user/av_contents",std::string("/data/playhub/")+profile};
 #ifdef TROFY_READER_TEST
     if(argc!=2)return 1;
     std::string test_root=argv[1];roots={test_root+"/appmeta",test_root,test_root+"/conf",test_root+"/sl2_log.db",test_root+"/user-appmeta",test_root+"/av_contents"};

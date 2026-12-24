@@ -23,7 +23,7 @@ int main(int argc,char**argv){assert(argc==2);trofy_store_test_root=argv[1];name
  const std::string full_prefs="{\"theme\":\"blue\",\"motion\":true,\"momentLimit\":3,\"haptic\":0,\"light\":true,\"vibration\":true,\"sound\":3,\"language\":\"auto\",\"updateAutoCheck\":true,\"dismissedUpdateVersion\":\"0.3.46\",\"hiddenGames\":[],\"photoStyle\":\"ceramic\",\"web\":{\"enabled\":true,\"automatic\":true,\"pin\":\"123456\"}}";
  assert(trofy::save_preferences(1,full_prefs));assert(trofy::cached_preferences(1)==full_prefs);
  assert(trofy::save_preferences(1,"{\"motion\":true}"));assert(trofy::cached_preferences(1)=="{\"motion\":true}");
- auto filler=root/"trofy/00000001/quota-test";{std::ofstream file(filler);file<<"x";}fs::resize_file(filler,256*1024*1024);
+ auto filler=root/"playhub/00000001/quota-test";{std::ofstream file(filler);file<<"x";}fs::resize_file(filler,256*1024*1024);
  assert(!trofy::save_preferences(1,"{}"));assert(trofy::cached_preferences(1)=="{\"motion\":true}");fs::remove(filler);
  trofy::OriginalImage image;image.width=2;image.height=2;image.argb={0xff001122,0xff334455,0xff667788,0xff99aabb};image.opaque=true;
  assert(!trofy::save_artwork(1,"cover","../escape",image));assert(trofy::save_artwork(1,"cover","PPSA00001",image));trofy::OriginalImage copy;assert(trofy::cached_artwork(1,"cover","PPSA00001",copy,1024));assert(copy.argb==image.argb);assert(!trofy::cached_artwork(1,"cover","PPSA00001",copy,1));
@@ -38,10 +38,10 @@ int main(int argc,char**argv){assert(argc==2);trofy_store_test_root=argv[1];name
  auto demand=snapshot(J::array({changed["games"][1]}));auto after_demand=J::parse(trofy::update_catalog(1,demand.dump()));assert(after_demand["games"][0]["historical"]==true);assert(!after_demand["games"][1].value("historical",false));
  auto counters=first;changed["cacheProfile"]=1u;counters["games"][0]["detailLoaded"]=false;counters["games"][0]["earned"]=2;auto fresh_counters=trofy::merge_catalog(changed,counters,1);assert(fresh_counters["games"][0]["earned"]==2&&!fresh_counters["games"][0]["detailLoaded"].get<bool>());
  auto sentinel=root/"sentinel";{std::ofstream f(sentinel);f<<"untouched";}
- fs::create_symlink(sentinel,root/"trofy/00000001/preferences.json.tmp");assert(!trofy::save_preferences(1,"{}"));std::ifstream f(sentinel);std::string s;f>>s;assert(s=="untouched");
- fs::remove(root/"trofy/00000001/preferences.json.tmp");{std::ofstream broken(root/"trofy/00000001/index.json");broken<<"{\"cacheProfile\":\"wrong-type\",\"games\":[]}";}assert(trofy::cached_catalog(1).empty());
+ fs::create_symlink(sentinel,root/"playhub/00000001/preferences.json.tmp");assert(!trofy::save_preferences(1,"{}"));std::ifstream f(sentinel);std::string s;f>>s;assert(s=="untouched");
+ fs::remove(root/"playhub/00000001/preferences.json.tmp");{std::ofstream broken(root/"playhub/00000001/index.json");broken<<"{\"cacheProfile\":\"wrong-type\",\"games\":[]}";}assert(trofy::cached_catalog(1).empty());
  auto bad=first;bad["games"][0]["minutes"]="bad";assert(!trofy::valid_catalog(bad));
  bad=first;bad["_activity"]={{"PPSA00001",{{"seconds",1e18},{"sessions",1},{"lastPlayed",""}}}};assert(!trofy::valid_catalog(bad));
- for(const auto& item:fs::recursive_directory_iterator(root)){if(item.path()==sentinel)continue;assert(item.path().string().find((root/"trofy").string())==0);}
+ for(const auto& item:fs::recursive_directory_iterator(root)){if(item.path()==sentinel)continue;assert(item.path().string().find((root/"playhub").string())==0);}
  std::cout<<"PASS: partial refresh preserves history, profile isolation, atomic store, cover quality/budget, path/symlink refusal, corrupt cache fallback\n";
 }

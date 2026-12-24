@@ -106,11 +106,11 @@ export function PhotoMode({game,s,background,close}:{game:Game;s:Snapshot;backgr
      <Box x={30} y={680} w={350}><Progress p={palettes.night} value={percent(value)} width={350}/><Label size={15} color="#DCE7F5" lines={1} style={{marginTop:10}}>{photoTrophyCount} troféus · {gameHours(value, preferences.playtimeFormat)}</Label></Box>
     </>}
     <Box x={light?145:30} y={editorial?754:light?726:730} w={180}><View style={{flexDirection:"row",gap:12,alignItems:"center"}}>{medals.map(t=><TrophyArtwork key={t.id} trophy={t} p={p} size={light?44:38}/>)}</View></Box>
-    <Box x={22} y={772} w={406}><View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}><Label translate={false} size={12} color={light?p.muted:"#DCE7F5"} lines={1} style={{width:250}}>{editorial?"":s.profile}</Label><Label size={17} bold color={light?"#102947":"#FFFFFF"}>Trofy</Label></View></Box>
+    <Box x={22} y={772} w={406}><View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"center"}}><Label translate={false} size={12} color={light?p.muted:"#DCE7F5"} lines={1} style={{width:250}}>{editorial?"":s.profile}</Label><Label size={17} bold color={light?"#102947":"#FFFFFF"}>Play Hub</Label></View></Box>
    </Box>
    <View focusable focusKey={editing?"photo-edit":"photo-stage"} nextFocusLeft={editing?"photo-edit":"photo-stage"} nextFocusRight={editing?"photo-edit":"photo-stage"} nextFocusUp={editing?"photo-edit":"photo-stage"} nextFocusDown={editing?"photo-edit":"photo-stage"} accessibilityLabel="Modo foto: triângulo ajusta ou fixa a imagem" style={{position:"absolute",left:575,top:50,width:450,height:800,...(editorial&&typeof window!=="undefined"?{outline:"none"}:{})}}/>
    <Box x={1088} y={814} w={448}>
-    <Label size={16} color="#CFDEEE" lines={1} style={{textAlign:"right"}}>Compartilhe no X com #trofy</Label>
+    <Label size={16} color="#CFDEEE" lines={1} style={{textAlign:"right"}}>Compartilhe no X com #playhub</Label>
    </Box>
    <Box x={64} y={590} w={350} h={252}>
     <Label size={24} bold color="#FFFFFF">Modo foto</Label>

@@ -78,26 +78,26 @@ int open_data_root() {
 int open_update_dir(bool create) {
     FD data(open_data_root());
     if(data.n<0)return -1;
-    bool made_trofy=false;
+    bool made_dir=false;
     if(create){
-        if(!mkdirat(data.n,"trofy",0700))made_trofy=true;
+        if(!mkdirat(data.n,"playhub",0700))made_dir=true;
         else if(errno!=EEXIST)return -1;
     }
-    FD trofy_dir(openat(data.n,"trofy",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
-    if(trofy_dir.n<0)return -1;
+    FD app_dir(openat(data.n,"playhub",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(app_dir.n<0)return -1;
     constexpr char magic[]="TROFY-OWNED-STORE-1\n";
-    if(made_trofy){
-        FD marker(openat(trofy_dir.n,"owner",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
+    if(made_dir){
+        FD marker(openat(app_dir.n,"owner",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));
         if(marker.n<0||real_write(marker.n,magic,sizeof(magic)-1)!=sizeof(magic)-1)return -1;
     }else{
-        FD marker(openat(trofy_dir.n,"owner",O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+        FD marker(openat(app_dir.n,"owner",O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
         if(marker.n>=0){
             char check[sizeof(magic)]{};
             if(read(marker.n,check,sizeof(magic)-1)!=sizeof(magic)-1||std::memcmp(check,magic,sizeof(magic)-1)!=0)return -1;
         }
     }
-    if(create&&mkdirat(trofy_dir.n,"update",0700)&&errno!=EEXIST)return -1;
-    return openat(trofy_dir.n,"update",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(create&&mkdirat(app_dir.n,"update",0700)&&errno!=EEXIST)return -1;
+    return openat(app_dir.n,"update",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 }
 
 int open_homebrew_dir() {
@@ -235,7 +235,7 @@ std::string query_shadowmount_active_filename() {
     long status=0;
     char* body=nullptr;
     std::size_t len=0;
-    int rc=trofy_shadowmount_request("/api/v1/games/info","{\"title_id\":\"PPSA09111\"}",2500,&status,&body,&len);
+    int rc=trofy_shadowmount_request("/api/v1/games/info","{\"title_id\":\"PLHB00001\"}",2500,&status,&body,&len);
     std::string text;
     if(body){text.assign(body,len);std::free(body);}
     if(rc!=0||text.empty())return {};
@@ -318,7 +318,7 @@ HomebrewScan scan_homebrew(int hb_dir) {
     for(dirent* ent=readdir(dir);ent;ent=readdir(dir)){
         std::string name=ent->d_name;
         if(name=="."||name==".."||name[0]=='.')continue;
-        if(name=="PPSA09111"){
+        if(name=="PLHB00001"||name=="PPSA09111"){
             struct stat st{};
             if(fstatat(hb_dir,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0&&S_ISDIR(st.st_mode)){
                 has_folder=true;
@@ -484,7 +484,7 @@ bool is_safe_homebrew_exfat_name(const std::string& name) {
     lower.reserve(name.size());
     for(unsigned char c:name)lower.push_back(static_cast<char>(std::tolower(c)));
     if(!lower.ends_with(".exfat"))return false;
-    if(lower.rfind("trofy",0)!=0&&lower.rfind("ppsa09111",0)!=0)return false;
+    if(lower.rfind("playhub",0)!=0&&lower.rfind("plhb00001",0)!=0&&lower.rfind("trofy",0)!=0&&lower.rfind("ppsa09111",0)!=0)return false;
     return true;
 }
 
@@ -524,8 +524,8 @@ UpdateManifest parse_update_manifest(const std::string& json_text,const std::str
     if(!lowercase_hex64(exfat["sha256"].get<std::string>(),sha)){out.error="UPDATE:MANIFEST_SHA";return out;}
     std::uint64_t size=exfat["size"].get<std::uint64_t>();
     if(size<min_exfat_bytes||size>max_exfat_bytes){out.error="UPDATE:MANIFEST_SIZE_RANGE";return out;}
-    std::string name=exfat.contains("name")&&exfat["name"].is_string()?exfat["name"].get<std::string>():"Trofy.exfat";
-    if(!is_safe_homebrew_exfat_name(name))name="Trofy.exfat";
+    std::string name=exfat.contains("name")&&exfat["name"].is_string()?exfat["name"].get<std::string>():"PlayHub.exfat";
+    if(!is_safe_homebrew_exfat_name(name))name="PlayHub.exfat";
     std::vector<std::string> notes;
     if(root.contains("notes")&&root["notes"].is_object()){
         const auto& nmap=root["notes"];
@@ -597,7 +597,7 @@ std::string update_check_json(const std::string& current_version,const std::stri
     if(state.value("state","")=="downloading")return format_status(current_version,state,scan);
     char* body=nullptr;std::size_t len=0;trofy_http_result_t res{};
     auto target_url=effective_url(manifest_url);
-    std::string ua="Trofy-PS5/"+current_version;
+    std::string ua="PlayHub-PS5/"+current_version;
     int rc=trofy_update_http_get(target_url.c_str(),ua.c_str(),&body,&len,max_manifest_bytes,&res);
     std::string text;
     if(body){text.assign(body,len);std::free(body);}
@@ -709,7 +709,7 @@ void update_run_download_job(const std::string& current_version,const std::strin
     ctx.out_fd=part.n;ctx.udir=udir.n;ctx.max_bytes=expected_size;ctx.state=&state;
     sha256_init(&ctx.sha);
     trofy_http_result_t res{};
-    std::string ua="Trofy-PS5/"+current_version;
+    std::string ua="PlayHub-PS5/"+current_version;
     int rc=trofy_update_http_download(url.c_str(),ua.c_str(),on_write,&ctx,on_progress,&ctx,on_cancel,&ctx,&res);
     if(rc!=0||ctx.write_failed){
         close(part.n);part.n=-1;
@@ -798,29 +798,29 @@ std::string update_begin_apply(const std::string& current_version,std::string* s
 
 #ifndef TROFY_UPDATER_TEST
 static std::string format_installed_notification(const std::string& lang,const std::string& version) {
-    if(lang=="pt-BR")return "Trofy v"+version+" instalada! Já pode abrir o Trofy.";
-    if(lang=="es")return "¡Trofy v"+version+" instalada! Ya puedes abrir Trofy.";
-    if(lang=="fr")return "Trofy v"+version+" installée ! Vous pouvez ouvrir Trofy.";
-    if(lang=="de")return "Trofy v"+version+" installiert! Du kannst Trofy jetzt öffnen.";
-    if(lang=="it")return "Trofy v"+version+" installata! Ora puoi aprire Trofy.";
-    if(lang=="ru")return "Trofy v"+version+" установлена! Можно открыть Trofy.";
-    if(lang=="ko")return "Trofy v"+version+" 설치 완료! 이제 Trofy를 열 수 있습니다.";
-    if(lang=="zh-CN")return "Trofy v"+version+" 已安装！现在可以打开 Trofy。";
-    if(lang=="ja")return "Trofy v"+version+" をインストールしました！Trofyを開けます。";
-    return "Trofy v"+version+" installed! You can open Trofy now.";
+    if(lang=="pt-BR")return "Play Hub v"+version+" instalada! Já pode abrir o Play Hub.";
+    if(lang=="es")return "¡Play Hub v"+version+" instalada! Ya puedes abrir Play Hub.";
+    if(lang=="fr")return "Play Hub v"+version+" installée ! Vous pouvez ouvrir Play Hub.";
+    if(lang=="de")return "Play Hub v"+version+" installiert! Du kannst Trofy jetzt öffnen.";
+    if(lang=="it")return "Play Hub v"+version+" installata! Ora puoi aprire Play Hub.";
+    if(lang=="ru")return "Play Hub v"+version+" установлена! Можно открыть Play Hub.";
+    if(lang=="ko")return "Play Hub v"+version+" 설치 완료! 이제 Play Hub를 열 수 있습니다.";
+    if(lang=="zh-CN")return "Play Hub v"+version+" 已安装！现在可以打开 Play Hub。";
+    if(lang=="ja")return "Play Hub v"+version+" をインストールしました！Play Hubを開けます。";
+    return "Play Hub v"+version+" installed! You can open Play Hub now.";
 }
 
 static std::string format_failed_notification(const std::string& lang,const std::string& code) {
-    if(lang=="pt-BR")return "Trofy: falha ao aplicar atualização ("+code+").";
-    if(lang=="es")return "Trofy: error al aplicar la actualización ("+code+").";
-    if(lang=="fr")return "Trofy : échec de la mise à jour ("+code+").";
-    if(lang=="de")return "Trofy: Update fehlgeschlagen ("+code+").";
-    if(lang=="it")return "Trofy: aggiornamento non riuscito ("+code+").";
-    if(lang=="ru")return "Trofy: ошибка обновления ("+code+").";
-    if(lang=="ko")return "Trofy: 업데이트 적용 실패 ("+code+").";
-    if(lang=="zh-CN")return "Trofy：更新失败（"+code+"）。";
-    if(lang=="ja")return "Trofy: 更新の適用に失敗しました ("+code+")。";
-    return "Trofy: update failed ("+code+").";
+    if(lang=="pt-BR")return "Play Hub: falha ao aplicar atualização ("+code+").";
+    if(lang=="es")return "Play Hub: error al aplicar la actualización ("+code+").";
+    if(lang=="fr")return "Play Hub : échec de la mise à jour ("+code+").";
+    if(lang=="de")return "Play Hub: Update fehlgeschlagen ("+code+").";
+    if(lang=="it")return "Play Hub: aggiornamento non riuscito ("+code+").";
+    if(lang=="ru")return "Play Hub: ошибка обновления ("+code+").";
+    if(lang=="ko")return "Play Hub: 업데이트 적용 실패 ("+code+").";
+    if(lang=="zh-CN")return "Play Hub：更新失败（"+code+"）。";
+    if(lang=="ja")return "Play Hub: 更新の適用に失敗しました ("+code+")。";
+    return "Play Hub: update failed ("+code+").";
 }
 #endif
 
@@ -862,7 +862,7 @@ void update_finish_apply(const std::string& current_version,const std::string& t
     bool sm_unmounted=false;
     for(unsigned waited=0;waited<25000u;waited+=700u){
         long st=0;
-        if(trofy_shadowmount_post("/api/v1/games/unmount","{\"title_id\":\"PPSA09111\"}",3000,&st)==0){
+        if(trofy_shadowmount_post("/api/v1/games/unmount","{\"title_id\":\"PLHB00001\"}",3000,&st)==0){
             sm_unmount_status=st;
             sm_unmounted=true;
             sm_reachable=true;
@@ -910,7 +910,7 @@ void update_finish_apply(const std::string& current_version,const std::string& t
         for(int attempt=0;attempt<10;attempt++){
             usleep(700*1000u);
             sm_mount_status=0;
-            if(trofy_shadowmount_post("/api/v1/games/mount","{\"title_id\":\"PPSA09111\",\"mode\":\"ro\"}",4000,&sm_mount_status)==0){
+            if(trofy_shadowmount_post("/api/v1/games/mount","{\"title_id\":\"PLHB00001\",\"mode\":\"ro\"}",4000,&sm_mount_status)==0){
                 sm_mounted=true;
                 break;
             }

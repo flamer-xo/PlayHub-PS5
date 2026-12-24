@@ -1,9 +1,9 @@
 // Interface translations. Game and trophy text stays as supplied by the console.
 export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", string>>> = {
-  "Trofy no GitHub": {
-    "ko": "GitHub의 Trofy",
-    "zh-CN": "GitHub 上的 Trofy",
-    "ja": "GitHubのTrofy"
+  "Play Hub no GitHub": {
+    "ko": "GitHub의 Play Hub",
+    "zh-CN": "GitHub 上的 Play Hub",
+    "ja": "GitHubのPlay Hub"
   },
   "Encontre o código-fonte, baixe novas versões e relate problemas.": {
     "ko": "소스 코드를 확인하고 새 버전을 다운로드하거나 문제를 신고하세요.",
@@ -15,10 +15,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "Made with",
     "ja": "Made with"
   },
-  "por eudanh": {
-    "ko": "by eudanh",
-    "zh-CN": "by eudanh",
-    "ja": "by eudanh"
+  "por flamer": {
+    "ko": "by flamer",
+    "zh-CN": "by flamer",
+    "ja": "by flamer"
   },
   "Escaneie para abrir": {
     "ko": "스캔하여 열기",
@@ -550,10 +550,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "游戏操作",
     "ja": "ゲームの操作"
   },
-  "Ocultar este jogo no Trofy": {
-    "ko": "Trofy에서 이 게임 숨기기",
-    "zh-CN": "在 Trofy 中隐藏此游戏",
-    "ja": "Trofyでこのゲームを非表示にする"
+  "Ocultar este jogo no Play Hub": {
+    "ko": "Play Hub에서 이 게임 숨기기",
+    "zh-CN": "在 Play Hub 中隐藏此游戏",
+    "ja": "Play Hubでこのゲームを非表示にする"
   },
   "Ver troféus": {
     "ko": "트로피 보기",
@@ -700,10 +700,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "全屏",
     "ja": "全画面"
   },
-  "Trofy · Diagnóstico de suporte": {
-    "ko": "Trofy · 지원 진단",
-    "zh-CN": "Trofy · 支持诊断",
-    "ja": "Trofy · サポート診断"
+  "Play Hub · Diagnóstico de suporte": {
+    "ko": "Play Hub · 지원 진단",
+    "zh-CN": "Play Hub · 支持诊断",
+    "ja": "Play Hub · サポート診断"
   },
   "SESSÃO / CATÁLOGO": {
     "ko": "세션 / 카탈로그",
@@ -830,10 +830,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "本地数据 · 只读",
     "ja": "ローカルデータ · 読み取り専用"
   },
-  "Trofy · Dados indisponíveis": {
-    "ko": "Trofy · 데이터 사용 불가",
-    "zh-CN": "Trofy · 数据不可用",
-    "ja": "Trofy · データを利用できません"
+  "Play Hub · Dados indisponíveis": {
+    "ko": "Play Hub · 데이터 사용 불가",
+    "zh-CN": "Play Hub · 数据不可用",
+    "ja": "Play Hub · データを利用できません"
   },
   "Demonstração · Dados ilustrativos": {
     "ko": "데모 · 예시 데이터",
@@ -1145,10 +1145,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "照片模式：按 △ 调整或确认图片",
     "ja": "フォトモード：△で画像を調整・確定"
   },
-  "Canal oficial do Trofy": {
-    "ko": "Trofy 공식 채널",
-    "zh-CN": "Trofy 官方频道",
-    "ja": "Trofy公式チャンネル"
+  "Canal oficial do Play Hub": {
+    "ko": "Play Hub 공식 채널",
+    "zh-CN": "Play Hub 官方频道",
+    "ja": "Play Hub公式チャンネル"
   },
   "Acompanhe novas versões, correções e novidades do projeto.": {
     "ko": "새 버전, 수정 사항 및 프로젝트 소식을 받아보세요.",
@@ -1170,10 +1170,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "手机访问",
     "ja": "スマートフォンでアクセス"
   },
-  "Compartilhe no X com #trofy": {
-    "ko": "X에서 #trofy로 공유하세요",
-    "zh-CN": "使用 #trofy 在 X 上分享",
-    "ja": "Xで #trofy を付けて共有"
+  "Compartilhe no X com #playhub": {
+    "ko": "X에서 #playhub로 공유하세요",
+    "zh-CN": "使用 #playhub 在 X 上分享",
+    "ja": "Xで #playhub を付けて共有"
   },
   "MINHA JORNADA": {
     "ko": "나의 여정",
@@ -1420,10 +1420,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "保留的历史：{n}",
     "ja": "保持された履歴：{n}"
   },
-  "Escolha o idioma usado no Trofy.": {
-    "ko": "Trofy에서 사용할 언어를 선택하세요.",
-    "zh-CN": "选择 Trofy 使用的语言。",
-    "ja": "Trofyで使用する言語を選択してください。"
+  "Escolha o idioma usado no Play Hub.": {
+    "ko": "Play Hub에서 사용할 언어를 선택하세요.",
+    "zh-CN": "选择 Play Hub 使用的语言。",
+    "ja": "Play Hubで使用する言語を選択してください。"
   },
   "Personalize a resposta do controle durante a navegação.": {
     "ko": "탐색 중 컨트롤러 피드백을 설정하세요.",
@@ -1485,10 +1485,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "视频预览 · 此测试版本暂不支持视频播放。",
     "ja": "クリップのプレビュー · このテスト版はまだ動画再生に対応していません。"
   },
-  "Veja o vídeo no Trofy Web.": {
-    "ko": "Trofy Web에서 동영상을 시청하세요.",
-    "zh-CN": "在 Trofy Web 中观看视频。",
-    "ja": "Trofy Webで動画を視聴できます。"
+  "Veja o vídeo no Play Hub Web.": {
+    "ko": "Play Hub Web에서 동영상을 시청하세요.",
+    "zh-CN": "在 Play Hub Web 中观看视频。",
+    "ja": "Play Hub Webで動画を視聴できます。"
   },
   "Acesso web": {
     "ko": "웹 접속",
@@ -1545,10 +1545,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "正在保存到个人资料…",
     "ja": "プロフィールに保存中…"
   },
-  "Este PIN permanece o mesmo ao reabrir o Trofy.": {
-    "ko": "Trofy를 다시 열어도 이 PIN은 유지됩니다.",
-    "zh-CN": "重新打开 Trofy 后，此 PIN 保持不变。",
-    "ja": "Trofyを開き直しても、このPINは変わりません。"
+  "Este PIN permanece o mesmo ao reabrir o Play Hub.": {
+    "ko": "Play Hub를 다시 열어도 이 PIN은 유지됩니다.",
+    "zh-CN": "重新打开 Play Hub 后，此 PIN 保持不变。",
+    "ja": "Play Hubを開き直しても、このPINは変わりません。"
   },
   "Aguardando o armazenamento do perfil.": {
     "ko": "프로필 저장소를 기다리는 중입니다.",
@@ -1575,10 +1575,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "有可用更新",
     "ja": "アップデートがあります"
   },
-  "Verifique e baixe novas versões do Trofy.": {
-    "ko": "Trofy 새 버전을 확인하고 다운로드합니다.",
-    "zh-CN": "检查并下载 Trofy 新版本。",
-    "ja": "Trofyの新バージョンの確認とダウンロードを行います。"
+  "Verifique e baixe novas versões do Play Hub.": {
+    "ko": "Play Hub 새 버전을 확인하고 다운로드합니다.",
+    "zh-CN": "检查并下载 Play Hub 新版本。",
+    "ja": "Play Hubの新バージョンの確認とダウンロードを行います。"
   },
   "Versão {version} disponível para download.": {
     "ko": "버전 {version} 다운로드 가능.",
@@ -1650,15 +1650,15 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "当前会话不支持更新。",
     "ja": "このセッションではアップデートを利用できません。"
   },
-  "Aplicando atualização e fechando o Trofy…": {
-    "ko": "업데이트 적용하고 Trofy를 종료합니다…",
-    "zh-CN": "正在应用更新并关闭 Trofy…",
-    "ja": "更新してTrofyを終了しています…"
+  "Aplicando atualização e fechando o Play Hub…": {
+    "ko": "업데이트 적용하고 Play Hub를 종료합니다…",
+    "zh-CN": "正在应用更新并关闭 Play Hub…",
+    "ja": "更新してPlay Hubを終了しています…"
   },
-  "Atualização aplicada. Reabra o Trofy pelo menu do console.": {
-    "ko": "업데이트 완료. 홈에서 Trofy를 다시 여세요.",
-    "zh-CN": "更新已完成，请重新打开 Trofy。",
-    "ja": "アップデート完了。ホームからTrofyを開き直してください。"
+  "Atualização aplicada. Reabra o Play Hub pelo menu do console.": {
+    "ko": "업데이트 완료. 홈에서 Play Hub를 다시 여세요.",
+    "zh-CN": "更新已完成，请重新打开 Play Hub。",
+    "ja": "アップデート完了。ホームからPlay Hubを開き直してください。"
   },
   "Atualização verificada e pronta para aplicar.": {
     "ko": "확인 완료. 적용할 준비가 되었습니다.",
@@ -1705,7 +1705,7 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "取消下载",
     "ja": "ダウンロードを中止"
   },
-  "Aplicar e fechar Trofy": {
+  "Aplicar e fechar Play Hub": {
     "ko": "적용 및 종료",
     "zh-CN": "应用并退出",
     "ja": "更新して終了"
@@ -1920,10 +1920,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "节日主题已开启",
     "ja": "ホリデーテーマが有効です"
   },
-  "Adicionamos neve caindo e o gorro de Papai Noel no Trofy. Se preferir o visual clássico, você pode desativar em Configurações → Interface.": {
-    "ko": "Trofy에 눈과 산타 모자가 추가되었습니다. 설정 → 인터페이스에서 끌 수 있습니다.",
-    "zh-CN": "Trofy 已开启飘雪和圣诞帽效果。可在设置 → 界面中关闭。",
-    "ja": "Trofyに雪とサンタ帽を追加しました。設定 → インターフェースでオフにできます。"
+  "Adicionamos neve caindo e o gorro de Papai Noel no Play Hub. Se preferir o visual clássico, você pode desativar em Configurações → Interface.": {
+    "ko": "Play Hub에 눈과 산타 모자가 추가되었습니다. 설정 → 인터페이스에서 끌 수 있습니다.",
+    "zh-CN": "Play Hub 已开启飘雪和圣诞帽效果。可在设置 → 界面中关闭。",
+    "ja": "Play Hubに雪とサンタ帽を追加しました。設定 → インターフェースでオフにできます。"
   },
   "Continuar": {
     "ko": "계속",
@@ -1940,9 +1940,9 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "立即应用",
     "ja": "今すぐ更新"
   },
-  "O Trofy será fechado para instalar a atualização. Aguarde alguns segundos pela notificação do console antes de abrir novamente.": {
-    "ko": "업데이트를 적용하기 위해 Trofy가 종료됩니다. 콘솔에서 완료 메시지가 표시되면 다시 열어주세요.",
-    "zh-CN": "Trofy 将关闭以安装更新。请等待数秒，看到主机提示后重新打开。",
-    "ja": "更新をインストールするためTrofyを終了します。本体のメッセージが表示されてから数秒待って開いてください。"
+  "O Play Hub será fechado para instalar a atualização. Aguarde alguns segundos pela notificação do console antes de abrir novamente.": {
+    "ko": "업데이트를 적용하기 위해 Play Hub가 종료됩니다. 콘솔에서 완료 메시지가 표시되면 다시 열어주세요.",
+    "zh-CN": "Play Hub 将关闭以安装更新。请等待数秒，看到主机提示后重新打开。",
+    "ja": "更新をインストールするためPlay Hubを終了します。本体のメッセージが表示されてから数秒待って開いてください。"
   }
 };

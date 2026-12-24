@@ -2,6 +2,7 @@
 #include "web_service.hpp"
 #include "persistent_store.hpp"
 #include "jxr_image.hpp"
+#include "web_png.hpp"
 #include "json.hpp"
 #include <algorithm>
 #include <array>
@@ -425,7 +426,7 @@ Json browser_capture(Catalog& catalog,const Json& capture,std::map<std::string,s
     auto item=Json{{"id",id},{"gameId",game},{"kind",is_vid_file?"video":"photo"},{"title",field(capture,"title")},
         {"format",suffix},{"hdr",suffix=="jxr"},
         {"date",field(capture,"date",80)},{"preview","/api/preview/"+id},{"source","/api/media/"+id},
-        {"downloadSource","/api/download/"+id},{"fileName","trofy-"+id+"."+suffix},
+        {"downloadSource","/api/download/"+id},{"fileName","playhub-"+id+"."+suffix},
         {"trophyIds",Json::array()}};
     if(capture.contains("trophyIds")&&capture["trophyIds"].is_array()){
         for(const auto& link:capture["trophyIds"])if(link.is_string()&&catalog.trophy_ids.contains(link.get<std::string>()))item["trophyIds"].push_back(link);
@@ -436,7 +437,14 @@ Json browser_capture(Catalog& catalog,const Json& capture,std::map<std::string,s
 }
 Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings) {
     Catalog out;auto cached=Json::parse(cached_catalog(profile),nullptr,false);
-    if(!cached.is_object()||!cached.contains("games")||!cached["games"].is_array())return out;
+    auto portable_store=Json::parse(load_portable_catalog_json(),nullptr,false);
+    auto custom_store_pre=Json::parse(load_custom_games_json(),nullptr,false);
+    const bool has_portable=portable_store.is_object()&&portable_store.contains("games")&&portable_store["games"].is_array()&&!portable_store["games"].empty();
+    const bool has_custom=custom_store_pre.is_object()&&custom_store_pre.contains("games")&&custom_store_pre["games"].is_array()&&!custom_store_pre["games"].empty();
+    if(!cached.is_object()||!cached.contains("games")||!cached["games"].is_array()){
+        if(!has_portable&&!has_custom)return out;
+        cached=Json{{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()}};
+    }
     out.ready=true;
     auto po_store=Json::parse(load_playtime_overrides_json(),nullptr,false);
     const Json overrides=(po_store.is_object()&&po_store.contains("overrides")&&po_store["overrides"].is_object())
@@ -529,6 +537,41 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
                     }
                 }
                 if(!loaded_live){
+                    auto pt_raw=read_portable_trophies_json(npwr);
+                    if(pt_raw.empty())pt_raw=read_portable_trophies_json(id);
+                    if(!pt_raw.empty()){
+                        auto pt=Json::parse(pt_raw,nullptr,false);
+                        if(pt.is_object()&&pt.contains("trophies")&&pt["trophies"].is_array()){
+                            unsigned pe=0,pg=0,ps=0,pb=0,pp=0,ph=0;
+                            bool pplat=false;
+                            unsigned tidx=0;
+                            for(const auto& tr:pt["trophies"]){
+                                if(!tr.is_object())continue;
+                                auto grade=field(tr,"grade",16);if(grade.empty())grade=field(tr,"tier",16);
+                                if(grade!="platinum"&&grade!="gold"&&grade!="silver"&&grade!="bronze")grade="bronze";
+                                const bool unl=flag(tr,"unlocked",flag(tr,"earned"));
+                                const bool hid=flag(tr,"hidden");
+                                if(hid)++ph;
+                                if(unl){++pe;if(grade=="platinum"){++pp;pplat=true;}else if(grade=="gold")++pg;else if(grade=="silver")++ps;else ++pb;}
+                                char idbuf[32]{};std::snprintf(idbuf,sizeof idbuf,"%s-%04u",id.c_str(),tidx++);
+                                auto tname=field(tr,"name",200);if(tname.empty())tname=field(tr,"title",200);
+                                auto tdet=field(tr,"detail",1000);if(tdet.empty())tdet=field(tr,"description",1000);
+                                auto twhen=field(tr,"unlockTimestamp",40);if(twhen.empty())twhen=field(tr,"earnedAt",40);
+                                Json trow={{"id",std::string(idbuf)},{"gameId",id},{"tier",grade},{"title",tname},
+                                    {"description",tdet},{"earned",unl},{"stateKnown",true},{"hidden",hid}};
+                                if(unl&&!twhen.empty())trow["earnedAt"]=twhen;
+                                live_custom_trophies.push_back(std::move(trow));
+                            }
+                            if(tidx>0){
+                                earned=pe;total=tidx;unknown=0;hidden_count=ph;trophies_known=true;has_trophies=true;platinum=pplat;
+                                trophy_counts={{"platinum",pp},{"gold",pg},{"silver",ps},{"bronze",pb}};
+                                live_custom_ids.insert(id);
+                                loaded_live=true;
+                            }
+                        }
+                    }
+                }
+                if(!loaded_live){
                     if(auto it=cached_custom.find(id);it!=cached_custom.end()&&field(it->second,"trophyBinding",12)==npwr&&flag(it->second,"hasTrophies")){
                         earned=static_cast<unsigned>(number(it->second,"earned",100000));
                         total=static_cast<unsigned>(number(it->second,"total",100000));
@@ -563,6 +606,82 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
             idx++;
         }
     }
+    // Zero-duplicate native game recovery from portable_catalog_snapshot.json
+    Json portable_trophies=Json::array();
+    if(has_portable){
+        for(const auto& pg:portable_store["games"]){
+            if(!pg.is_object())continue;
+            auto tid=field(pg,"originalTitleId",9);
+            if(!real_game_id(tid)||settings.hidden.contains(tid)||out.games.contains(tid))continue;
+            out.games.insert(tid);
+            const auto ptitle=field(pg,"title",120);
+            out.game_titles.emplace(tid,ptitle.empty()?tid:ptitle);
+            auto pnpwr=field(pg,"npCommId",12);
+            if(!is_npwr_sv(pnpwr))pnpwr.clear();
+            if(!pnpwr.empty())real_npwrs.insert(pnpwr);
+            out.bindings.emplace(tid,pnpwr);
+            double mins=(pg.contains("minutes")&&pg["minutes"].is_number())?number(pg,"minutes",6000000):0;
+            bool overridden=false;
+            if(overrides.contains(tid)&&overrides[tid].is_object()&&overrides[tid].contains("minutes")&&overrides[tid]["minutes"].is_number_integer()){
+                const auto ov=overrides[tid]["minutes"].get<std::int64_t>();
+                if(ov>=0&&ov<=6000000){mins=static_cast<double>(ov);overridden=true;}
+            }
+            unsigned earned=0,total=0,unknown=0,hidden_count=0;
+            bool trophies_known=false,platinum=false;
+            Json trophy_counts=Json::object();
+            if(pg.contains("trophySummary")&&pg["trophySummary"].is_object()){
+                const auto& ts=pg["trophySummary"];
+                earned=static_cast<unsigned>(number(ts,"earned",100000));
+                total=static_cast<unsigned>(number(ts,"total",100000));
+                unknown=static_cast<unsigned>(number(ts,"unknownTrophies",100000));
+                hidden_count=static_cast<unsigned>(number(ts,"hiddenCount",100000));
+                trophies_known=flag(ts,"trophiesKnown",total>0&&unknown==0);
+                platinum=flag(ts,"platinumEarned",number(ts,"platinum",100000)>0);
+                trophy_counts={{"platinum",number(ts,"platinum",100000)},{"gold",number(ts,"gold",100000)},
+                    {"silver",number(ts,"silver",100000)},{"bronze",number(ts,"bronze",100000)}};
+            }
+            auto tkey=tid;
+            auto tf=field(pg,"trophyFile",80);
+            if(tf.starts_with("portable_trophies/")&&tf.ends_with(".json"))tkey=tf.substr(18,tf.size()-23);
+            else if(!pnpwr.empty())tkey=pnpwr;
+            auto pt_raw=read_portable_trophies_json(tkey);
+            if(pt_raw.empty()&&tkey!=tid)pt_raw=read_portable_trophies_json(tid);
+            if(!pt_raw.empty()){
+                auto pt=Json::parse(pt_raw,nullptr,false);
+                if(pt.is_object()&&pt.contains("trophies")&&pt["trophies"].is_array()){
+                    unsigned tidx=0;
+                    for(const auto& tr:pt["trophies"]){
+                        if(!tr.is_object())continue;
+                        auto grade=field(tr,"grade",16);if(grade.empty())grade=field(tr,"tier",16);
+                        if(grade!="platinum"&&grade!="gold"&&grade!="silver"&&grade!="bronze")grade="bronze";
+                        const bool unl=flag(tr,"unlocked",flag(tr,"earned"));
+                        const bool hid=flag(tr,"hidden");
+                        char idbuf[32]{};std::snprintf(idbuf,sizeof idbuf,"%s-%04u",tid.c_str(),tidx++);
+                        auto tname=field(tr,"name",200);if(tname.empty())tname=field(tr,"title",200);
+                        auto tdet=field(tr,"detail",1000);if(tdet.empty())tdet=field(tr,"description",1000);
+                        auto twhen=field(tr,"unlockTimestamp",40);if(twhen.empty())twhen=field(tr,"earnedAt",40);
+                        Json trow={{"id",std::string(idbuf)},{"gameId",tid},{"tier",grade},{"title",tname},
+                            {"description",tdet},{"earned",unl},{"stateKnown",true},{"hidden",hid}};
+                        if(unl&&!twhen.empty())trow["earnedAt"]=twhen;
+                        portable_trophies.push_back(std::move(trow));
+                    }
+                }
+            }
+            const auto pplat=field(pg,"platform",4);
+            Json item={{"id",tid},{"title",ptitle.empty()?tid:ptitle},
+                {"titleEditable",false},{"portableSnapshot",true},
+                {"genre",field(pg,"genre",60)},{"description",field(pg,"description",1200)},
+                {"art","/api/cover/"+tid},{"hours",mins/60.0},{"systemMinutes",mins},
+                {"playtimeOverridden",overridden},{"timeKnown",mins>0},
+                {"earned",earned},{"total",total},{"trophiesKnown",trophies_known},
+                {"unknownTrophies",unknown},{"hiddenCount",hidden_count},
+                {"hasTrophies",total>0},{"platinum",platinum},
+                {"platform",pplat=="PS4"?"PS4":(tid.starts_with("CUSA")?"PS4":"PS5")},
+                {"lastPlayed",field(pg,"lastPlayed",40)}};
+            if(!trophy_counts.empty())item["trophyCounts"]=std::move(trophy_counts);
+            out.view["games"].push_back(std::move(item));
+        }
+    }
     auto push_trophy=[&](const Json& t){
         auto title=field(t,"gameId",9),id=field(t,"id",32),tier=field(t,"tier",10);
         if(!out.games.contains(title)||id.size()!=14||!id.starts_with(title+"-")
@@ -584,6 +703,7 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
         push_trophy(t);
     }
     for(const auto& t:live_custom_trophies)push_trophy(t);
+    for(const auto& t:portable_trophies)push_trophy(t);
     for(auto& game:out.view["games"]){
         auto id=field(game,"id",9);
         if(!flag(game,"platinum")){
@@ -665,7 +785,7 @@ struct CatalogCache {
                 if(is_npwr_sv(n))linked_npwrs.push_back(n);
             }
         }
-        const auto next=base_rev+"|"+custom_games_revision()+"|"+playtime_overrides_revision()+"|"+ps4_progress_revision()+"|"+web_trophy_state_stamp(roots,profile,linked_npwrs);
+        const auto next=base_rev+"|"+custom_games_revision()+"|"+playtime_overrides_revision()+"|"+ps4_progress_revision()+"|"+portable_catalog_revision()+"|"+web_trophy_state_stamp(roots,profile,linked_npwrs);
         if(ready&&next==revision&&settings.hidden==hidden)return true;
         auto fresh=make_catalog(roots,profile,settings);if(!fresh.ready)return false;
         value=std::move(fresh);revision=next;hidden=settings.hidden;
@@ -727,6 +847,10 @@ void image_reply(int fd,const Request& req,const Roots& roots,unsigned profile,c
         if(source.bytes.empty()&&art.kind=="cover"){
             OriginalImage saved;
             if(cached_artwork(profile,"cover",art.key,saved,original_image_pixels*4))source={"bmp",bmp(saved,512)};
+            else{
+                std::vector<unsigned char> pbytes;std::string pfmt,prev;
+                if(read_portable_cover(art.key,pbytes,pfmt,prev)&&!pbytes.empty())source={std::move(pfmt),std::move(pbytes)};
+            }
         }
         if(source.format=="jxr"||source.bytes.size()>256*1024){
             OriginalImage pixels;bool decoded=false;
@@ -1000,6 +1124,181 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     if(req.path=="/api/backup/export"&&req.method=="GET"){
         std::vector<BackupFileEntry> files;
         if(!collect_backup_files(profile,files)){reply(fd,"500 Internal Server Error");return;}
+        std::size_t running_bytes=0;
+        for(const auto& f:files)running_bytes+=f.bytes.size();
+        constexpr std::size_t max_bundle_bytes=60*1024*1024;
+        constexpr std::size_t max_cover_bytes=256*1024;
+        constexpr std::size_t max_covers_total=34*1024*1024;
+        std::size_t covers_total=0;
+        unsigned native_count=0,custom_count=0,trophy_snap_count=0,cover_count=0;
+        bool has_prefs=false,has_wrapped=false;
+        for(const auto& f:files){
+            if(f.path=="preferences.json"||f.path=="profile_preferences.json")has_prefs=true;
+            if(f.path=="wrapped_profile.json"||f.path.starts_with("wrapped_avatar."))has_wrapped=true;
+            if(f.path.starts_with("custom_covers/"))++cover_count;
+            if(f.path=="custom_games.json"){
+                auto cj=Json::parse(f.bytes.begin(),f.bytes.end(),nullptr,false);
+                if(cj.is_object()&&cj.contains("games")&&cj["games"].is_array())custom_count=static_cast<unsigned>(cj["games"].size());
+            }
+        }
+        auto push_entry=[&](std::string path,std::vector<unsigned char> bytes)->bool{
+            if(bytes.empty()||bytes.size()>4*1024*1024||running_bytes+bytes.size()>max_bundle_bytes)return false;
+            running_bytes+=bytes.size();
+            files.push_back({std::move(path),std::move(bytes)});
+            return true;
+        };
+        auto pack_cover=[&](const std::string& tid)->std::string{
+            if(covers_total>=max_covers_total||running_bytes+max_cover_bytes>max_bundle_bytes)return {};
+            std::atomic<bool> cancel{false};
+            auto src=read_original_source(roots,profile,{"cover",tid},cancel,800);
+            std::string ext;
+            std::vector<unsigned char> out_bytes;
+            if(!src.bytes.empty()&&(src.format=="jpg"||src.format=="jpeg"||src.format=="png"||src.format=="webp")&&src.bytes.size()<=max_cover_bytes){
+                ext=(src.format=="jpeg")?"jpg":src.format;
+                out_bytes=std::move(src.bytes);
+            }else{
+                OriginalImage img;
+                bool ok=false;
+                if(!src.bytes.empty()&&src.format!="jxr")ok=original_raster(src.bytes,img);
+                if(!ok)ok=cached_artwork(profile,"cover",tid,img,original_image_pixels*4);
+                if(ok&&img.width>0&&img.height>0){
+                    constexpr unsigned max_side=192;
+                    unsigned w=img.width,h=img.height;
+                    if(std::max(w,h)>max_side){
+                        const unsigned side=std::max(w,h);
+                        w=std::max(1u,w*max_side/side);
+                        h=std::max(1u,h*max_side/side);
+                    }
+                    OriginalImage thumb;thumb.width=w;thumb.height=h;thumb.opaque=true;thumb.argb.resize(std::size_t(w)*h);
+                    for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+                        thumb.argb[std::size_t(y)*w+x]=img.argb[std::size_t(y*img.height/h)*img.width+(x*img.width/w)];
+                    }
+                    std::vector<unsigned char> png;
+                    png.reserve(static_cast<std::size_t>(web_png_size(thumb)));
+                    if(write_web_png(thumb,[&](const void* p,std::size_t n){
+                        if(png.size()+n>max_cover_bytes)return false;
+                        const auto* cp=static_cast<const unsigned char*>(p);
+                        png.insert(png.end(),cp,cp+n);
+                        return true;
+                    })){
+                        ext="png";
+                        out_bytes=std::move(png);
+                    }
+                }
+            }
+            if(out_bytes.empty()||ext.empty()||covers_total+out_bytes.size()>max_covers_total)return {};
+            const std::string path="portable_covers/"+tid+"."+ext;
+            if(!push_entry(path,std::move(out_bytes)))return {};
+            covers_total+=files.back().bytes.size();
+            ++cover_count;
+            return path;
+        };
+        std::set<std::string> saved_trophy_keys;
+        auto save_trophy_snapshot=[&](const std::string& safe_key,const Json& game_summary,const Json& trophy_list)->std::string{
+            if(safe_key.empty()||!trophy_list.is_array()||trophy_list.empty())return {};
+            const std::string path="portable_trophies/"+safe_key+".json";
+            if(saved_trophy_keys.contains(safe_key))return path;
+            Json normalized=Json::array();
+            for(const auto& tr:trophy_list){
+                if(!tr.is_object())continue;
+                Json row={
+                    {"id",field(tr,"id",32)},
+                    {"name",field(tr,"title",200)},
+                    {"detail",field(tr,"description",1000)},
+                    {"grade",field(tr,"tier",16)},
+                    {"unlocked",flag(tr,"earned")&&flag(tr,"stateKnown",true)},
+                    {"hidden",flag(tr,"hidden")}
+                };
+                const auto when=field(tr,"earnedAt",40);
+                if(!when.empty())row["unlockTimestamp"]=when;
+                normalized.push_back(std::move(row));
+            }
+            if(normalized.empty())return {};
+            auto dump=Json{{"schemaVersion",2},{"summary",game_summary},{"trophies",std::move(normalized)}}.dump(-1,' ',false,Json::error_handler_t::replace);
+            if(dump.size()>1024*1024)return {};
+            std::vector<unsigned char> bytes(dump.begin(),dump.end());
+            if(!push_entry(path,std::move(bytes)))return {};
+            saved_trophy_keys.insert(safe_key);
+            ++trophy_snap_count;
+            return path;
+        };
+        // Build portable_catalog_snapshot.json from the live catalog view
+        auto live_cfg=config(profile);
+        auto live_cat=make_catalog(roots,profile,live_cfg);
+        if(live_cat.ready&&live_cat.view.is_object()&&live_cat.view.contains("games")&&live_cat.view["games"].is_array()){
+            std::map<std::string,Json> trophies_by_game;
+            if(live_cat.view.contains("trophies")&&live_cat.view["trophies"].is_array()){
+                for(const auto& tr:live_cat.view["trophies"]){
+                    auto gid=field(tr,"gameId",9);
+                    if(!gid.empty())trophies_by_game[gid].push_back(tr);
+                }
+            }
+            Json snap_games=Json::array();
+            for(const auto& g:live_cat.view["games"]){
+                auto gid=field(g,"id",9);
+                const bool is_custom=flag(g,"custom");
+                const unsigned earned=static_cast<unsigned>(number(g,"earned",100000));
+                const unsigned total=static_cast<unsigned>(number(g,"total",100000));
+                const unsigned pct=total>0?static_cast<unsigned>((earned*100u)/total):0u;
+                const Json tc=(g.contains("trophyCounts")&&g["trophyCounts"].is_object())?g["trophyCounts"]:Json::object();
+                Json tsum={
+                    {"platinum",number(tc,"platinum",100000)},
+                    {"gold",number(tc,"gold",100000)},
+                    {"silver",number(tc,"silver",100000)},
+                    {"bronze",number(tc,"bronze",100000)},
+                    {"earned",earned},
+                    {"total",total},
+                    {"progressPercent",pct},
+                    {"platinumEarned",flag(g,"platinum")},
+                    {"trophiesKnown",flag(g,"trophiesKnown",total>0)},
+                    {"unknownTrophies",number(g,"unknownTrophies",100000)},
+                    {"hiddenCount",number(g,"hiddenCount",100000)}
+                };
+                if(is_custom){
+                    auto npwr=field(g,"linked_npwr",12);
+                    if(!npwr.empty()&&trophies_by_game.contains(gid)){
+                        (void)save_trophy_snapshot(npwr,tsum,trophies_by_game[gid]);
+                    }
+                    continue;
+                }
+                if(!real_game_id(gid))continue;
+                std::string npwr;
+                if(auto it=live_cat.bindings.find(gid);it!=live_cat.bindings.end())npwr=it->second;
+                std::string tkey=!npwr.empty()?npwr:gid;
+                std::string tfile;
+                if(trophies_by_game.contains(gid)){
+                    tfile=save_trophy_snapshot(tkey,tsum,trophies_by_game[gid]);
+                }else if(!npwr.empty()&&!roots.states.empty()&&!roots.definitions.empty()){
+                    auto fetched=Json::parse(web_linked_trophies(roots,profile,npwr,gid),nullptr,false);
+                    if(fetched.is_object()&&fetched.contains("trophies")&&fetched["trophies"].is_array()){
+                        tfile=save_trophy_snapshot(tkey,tsum,fetched["trophies"]);
+                    }
+                }
+                std::string cfile=pack_cover(gid);
+                const std::int64_t mins=static_cast<std::int64_t>(std::max(0.0,number(g,"hours",1e6)*60.0));
+                Json sitem={
+                    {"title",field(g,"title",120)},
+                    {"platform",field(g,"platform",4)},
+                    {"originalTitleId",gid},
+                    {"npCommId",npwr},
+                    {"minutes",mins},
+                    {"lastPlayed",field(g,"lastPlayed",40)},
+                    {"genre",field(g,"genre",60)},
+                    {"description",field(g,"description",400)},
+                    {"trophySummary",std::move(tsum)}
+                };
+                if(!cfile.empty())sitem["coverFile"]=cfile;
+                if(!tfile.empty())sitem["trophyFile"]=tfile;
+                snap_games.push_back(std::move(sitem));
+                ++native_count;
+            }
+            if(!snap_games.empty()){
+                auto sdump=Json{{"schemaVersion",2},{"games",std::move(snap_games)}}.dump(-1,' ',false,Json::error_handler_t::replace);
+                if(sdump.size()<=2*1024*1024){
+                    (void)push_entry("portable_catalog_snapshot.json",std::vector<unsigned char>(sdump.begin(),sdump.end()));
+                }
+            }
+        }
         auto sha_hex=[](const unsigned char* data,std::size_t n){
             SHA256_CTX ctx;unsigned char h[32];sha256_init(&ctx);sha256_update(&ctx,data,n);sha256_final(&ctx,h);return hex_bytes(h,32);
         };
@@ -1009,10 +1308,24 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
         }
         const auto now_t=std::time(nullptr);struct tm gmt{};gmtime_r(&now_t,&gmt);
         char date_str[16]{};if(!std::strftime(date_str,sizeof date_str,"%Y-%m-%d",&gmt))std::memcpy(date_str,"backup",7);
-        const std::string manifest=Json{{"format",1},{"createdAt",std::string(date_str)},{"files",std::move(manifest_files)}}.dump(-1,' ',false,Json::error_handler_t::replace);
+        const std::string manifest=Json{
+            {"format",2},
+            {"app","Play Hub"},
+            {"author","flamer"},
+            {"createdAt",std::string(date_str)},
+            {"summary",{
+                {"nativeGames",native_count},
+                {"customGames",custom_count},
+                {"trophySnapshots",trophy_snap_count},
+                {"covers",cover_count},
+                {"hasPreferences",has_prefs},
+                {"hasWrappedProfile",has_wrapped}
+            }},
+            {"files",std::move(manifest_files)}
+        }.dump(-1,' ',false,Json::error_handler_t::replace);
         std::uint64_t total_len=8+4+4+manifest.size()+32;
         for(const auto& f:files)total_len+=f.bytes.size();
-        const std::string extra="Content-Disposition: attachment; filename=\"trofy-backup-"+std::string(date_str)+".tbak\"\r\n"+state.renew_cookie(req.header("cookie"));
+        const std::string extra="Content-Disposition: attachment; filename=\"playhub-backup-"+std::string(date_str)+".phbak\"\r\n"+state.renew_cookie(req.header("cookie"));
         if(!response_head(fd,"200 OK","application/octet-stream",total_len,extra))return;
         SHA256_CTX total_hash;sha256_init(&total_hash);
         const auto write_part=[&](const void* ptr,std::size_t n){
@@ -1020,7 +1333,7 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
             return transmit(fd,ptr,n,Clock::now()+30s);
         };
         const char magic[8]={'T','R','O','F','Y','B','A','K'};
-        const std::uint32_t ver=1;
+        const std::uint32_t ver=2;
         const std::uint32_t mlen=static_cast<std::uint32_t>(manifest.size());
         unsigned char header_buf[16];
         std::memcpy(header_buf,magic,8);
@@ -1047,7 +1360,7 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
         };
         const std::uint32_t ver=read_le32(8);
         const std::uint32_t mlen=read_le32(12);
-        if(ver!=1||mlen==0||mlen>1024*1024||16+std::size_t(mlen)+32>raw.size()){
+        if((ver!=1&&ver!=2)||mlen==0||mlen>1024*1024||16+std::size_t(mlen)+32>raw.size()){
             reply(fd,"400 Bad Request","{\"error\":\"Invalid backup manifest bounds\"}","application/json",cookie_hdr);return;
         }
         // Verify trailing whole-bundle SHA-256 before parsing/modifying disk.
@@ -1059,7 +1372,7 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
             reply(fd,"400 Bad Request","{\"error\":\"Backup integrity check failed\"}","application/json",cookie_hdr);return;
         }
         auto manifest=Json::parse(raw.data()+16,raw.data()+16+mlen,nullptr,false);
-        if(!manifest.is_object()||!manifest.contains("files")||!manifest["files"].is_array()||manifest["files"].size()>2048){
+        if(!manifest.is_object()||!manifest.contains("files")||!manifest["files"].is_array()||manifest["files"].size()>4096){
             reply(fd,"400 Bad Request","{\"error\":\"Invalid backup manifest\"}","application/json",cookie_hdr);return;
         }
         std::vector<BackupFileEntry> entries;

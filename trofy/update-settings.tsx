@@ -36,10 +36,10 @@ export function UpdateSettings({ p, appUpdate, onRequestApply }: { p: Colors; ap
     titleText = "Atualização indisponível nesta sessão.";
   } else if (applying) {
     statusIcon = "clock";
-    titleText = "Aplicando atualização e fechando o Trofy…";
+    titleText = "Aplicando atualização e fechando o Play Hub…";
   } else if (applied) {
     statusIcon = "check";
-    titleText = "Atualização aplicada. Reabra o Trofy pelo menu do console.";
+    titleText = "Atualização aplicada. Reabra o Play Hub pelo menu do console.";
   } else if (downloading) {
     statusIcon = "download";
     titleText = `Baixando atualização… ${pct}%`;
@@ -65,7 +65,7 @@ export function UpdateSettings({ p, appUpdate, onRequestApply }: { p: Colors; ap
   const actionLabel = downloading
     ? "Cancelar download"
     : ready
-      ? "Aplicar e fechar Trofy"
+      ? "Aplicar e fechar Play Hub"
       : "Baixar atualização";
 
   const onAction = () => {
@@ -118,7 +118,7 @@ export function UpdateSettings({ p, appUpdate, onRequestApply }: { p: Colors; ap
     <>
       <Label size={27} bold color={p.ink}>Atualização</Label>
       <Label size={15} color={p.muted} style={{ marginTop: 4 }}>
-        Verifique e baixe novas versões do Trofy.
+        Verifique e baixe novas versões do Play Hub.
       </Label>
 
       <Panel x={0} y={72} w={444} h={500} p={p}>

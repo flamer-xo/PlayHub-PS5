@@ -37,7 +37,7 @@ export function recordDiagnostic(code: string, operation: string, data: Record<s
   snapshot = { ...snapshot, events: [...snapshot.events.slice(-199), {at: new Date().toISOString(), code: sanitizeDiagnostic(code), operation: sanitizeDiagnostic(operation), details}] };
   publish();
 }
-export function diagnosticsText() { return JSON.stringify({ app: "Trofy Web", events: snapshot.events }, null, 2); }
+export function diagnosticsText() { return JSON.stringify({ app: "Play Hub Web", events: snapshot.events }, null, 2); }
 export async function observedFetch(url: string, init: RequestInit = {}, operation = "request") {
   const start = performance.now();
   try {

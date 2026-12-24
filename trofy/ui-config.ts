@@ -67,7 +67,7 @@ export interface UiLayoutConfig {
 export const uiLayouts: readonly UiLayoutConfig[] = [
   {
     id: "classic",
-    name: "Trofy Classic",
+    name: "Play Hub Classic",
     shortName: "Classic",
     subtitle: "Split-hero Home · 4-col grid",
     libraryMode: "grid",

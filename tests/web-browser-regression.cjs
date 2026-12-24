@@ -149,7 +149,7 @@ const delay=ms=>new Promise(done=>setTimeout(done,ms));
   assert.equal(await page.locator('.diagnostics-events li').count(),0);
   await page.reload();await page.getByRole('button',{name:'Enable diagnostics',exact:true}).waitFor();
   await page.getByRole('button',{name:'Enable diagnostics',exact:true}).click();
-  assert.ok((await page.locator('.web-footer').innerText()).includes('Made with 💛 eudanh'));
+  assert.ok((await page.locator('.web-footer').innerText()).includes('Made with 💛 flamer'));
   for(const language of ['en','pt-BR','es','fr','ko','zh-CN','ja']){
    await page.evaluate(language=>localStorage.setItem('trofy-web-language',language),language);
    await page.reload();await page.locator('.diagnostics-page').waitFor();

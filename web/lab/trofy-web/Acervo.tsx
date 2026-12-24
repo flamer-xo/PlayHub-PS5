@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { games, captures, type Capture, type Game, type WebTrophy } from "./catalog";
 import { demoTrophies, withDemoTrophyCounts } from "./demo-trophies.mjs";
-import logo from "../../../docs/images/trofy-logo.png";
+import { PlayHubMark } from "./PlayHubMark";
 import "./acervo.css";
 
 type Catalog = { games: Game[]; captures: Capture[]; trophies: WebTrophy[]; demo?: boolean };
@@ -53,7 +53,7 @@ function Acervo({data}:{data:Catalog}) {
     [data.games.length,"Jogos"], [known.length?num.format(known.reduce((n,g)=>n+g.hours,0))+" h":"—","Jogadas"],
     [data.games.reduce((n,g)=>n+g.earned,0),"Troféus"], [data.captures.length,"Mídias"]
   ];
-  return <><header><a className="mark" href="#colecao"><img src={logo} alt=""/>Trofy <span>Web <em>Beta</em></span></a>
+  return <><header><a className="mark" href="#colecao"><PlayHubMark size={28} />Play Hub <span>Web</span></a>
     {data.demo&&<small>Demonstração</small>}<button aria-label="Alternar tema" onClick={()=>setDark(!dark)}>{dark?"☀":"◐"}</button></header>
     <main>{(!page||page==="colecao")&&<>
       <div className="collection-title"><h1>Minha coleção</h1><a href="#jogos">Biblioteca ↗</a></div>

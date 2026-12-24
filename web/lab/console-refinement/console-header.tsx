@@ -35,11 +35,8 @@ export function ConsoleHeader({p,s,page,home,go,search,library,trophyGame}:{
  p:Colors;s:Snapshot;page:Page;home:boolean;go:(page:Page)=>void;search:()=>void;library?:boolean;trophyGame?:string;
 }){
   return <>
-    <Box x={36} y={20} w={190} h={62}>
-      <Label size={39} bold color={p.ink}>Trofy</Label>
-      <Box x={104} y={11} w={42} h={19} style={{borderWidth:1,borderColor:p.accent,borderRadius:5,alignItems:"center",justifyContent:"center"}}>
-        <Label translate={false} size={11} bold color={p.accent} style={{lineHeight:15}}>Beta</Label>
-      </Box>
+    <Box x={36} y={20} w={210} h={62}>
+      <Label translate={false} size={35} bold color={p.ink}>Play Hub</Label>
     </Box>
     <Box x={navStart(home)} y={25} w={home ? 970 : 1280} h={60}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>

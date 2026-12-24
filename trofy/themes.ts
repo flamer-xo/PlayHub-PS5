@@ -203,7 +203,7 @@ export const darkThemes: Record<ThemeId, ThemePalette> = {
   },
   frost: {
     id: "frost",
-    name: "Trofy Frost",
+    name: "Play Hub Frost",
     subtitle: "Balanced slate · classic TV",
     bg: "#10161E",
     card: "#18212C",
@@ -388,7 +388,7 @@ export const lightThemes: Record<ThemeId, ThemePalette> = {
   },
   frost: {
     id: "frost",
-    name: "Trofy Frost",
+    name: "Play Hub Frost",
     subtitle: "Balanced light · classic TV",
     bg: "#F4F6F8",
     card: "#FFFFFF",

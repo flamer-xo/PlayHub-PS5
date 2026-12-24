@@ -1,4 +1,4 @@
-// Trofy on-demand updater service. Reads/writes only /data/trofy/update and validated /data/homebrew targets.
+// Play Hub on-demand updater service. Reads/writes only /data/playhub/update and validated /data/homebrew targets.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -11,7 +11,7 @@ namespace trofy {
 #endif
 
 constexpr const char* default_update_manifest_url=
-    "https://github.com/flamer-xo/Trofy/releases/latest/download/Trofy-update.json";
+    "https://github.com/flamer-xo/PlayHub-PS5/releases/latest/download/PlayHub-update.json";
 
 struct SemVer {
     unsigned major=0,minor=0,patch=0;

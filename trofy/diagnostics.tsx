@@ -42,7 +42,7 @@ export function Diagnostics({ p, snapshot, close }: { p: Colors; snapshot: Snaps
   </Box>;
   return <Box w={1600} h={900} c={p.bg}>
     <Box x={52} y={32} w={1496}>
-      <Label size={30} bold color={p.ink}>Trofy · Diagnóstico de suporte</Label>
+      <Label size={30} bold color={p.ink}>Play Hub · Diagnóstico de suporte</Label>
       <Label size={18} color={p.muted} style={{marginTop:8}}>APP:{config.version} · TITLE:{config.titleId} · LANG:{language()} · REPORT:1 · {paused?"PAUSADO PARA FOTO":"ATUALIZA A CADA 1s"}</Label>
       <Label size={17} color={p.muted} style={{marginTop:7}}>Firmware e carregador: não identificados automaticamente. Informe-os junto da foto.</Label>
     </Box>

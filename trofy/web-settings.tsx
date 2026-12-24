@@ -219,7 +219,7 @@ export function WebSettings({p,onOpenPinEditor}:{p:Colors;onOpenPinEditor?:()=>v
     <Label size={16} color={p.muted} style={{marginTop:6}}>{status}</Label>
     <Label size={21} bold color={p.ink} style={{marginTop:26}}>PIN de acesso</Label>
     <Label translate={false} size={44} bold color={p.ink} style={{marginTop:2}}>{web?.pin??"—"}</Label>
-    <Label size={15} color={p.muted} style={{marginTop:4}}>{saving?"Salvando no perfil…":stored?"Este PIN permanece o mesmo ao reabrir o Trofy.":"Aguardando o armazenamento do perfil."}</Label>
+    <Label size={15} color={p.muted} style={{marginTop:4}}>{saving?"Salvando no perfil…":stored?"Este PIN permanece o mesmo ao reabrir o Play Hub.":"Aguardando o armazenamento do perfil."}</Label>
    </Box>
    <Box x={24} y={356} w={376} style={{gap:10}}>
     <View style={{borderRadius:12,borderWidth:2,borderColor:refreshFocused?"#082F6D":"transparent"}}>

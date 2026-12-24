@@ -121,7 +121,7 @@ function PairedApp() {
       await readCatalog(result,controller.signal);
       if(controller.signal.aborted)throw new Error("Catalog timed out");
       setUnavailable(false);
-    }catch{setError("Não foi possível conectar ao Trofy Web.");}
+    }catch{setError("Não foi possível conectar ao Play Hub Web.");}
     finally{window.clearTimeout(deadline);setChecking(false);setBusy(false);}
   }
   function renameGame(gameId: string, nextTitle: string) {

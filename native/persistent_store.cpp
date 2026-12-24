@@ -89,6 +89,72 @@ constexpr std::size_t custom_media_upload_limit=2*1024*1024,custom_covers_quota=
 constexpr unsigned custom_games_max=256;
 std::string disk_diagnostic="CACHE:UNINITIALIZED";
 struct FD {int value=-1;explicit FD(int v=-1):value(v){}~FD(){if(value>=0)close(value);}FD(const FD&)=delete;FD& operator=(const FD&)=delete;};
+void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::uint64_t& copied_bytes){
+    if(depth>4||copied_bytes>=512ULL*1024*1024)return;
+    FD scan_fd(dup(src_dir));
+    DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!dir)return;
+    scan_fd.value=-1;
+    std::vector<std::string> names;
+    while(auto e=readdir(dir)){
+        std::string n=e->d_name;
+        if(n=="."||n==".."||(depth==0&&n=="owner")||n.ends_with(".tmp"))continue;
+        if(names.size()<4096)names.push_back(std::move(n));
+    }
+    closedir(dir);
+    for(const auto& n:names){
+        if(copied_bytes>=512ULL*1024*1024)break;
+        struct stat st{};
+        if(fstatat(src_dir,n.c_str(),&st,AT_SYMLINK_NOFOLLOW))continue;
+        if(S_ISDIR(st.st_mode)){
+            if(mkdirat(dst_dir,n.c_str(),0700)&&errno!=EEXIST)continue;
+            FD ssub(openat(src_dir,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            FD dsub(openat(dst_dir,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(ssub.value>=0&&dsub.value>=0)copy_dir_readonly_locked(ssub.value,dsub.value,depth+1,copied_bytes);
+        }else if(S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>=0&&static_cast<std::uint64_t>(st.st_size)<=64ULL*1024*1024){
+            struct stat dst_st{};
+            if(!fstatat(dst_dir,n.c_str(),&dst_st,AT_SYMLINK_NOFOLLOW))continue;
+            FD sf(openat(src_dir,n.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC));
+            if(sf.value<0)continue;
+            std::string tmp=n+".tmp";
+            FD df(openat(dst_dir,tmp.c_str(),O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC,0600));
+            if(df.value<0)continue;
+            unsigned char buf[16384];
+            bool ok=true;
+            std::uint64_t file_bytes=0;
+            for(;;){
+                auto r=read(sf.value,buf,sizeof buf);
+                if(r==0)break;
+                if(r<0){ok=false;break;}
+                ssize_t off=0;
+                while(off<r){
+                    auto w=real_write(df.value,buf+off,static_cast<size_t>(r-off));
+                    if(w<=0){ok=false;break;}
+                    off+=w;
+                }
+                if(!ok)break;
+                file_bytes+=static_cast<std::uint64_t>(r);
+                if(copied_bytes+file_bytes>512ULL*1024*1024){ok=false;break;}
+            }
+            if(ok)ok=!fsync(df.value);
+            if(ok)ok=!renameat(dst_dir,tmp.c_str(),dst_dir,n.c_str());
+            if(ok){copied_bytes+=file_bytes;(void)fsync(dst_dir);}
+            else (void)unlinkat(dst_dir,tmp.c_str(),0);
+        }
+    }
+}
+void migrate_from_legacy_trofy_locked(int data_fd,int playhub_fd,bool newly_created){
+    if(!newly_created){
+        struct stat st_cg{},st_pref{};
+        const bool has_cg=fstatat(playhub_fd,"custom_games.json",&st_cg,AT_SYMLINK_NOFOLLOW)==0;
+        const bool has_pref=fstatat(playhub_fd,"preferences.json",&st_pref,AT_SYMLINK_NOFOLLOW)==0;
+        if(has_cg||has_pref)return;
+    }
+    FD legacy(openat(data_fd,"trofy",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(legacy.value<0)return;
+    std::uint64_t copied=0;
+    copy_dir_readonly_locked(legacy.value,playhub_fd,0,copied);
+}
 int global_root(bool create){
 #ifdef TROFY_STORE_TEST
     FD data(real_open(::trofy_store_test_root,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
@@ -96,13 +162,14 @@ int global_root(bool create){
     FD data(real_open("/data",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
 #endif
     if(data.value<0)return -1;
-    bool made=false;if(create){if(!mkdirat(data.value,"trofy",0700))made=true;else if(errno!=EEXIST)return -1;}
-    FD root(openat(data.value,"trofy",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));if(root.value<0)return -1;
+    bool made=false;if(create){if(!mkdirat(data.value,"playhub",0700))made=true;else if(errno!=EEXIST)return -1;}
+    FD root(openat(data.value,"playhub",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));if(root.value<0)return -1;
     constexpr char magic[]="TROFY-OWNED-STORE-1\n";
     if(made){FD marker(openat(root.value,"owner",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600));if(marker.value<0||real_write(marker.value,magic,sizeof magic-1)!=sizeof magic-1||fsync(marker.value))return -1;}
     FD marker(openat(root.value,"owner",O_RDONLY|O_NOFOLLOW|O_CLOEXEC));char check[sizeof magic]{};
     struct stat marker_stat{};
     if(marker.value<0||fstat(marker.value,&marker_stat)||!S_ISREG(marker_stat.st_mode)||marker_stat.st_nlink!=1||read(marker.value,check,sizeof check)!=sizeof magic-1||memcmp(check,magic,sizeof magic-1)){errno=EPERM;return -1;}
+    if(create)migrate_from_legacy_trofy_locked(data.value,root.value,made);
     int fd=root.value;root.value=-1;return fd;
 }
 int directory(unsigned profile,bool create){
@@ -446,6 +513,13 @@ int set_playtime_override(const std::string& id,std::int64_t minutes,bool reset,
     }
     return 400;
 }
+bool valid_portable_key(const std::string& k){
+    if(k.empty()||k.size()>32||k[0]=='.'||k[0]=='-')return false;
+    for(char c:k){
+        if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'))return false;
+    }
+    return true;
+}
 bool read_custom_media(const std::string& filename,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev){
     out_bytes.clear();out_format.clear();out_rev.clear();
     if(!valid_custom_image_name(filename))return false;
@@ -772,9 +846,9 @@ int write_ps4_import_temp(const unsigned char* bytes,std::size_t size,std::strin
     if(root.value<0)return 500;
     if(!write_fd_slot(root.value,".ps4_import_tmp.db",bytes,size,nullptr,0,disk_limit))return errno==ENOSPC?507:500;
 #ifdef TROFY_STORE_TEST
-    out_path=std::string(::trofy_store_test_root)+"/trofy/.ps4_import_tmp.db";
+    out_path=std::string(::trofy_store_test_root)+"/playhub/.ps4_import_tmp.db";
 #else
-    out_path="/data/trofy/.ps4_import_tmp.db";
+    out_path="/data/playhub/.ps4_import_tmp.db";
 #endif
     return 200;
 }
@@ -1003,19 +1077,37 @@ bool read_wrapped_avatar(std::vector<unsigned char>& out_bytes,std::string& out_
     }
     return false;
 }
+bool valid_portable_cover_name(const std::string& n){
+    auto dot=n.rfind('.');
+    if(dot==std::string::npos||dot==0||dot==n.size()-1)return false;
+    auto ext=n.substr(dot+1);
+    if(ext!="jpg"&&ext!="jpeg"&&ext!="png"&&ext!="webp")return false;
+    return valid_portable_key(n.substr(0,dot));
+}
 bool valid_backup_rel_path(const std::string& p){
     if(p.empty()||p.size()>140||p[0]=='/'||p[0]=='.'||p.find("..")!=std::string::npos||p.find('\\')!=std::string::npos)return false;
     if(p=="custom_games.json"||p=="playtime_overrides.json"||p=="ps4_trophy_progress.json"||p=="preferences.json"
        ||p=="wrapped_profile.json"||p=="wrapped_avatar.png"||p=="wrapped_avatar.jpg"
-       ||p=="profile_preferences.json")return true;
+       ||p=="profile_preferences.json"||p=="portable_catalog_snapshot.json")return true;
     if(p.starts_with("custom_covers/")){
         return valid_custom_image_name(p.substr(14));
+    }
+    if(p.starts_with("custom_backgrounds/")){
+        return valid_custom_image_name(p.substr(19));
     }
     if(p.starts_with("custom_gallery/")){
         auto rest=p.substr(15);
         auto slash=rest.find('/');
         if(slash!=9||rest.find('/',slash+1)!=std::string::npos)return false;
         return custom_catalog_title(rest.substr(0,9))&&valid_custom_image_name(rest.substr(10));
+    }
+    if(p.starts_with("portable_trophies/")){
+        auto name=p.substr(18);
+        if(!name.ends_with(".json"))return false;
+        return valid_portable_key(name.substr(0,name.size()-5));
+    }
+    if(p.starts_with("portable_covers/")){
+        return valid_portable_cover_name(p.substr(16));
     }
     return false;
 }
@@ -1025,7 +1117,7 @@ bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_fil
     FD root(global_root(false));
     if(root.value<0)return true;
     std::size_t total_bytes=0;
-    constexpr std::size_t max_total=60*1024*1024;
+    constexpr std::size_t max_total=56*1024*1024;
     auto push_from_dir=[&](int dir_fd,const std::string& disk_name,const std::string& archive_path,std::size_t max_sz){
         auto b=read_fd_slot(dir_fd,disk_name,max_sz);
         if(!b.empty()&&total_bytes+b.size()<=max_total){
@@ -1043,8 +1135,8 @@ bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_fil
         FD pdir(directory(profile,false));
         if(pdir.value>=0)push_from_dir(pdir.value,"preferences.json","profile_preferences.json",4096);
     }
-    {
-        FD cdir(openat(root.value,"custom_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    for(const char* img_dir:{"custom_covers","custom_backgrounds"}){
+        FD cdir(openat(root.value,img_dir,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
         if(cdir.value>=0){
             FD scan_fd(dup(cdir.value));
             DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
@@ -1057,7 +1149,7 @@ bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_fil
                 }
                 closedir(dir);
                 std::sort(names.begin(),names.end());
-                for(const auto& n:names)push_from_dir(cdir.value,n,"custom_covers/"+n,custom_media_disk_limit);
+                for(const auto& n:names)push_from_dir(cdir.value,n,std::string(img_dir)+"/"+n,custom_media_disk_limit);
             }
         }
     }
@@ -1100,8 +1192,8 @@ void save_safety_snapshot_locked(int root_fd){
     if(mkdirat(root_fd,".backup_snapshot",0700)&&errno!=EEXIST)return;
     FD snap(openat(root_fd,".backup_snapshot",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
     if(snap.value<0)return;
-    for(const char* name:{"custom_games.json","playtime_overrides.json","ps4_trophy_progress.json","preferences.json","wrapped_profile.json"}){
-        auto b=read_fd_slot(root_fd,name,custom_json_limit);
+    for(const char* name:{"custom_games.json","playtime_overrides.json","ps4_trophy_progress.json","preferences.json","wrapped_profile.json","portable_catalog_snapshot.json"}){
+        auto b=read_fd_slot(root_fd,name,2*1024*1024);
         if(!b.empty())(void)write_fd_slot(snap.value,name,b.data(),b.size(),nullptr,0,16*1024*1024);
     }
 }
@@ -1114,6 +1206,21 @@ void clear_dir_images_locked(int dir_fd){
     while(auto e=readdir(dir)){
         std::string n=e->d_name;
         if(n!="."&&n!=".."&&valid_custom_image_name(n))names.push_back(std::move(n));
+    }
+    closedir(dir);
+    for(const auto& n:names)(void)unlinkat(dir_fd,n.c_str(),0);
+}
+void clear_dir_matching_locked(int dir_fd,bool json_only){
+    FD scan_fd(dup(dir_fd));
+    DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!dir)return;
+    scan_fd.value=-1;
+    std::vector<std::string> names;
+    while(auto e=readdir(dir)){
+        std::string n=e->d_name;
+        if(n=="."||n=="..")continue;
+        const bool ok=json_only?(n.ends_with(".json")&&valid_portable_key(n.substr(0,n.size()-5))):valid_portable_cover_name(n);
+        if(ok)names.push_back(std::move(n));
     }
     closedir(dir);
     for(const auto& n:names)(void)unlinkat(dir_fd,n.c_str(),0);
@@ -1137,6 +1244,8 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
         if(mkdirat(root.value,"custom_covers",0700)&&errno!=EEXIST)return 500;
         FD cdir(openat(root.value,"custom_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
         if(cdir.value>=0)clear_dir_images_locked(cdir.value);
+        FD bdir(openat(root.value,"custom_backgrounds",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(bdir.value>=0)clear_dir_images_locked(bdir.value);
         FD gal(openat(root.value,"custom_gallery",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
         if(gal.value>=0){
             FD gscan(dup(gal.value));
@@ -1152,6 +1261,10 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
                 }
             }
         }
+        FD ptdir(openat(root.value,"portable_trophies",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(ptdir.value>=0)clear_dir_matching_locked(ptdir.value,true);
+        FD pcdir(openat(root.value,"portable_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(pcdir.value>=0)clear_dir_matching_locked(pcdir.value,false);
         (void)unlinkat(root.value,"wrapped_avatar.png",0);
         (void)unlinkat(root.value,"wrapped_avatar.jpg",0);
     }
@@ -1212,6 +1325,37 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
         }
     }
 
+    // 2c. portable_catalog_snapshot.json (v2 cross-PS5 native game snapshot)
+    if(auto* snf=find_file("portable_catalog_snapshot.json")){
+        auto incoming=CatalogJson::parse(snf->bytes.begin(),snf->bytes.end(),nullptr,false);
+        if(incoming.is_object()&&incoming.contains("games")&&incoming["games"].is_array()&&snf->bytes.size()<=2*1024*1024){
+            CatalogJson target={{"schemaVersion",2},{"updatedAt",now_iso_utc()},{"games",CatalogJson::array()}};
+            std::set<std::string> seen;
+            if(!replace_mode){
+                auto existing_bytes=read_fd_slot(root.value,"portable_catalog_snapshot.json",2*1024*1024);
+                auto cur=existing_bytes.empty()?CatalogJson{}:CatalogJson::parse(existing_bytes.begin(),existing_bytes.end(),nullptr,false);
+                if(cur.is_object()&&cur.contains("games")&&cur["games"].is_array()){
+                    for(const auto& item:cur["games"]){
+                        if(!item.is_object())continue;
+                        auto tid=item.value("originalTitleId",std::string{});
+                        if(real_catalog_title(tid)&&seen.insert(tid).second)target["games"].push_back(item);
+                    }
+                }
+            }
+            for(const auto& item:incoming["games"]){
+                if(!item.is_object()||target["games"].size()>=1024)continue;
+                auto tid=item.value("originalTitleId",std::string{});
+                if(!real_catalog_title(tid))continue;
+                if(!seen.insert(tid).second){++skipped_files;continue;}
+                target["games"].push_back(item);
+            }
+            auto dumped=target.dump(-1,' ',false,CatalogJson::error_handler_t::replace);
+            if(dumped.size()<=2*1024*1024&&write_fd_slot(root.value,"portable_catalog_snapshot.json",dumped.data(),dumped.size(),nullptr,0,disk_limit)){
+                ++restored_files;
+            }
+        }
+    }
+
     // 3. Global preferences.json (theme + themeMode + includeAllProfiles + UI layout/polish)
     if(auto* gf=find_file("preferences.json")){
         auto incoming=CatalogJson::parse(gf->bytes.begin(),gf->bytes.end(),nullptr,false);
@@ -1263,7 +1407,7 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
         }
     }
 
-    // 6. Media files (avatar, custom_covers/*, custom_gallery/<CUSTID>/*)
+    // 6. Media & portable snapshot files
     for(const auto& f:files){
         if(f.path=="wrapped_avatar.png"||f.path=="wrapped_avatar.jpg"){
             if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
@@ -1279,6 +1423,15 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
             struct stat st{};
             if(!replace_mode&&fstatat(cdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
             if(write_fd_slot(cdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,custom_covers_quota))++restored_files;
+        }else if(f.path.starts_with("custom_backgrounds/")){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            auto name=f.path.substr(19);
+            if(mkdirat(root.value,"custom_backgrounds",0700)&&errno!=EEXIST)continue;
+            FD bdir(openat(root.value,"custom_backgrounds",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(bdir.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(bdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(bdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,custom_covers_quota))++restored_files;
         }else if(f.path.starts_with("custom_gallery/")){
             if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
             auto rest=f.path.substr(15);
@@ -1293,6 +1446,26 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
             struct stat st{};
             if(!replace_mode&&fstatat(sub.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
             if(write_fd_slot(sub.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,64*1024*1024))++restored_files;
+        }else if(f.path.starts_with("portable_trophies/")){
+            if(f.bytes.size()>custom_json_limit)continue;
+            auto parsed=CatalogJson::parse(f.bytes.begin(),f.bytes.end(),nullptr,false);
+            if(!parsed.is_object())continue;
+            auto name=f.path.substr(18);
+            if(mkdirat(root.value,"portable_trophies",0700)&&errno!=EEXIST)continue;
+            FD tdir(openat(root.value,"portable_trophies",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(tdir.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(tdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(tdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,64*1024*1024))++restored_files;
+        }else if(f.path.starts_with("portable_covers/")){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            auto name=f.path.substr(16);
+            if(mkdirat(root.value,"portable_covers",0700)&&errno!=EEXIST)continue;
+            FD pcdir(openat(root.value,"portable_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(pcdir.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(pcdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(pcdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,64*1024*1024))++restored_files;
         }
     }
 
@@ -1305,6 +1478,50 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
     return 200;
 }
 #endif
+std::string load_portable_catalog_json(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    auto bytes=read_fd_slot(root.value,"portable_catalog_snapshot.json",2*1024*1024);
+    if(bytes.empty())return "{\"schemaVersion\":2,\"games\":[]}";
+    return std::string(bytes.begin(),bytes.end());
+}
+std::string portable_catalog_revision(){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return "absent";
+    struct stat st{};
+    if(fstatat(root.value,"portable_catalog_snapshot.json",&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||st.st_nlink!=1)return "absent";
+    return std::to_string(st.st_ino)+":"+std::to_string(st.st_size)+":"+std::to_string(st.st_mtim.tv_sec)+":"+std::to_string(st.st_mtim.tv_nsec);
+}
+std::string read_portable_trophies_json(const std::string& safe_key){
+    if(!valid_portable_key(safe_key))return {};
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return {};
+    FD tdir(openat(root.value,"portable_trophies",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(tdir.value<0)return {};
+    auto bytes=read_fd_slot(tdir.value,safe_key+".json",custom_json_limit);
+    if(bytes.empty())return {};
+    return std::string(bytes.begin(),bytes.end());
+}
+bool read_portable_cover(const std::string& title_id,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev){
+    out_bytes.clear();out_format.clear();out_rev.clear();
+    if(!valid_portable_key(title_id))return false;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD root(global_root(false));
+    if(root.value<0)return false;
+    FD cdir(openat(root.value,"portable_covers",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(cdir.value<0)return false;
+    for(const char* ext:{"jpg","jpeg","png","webp"}){
+        std::string rev;
+        auto b=read_fd_slot(cdir.value,title_id+"."+ext,custom_media_disk_limit,&rev);
+        if(!b.empty()){
+            auto fmt=detect_image_format(b.data(),b.size());
+            if(!fmt.empty()){out_bytes=std::move(b);out_format=std::move(fmt);out_rev=std::move(rev);return true;}
+        }
+    }
+    return false;
+}
 bool save_preferences(unsigned profile,const std::string& value){
     if(value.empty()||value.size()>4096)return false;
     auto j=CatalogJson::parse(value,nullptr,false);
@@ -1312,7 +1529,7 @@ bool save_preferences(unsigned profile,const std::string& value){
     std::lock_guard<std::mutex> lock(store_mutex);
     const bool ok=write_slot(profile,"preferences.json",value.data(),value.size());
     if(ok){
-        // Mirror shared display preferences to /data/trofy/preferences.json.
+        // Mirror shared display preferences to /data/playhub/preferences.json.
         FD root(global_root(true));
         if(root.value>=0){
             CatalogJson g={

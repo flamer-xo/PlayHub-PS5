@@ -23,10 +23,15 @@ def main(binary):
     (meta/'icon0.png').write_bytes(png_fixture())
     (meta/'pic0.png').write_bytes(png_fixture())
     before=source_hashes(root)
+    legacy=root/'own-data/trofy';legacy.mkdir()
+    (legacy/'custom_games.json').write_text('{"schemaVersion":1,"games":[]}')
+    (legacy/'owner').write_text('TROFY-OWNED-STORE-1\n')
     first=startup(binary,root)
     assert first['_store']=={'disk':True,'preferences':''}
-    own=root/'own-data/trofy';profile=own/'00000001'
+    own=root/'own-data/playhub';profile=own/'00000001'
     assert (own/'owner').read_text()=='TROFY-OWNED-STORE-1\n'
+    assert (own/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
+    assert (legacy/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
     assert (profile/'index.json').exists()
     body=b'{"theme":"night","sound":3}'
     assert preferences(binary,root,body)=={'stored':True}

@@ -444,7 +444,7 @@ export function CustomGamesManager({ live, onChanged, playtimeFormat = "human" }
     <section className="custom-panel" aria-label="Custom Games">
       <div className="custom-toolbar">
         <div>
-          <p className="eyebrow">Global storage · /data/trofy/</p>
+          <p className="eyebrow">Global storage · /data/playhub/</p>
           <h1>Custom Games</h1>
           <p className="custom-note">
             Stored globally in <code>custom_games.json</code> and <code>custom_covers/</code> (FTP-compatible). Covers resize to 512×512 and backgrounds to 1280×720. User screenshots can also live in <code>custom_gallery/&lt;CUSTID&gt;/</code>.
@@ -645,7 +645,7 @@ export function CustomGamesManager({ live, onChanged, playtimeFormat = "human" }
       )}
 
       {loading ? <p className="empty">Loading custom games…</p> : !slots.length ? (
-        <p className="empty">No custom games yet. Add one above or place entries in /data/trofy/custom_games.json.</p>
+        <p className="empty">No custom games yet. Add one above or place entries in /data/playhub/custom_games.json.</p>
       ) : (
         <div className="custom-list">
           {slots.map((slot, index) => {

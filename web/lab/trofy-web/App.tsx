@@ -11,7 +11,7 @@ import { WebLocale, WebLanguageSelect, useWebLanguage, useWebLocale, type WebLan
 import { TrophyBrowser, TrophyDetail, gameTrophiesLink, trophyLink } from "./TrophyPages";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ControllerRepeater, sampleController } from "../../controller";
-import logo from "../../../docs/images/trofy-logo.png";
+import { PlayHubMark } from "./PlayHubMark";
 import type { Capture, Game, WebTrophy } from "./catalog";
 import { getThemePalette, normalizeThemeId, normalizeThemeMode, tvThemes, type ThemeId, type ThemeMode } from "../../../trofy/themes";
 import {
@@ -55,7 +55,7 @@ export function Icon({ name }: { name: keyof typeof icons }) {
 }
 
 export function WebWordmark() {
-  return <span className="web-wordmark">Trofy<span className="web-edition"><span>Web</span><span className="web-beta">Beta</span></span></span>;
+  return <span className="web-wordmark">Play Hub<span className="web-edition"><span>Web</span></span></span>;
 }
 
 const pages = [
@@ -674,8 +674,8 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
 
   return <WebLocale.Provider value={{t, language}}>
     <header className={redesign ? "site-header" : "site-header app-header"}><div className="header-inner">
-      <a className="brand" href="#inicio" aria-label={redesign ? t("Trofy Web · Início") : t("Trofy Web Beta · Início")}><img src={logo} alt="" />{redesign
-        ? <span className="section-brand"><small>{demo ? t("Trofy Web · Demonstração") : "Trofy Web"}</small>{t(pages.find(item => item.id === page)?.label ?? "")}</span>
+      <a className="brand" href="#inicio" aria-label={t("Play Hub Web · Início")}><PlayHubMark size={38} />{redesign
+        ? <span className="section-brand"><small>{demo ? t("Play Hub Web · Demonstração") : "Play Hub Web"}</small>{t(pages.find(item => item.id === page)?.label ?? "")}</span>
         : <WebWordmark />}</a>
       <nav className="navigation" aria-label={t("Navegação principal")}>
         {pages.map(item => <a key={item.id} href={`#${item.id}`} aria-current={activeNav === item.id ? "page" : undefined} title={t(item.label)}><Icon name={item.icon} /><span className="nav-label-full">{t(item.label)}</span><span className="nav-label-short">{item.shortLabel}</span></a>)}
@@ -783,7 +783,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         {requestedGame && activeCaptures && (activeCaptures.status === "error" || (activeCaptures.next && activeCaptures.status === "ready"))
           && <button className="primary gallery-more" onClick={activeCaptures.loadMore}>{activeCaptures.status === "error" ? t("Tentar novamente") : t("Carregar mais mídias")}</button>}
       </div>}
-      <footer className="web-footer"><p>Made with <span aria-label="love">💛</span> <a href="https://github.com/eudanh" target="_blank" rel="noopener noreferrer">eudanh</a></p><p><a href="#diagnostico">{t("Diagnóstico web")}</a></p>
+      <footer className="web-footer"><p>Made with <span aria-label="love">💛</span> <a href="https://github.com/flamer-xo/PlayHub-PS5" target="_blank" rel="noopener noreferrer">flamer</a></p><p><a href="#diagnostico">{t("Diagnóstico web")}</a></p>
         {demo && <p>{t("Coleção e mídias fictícias para demonstração")}</p>}
       </footer>
     </main>

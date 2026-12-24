@@ -500,7 +500,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
       update({hiddenGames:[...preferences.hiddenGames,actions.id]});
       setIndex(remaining>0?Math.min(at,remaining-1):0);
       closeActions();
-     }}><Icon name="close" color={p.muted}/><Label color={p.ink}>Ocultar este jogo no Trofy</Label></Button>
+     }}><Icon name="close" color={p.muted}/><Label color={p.ink}>Ocultar este jogo no Play Hub</Label></Button>
      <Button p={p} onPress={closeActions}><Label color={p.muted}>Cancelar</Label></Button>
     </Box>
    </FocusScope></Box>:null}

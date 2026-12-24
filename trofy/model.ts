@@ -140,7 +140,7 @@ export function trophiesFor(game: Game): Trophy[] {
     id: `${game.id}-${i}`,
     gameId: game.id,
     title: names[i] ?? `Marco da jornada ${i + 1}`,
-    description: "Conquista ilustrativa para explorar a interface do Trofy.",
+    description: "Conquista ilustrativa para explorar a interface do Play Hub.",
     tier: i === 0 ? "platinum" : i < 4 ? "gold" : i < 13 ? "silver" : "bronze",
     earned: i === 0 ? game.earned === game.total : i <= game.earned,
   }));

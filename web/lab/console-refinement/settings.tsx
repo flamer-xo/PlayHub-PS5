@@ -46,7 +46,7 @@ export function Settings({p,diagnostics,games=[]}:{p:Colors;diagnostics:()=>void
   <Box x={292} y={60} w={998} h={585}>
   {section==="language"&&<Panel w={998} h={585} p={p}><Box x={26} y={22} w={946}>
    <Label size={27} bold color={p.ink}>Idioma</Label>
-   <Label size={16} color={p.muted} style={{marginTop:5}}>Escolha o idioma usado no Trofy.</Label>
+   <Label size={16} color={p.muted} style={{marginTop:5}}>Escolha o idioma usado no Play Hub.</Label>
    <View style={{marginTop:22}}>
     <SelectionRail p={p} vertical height={62} selected={"settings-language-"+preferences.language} choices={languages.map(([value,title])=>({
       id:"settings-language-"+value,label:title,width:946,activate:()=>update({language:value}),

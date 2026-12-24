@@ -75,9 +75,9 @@ const nav: { id: Page; label: string; icon: string }[] = [
   { id: "stats", label: "Estatísticas", icon: "chart" },
 ];
 export default function App() {
-  return <ExperienceProvider><InterfaceBoundary><TrofyApp /></InterfaceBoundary></ExperienceProvider>;
+  return <ExperienceProvider><InterfaceBoundary><PlayHub /></InterfaceBoundary></ExperienceProvider>;
 }
-function TrofyApp() {
+function PlayHub() {
   const {focus,focusedKey}=useFocus();
   const detailTabs=["Resumo","Troféus","Memórias"] as const;
   const [memoryEntry,setMemoryEntry]=useState<string|null>(null);
@@ -666,7 +666,7 @@ function TrofyApp() {
                   </View>
                   <Label size={24} bold color={p.ink} style={{ marginTop: 14 }}>Clima de Natal ativado</Label>
                   <Label size={16} color={p.muted} lines={3} style={{ marginTop: 10, lineHeight: 24 }}>
-                    Adicionamos neve caindo e o gorro de Papai Noel no Trofy. Se preferir o visual clássico, você pode desativar em Configurações → Interface.
+                    Adicionamos neve caindo e o gorro de Papai Noel no Play Hub. Se preferir o visual clássico, você pode desativar em Configurações → Interface.
                   </Label>
                 </View>
                 <View style={{ flexDirection: "row", gap: 12 }}>
@@ -757,9 +757,9 @@ function TrofyApp() {
                     </View>
                     <Label size={12} bold color={p.accent} style={{ letterSpacing: 1.4 }}>ATUALIZAÇÃO</Label>
                   </View>
-                  <Label size={24} bold color={p.ink} style={{ marginTop: 14 }}>Aplicar e fechar Trofy</Label>
+                  <Label size={24} bold color={p.ink} style={{ marginTop: 14 }}>Aplicar e fechar Play Hub</Label>
                   <Label size={16} color={p.muted} lines={4} style={{ marginTop: 10, lineHeight: 24 }}>
-                    O Trofy será fechado para instalar a atualização. Aguarde alguns segundos pela notificação do console antes de abrir novamente.
+                    O Play Hub será fechado para instalar a atualização. Aguarde alguns segundos pela notificação do console antes de abrir novamente.
                   </Label>
                 </View>
                 <View style={{ flexDirection: "row", gap: 12 }}>

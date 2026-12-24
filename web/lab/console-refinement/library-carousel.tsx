@@ -102,7 +102,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,index,setIndex,filter,
     <Box x={540} y={240} w={520} h={420} c={p.card} style={{padding:36,borderRadius:22}}><Label translate={false} size={27} bold color={p.ink} lines={2}>{actions.title}</Label><Label size={16} color={p.muted} style={{marginTop:10,marginBottom:24}}>Ações do jogo</Label>
      <Button p={p} focusKey="action-trophies" onPress={()=>{const g=actions;setActions(null);openTrophies(g);}}><Icon name="trophy" color={p.accent}/><Label color={p.ink}>Ver troféus</Label></Button>
      <Button p={p} focusKey="action-photo" onPress={()=>openPhoto(actions)}><Icon name="image" color={p.accent}/><Label color={p.ink}>Modo foto</Label></Button>
-     <Button p={p} focusKey="action-hide" onPress={()=>{update({hiddenGames:[...preferences.hiddenGames,actions.id]});setIndex(0);closeActions();}}><Icon name="close" color={p.muted}/><Label color={p.ink}>Ocultar este jogo no Trofy</Label></Button>
+     <Button p={p} focusKey="action-hide" onPress={()=>{update({hiddenGames:[...preferences.hiddenGames,actions.id]});setIndex(0);closeActions();}}><Icon name="close" color={p.muted}/><Label color={p.ink}>Ocultar este jogo no Play Hub</Label></Button>
      <Button p={p} onPress={closeActions}><Label color={p.muted}>Cancelar</Label></Button>
     </Box>
    </FocusScope></Box>:null}

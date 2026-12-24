@@ -6,7 +6,6 @@ import {Artwork,Box,Button,Icon,Label,Panel} from "./ui";
 import type {Colors} from "./ui";
 import {useExperience,cue,playTone,playSectionTone,setFeedbackVolume,useNavigationSound} from "./experience";
 import type {LanguagePreference} from "./i18n";
-import telegramQr from "./assets/telegram-trofyapp.png";
 import githubQr from "./assets/github-trofy.png";
 import config from "./app.json";
 import {WebSettings} from "./web-settings";
@@ -17,7 +16,7 @@ import {getThemePalette, themeList} from "./themes";
 import {LayoutWireframe} from "./layout-wireframe";
 import {cardRadius, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
-const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["telegram","Telegram","telegram"],["github","GitHub","github"]] as const;
+const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
 
 export function Settings({p,diagnostics,games=[],initialSection="language",appUpdate,onOpenPinEditor,onRequestApply}:{p:Colors;diagnostics:()=>void;games?:Game[];initialSection?:SettingsSection;appUpdate?:AppUpdateController;onOpenPinEditor?:()=>void;onRequestApply?:()=>void}){
@@ -58,7 +57,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
  const restoreKey=(id:string)=>`restore-${id}`;
  const hiddenPager=page>0?"settings-hidden-previous":count>1?"settings-hidden-next":undefined;
  const showUpdateAction=activeUpdate.status.state==="downloading"||activeUpdate.status.state==="ready"||(activeUpdate.supported&&activeUpdate.status.available&&activeUpdate.status.state!=="applying");
- const right={web:"settings-web-refresh",update:showUpdateAction?"settings-update-action":"settings-update-check",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",layout:`settings-layout-${preferences.uiLayout}`,hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",telegram:"settings-telegram",github:"settings-github"};
+ const right={web:"settings-web-refresh",update:showUpdateAction?"settings-update-action":"settings-update-check",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",layout:`settings-layout-${preferences.uiLayout}`,hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",github:"settings-github"};
  const lastVolumeStep=useRef(0);
  const stepVolume=(delta:number)=>{
   const now=Date.now();
@@ -98,7 +97,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
       render:(ink,active)=><View style={{width:216,flexDirection:"row",alignItems:"center",gap:10}}>
        <Icon name={icon} color={active?"#FFFFFF":p.muted}/><Label size={18} bold={active} color={ink} style={{flex:1}}>{title}</Label>
        {id==="update"&&(activeUpdate.status.available||activeUpdate.status.state==="ready")?<View style={{width:8,height:8,borderRadius:4,backgroundColor:active?"#FFFFFF":p.accent}}/>:null}
-       {active&&id!=="telegram"&&id!=="github"?<Icon name="right" size={16} color={ink}/>:null}
+       {active&&id!=="github"?<Icon name="right" size={16} color={ink}/>:null}
       </View>
     }))}/>
    </Box>
@@ -116,7 +115,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
    <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"flex-start"}}>
     <View>
      <Label size={27} bold color={p.ink}>Idioma</Label>
-     <Label size={15} color={p.muted} style={{marginTop:4}}>Escolha o idioma usado no Trofy.</Label>
+     <Label size={15} color={p.muted} style={{marginTop:4}}>Escolha o idioma usado no Play Hub.</Label>
     </View>
     <Button p={p} focusKey="settings-language-auto" label="Automático" onPress={()=>{playTone(cue.key);update({language:"auto"});}}
      nextFocusLeft="settings-language" nextFocusRight="settings-language-auto" nextFocusUp="settings-language-auto" nextFocusDown="settings-language-en"
@@ -290,7 +289,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
       <Label translate={false} size={14} color={p.muted} style={{marginTop:2}}>Pick one of 10 gaming layouts. Changes apply live across Home &amp; Library.</Label>
      </View>
      <View style={{paddingLeft:12,paddingRight:12,paddingTop:4,paddingBottom:4,borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:p.soft,borderWidth:1,borderColor:p.line}}>
-      <Label translate={false} size={13} bold color={p.accent}>{uiLayouts.find(l=>l.id===preferences.uiLayout)?.name??"Trofy Classic"}</Label>
+      <Label translate={false} size={13} bold color={p.accent}>{uiLayouts.find(l=>l.id===preferences.uiLayout)?.name??"Play Hub Classic"}</Label>
      </View>
     </View>
     <View style={{position:"relative",width:946,height:278,marginTop:14}}>
@@ -386,37 +385,14 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     </View>
    </Box>
   </Panel>}
-  {section==="telegram"&&<Panel w={998} h={585} p={p}>
-   <Box x={26} y={23} w={946}><Label size={30} bold color={p.ink}>Telegram</Label></Box>
-   <Panel x={24} y={77} w={414} h={484} p={p}>
-    <Box x={24} y={30} w={366}>
-     <View style={{width:52,height:52,backgroundColor:p.soft,borderRadius:12,alignItems:"center",justifyContent:"center"}}>
-      <Icon name="activity" size={25} color={p.accent}/>
-     </View>
-     <Label size={25} bold color={p.ink} style={{marginTop:22}}>Canal oficial do Trofy</Label>
-     <Label size={18} color={p.muted} style={{lineHeight:28,marginTop:12}}>Acompanhe novas versões, correções e novidades do projeto.</Label>
-     <Box y={237} w={366} h={1} c={p.line}/>
-     <Box y={264} w={366}>
-      <Label size={17} bold color={p.ink}>Como entrar</Label>
-      <Label size={16} color={p.muted} style={{lineHeight:24,marginTop:8}}>Aponte a câmera do celular para o QR Code ou busque pelo nome de usuário no Telegram.</Label>
-     </Box>
-    </Box>
-   </Panel>
-   <Panel x={454} y={77} w={520} h={484} p={p}>
-    <Box x={22} y={16} w={476}><Label size={20} bold color={p.ink} style={{textAlign:"center"}}>Acesso pelo celular</Label></Box>
-    <Box x={75} y={54} w={370} h={370} c="#FFFFFF" style={{borderRadius:14,overflow:"hidden"}}>
-     <Image source={telegramQr} resizeMode="contain" style={{width:370,height:370}}/>
-    </Box>
-    <Box x={22} y={434} w={476}><Label translate={false} size={24} bold color={p.accent} style={{textAlign:"center"}}>@TrofyApp</Label></Box>
-   </Panel>
-  </Panel>}
   {section==="github"&&<Panel w={998} h={585} p={p}>
    <Box x={26} y={23} w={946}><Label size={30} bold color={p.ink}>GitHub</Label></Box>
    <Panel x={24} y={77} w={414} h={484} p={p}>
     <Box x={24} y={30} w={366}>
-     <Label size={25} bold color={p.ink}>Trofy no GitHub</Label>
+     <Label size={25} bold color={p.ink}>Play Hub no GitHub</Label>
      <Label size={18} color={p.muted} style={{lineHeight:28,marginTop:12}}>Encontre o código-fonte, baixe novas versões e relate problemas.</Label>
-     <Label translate={false} size={16} bold color={p.accent} style={{marginTop:24}}>Fork: github.com/flamer-xo/Trofy</Label>
+     <Label translate={false} size={16} bold color={p.accent} style={{marginTop:24}}>flamer-xo/PlayHub-PS5</Label>
+     <Label size={15} color={p.muted} style={{marginTop:8}}>por flamer</Label>
     </Box>
    </Panel>
    <Panel x={454} y={77} w={520} h={484} p={p}>
@@ -424,7 +400,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
     <Box x={75} y={54} w={370} h={370} c="#FFFFFF" style={{borderRadius:14,overflow:"hidden"}}>
      <Image source={githubQr} resizeMode="contain" style={{width:370,height:370}}/>
     </Box>
-    <Box x={22} y={434} w={476}><Label translate={false} size={19} bold color={p.accent} style={{textAlign:"center"}}>github.com/eudanh/Trofy</Label></Box>
+    <Box x={22} y={434} w={476}><Label translate={false} size={18} bold color={p.accent} style={{textAlign:"center"}}>github.com/flamer-xo/PlayHub-PS5</Label></Box>
    </Panel>
   </Panel>}
   {section==="hidden"&&<Panel w={998} h={585} p={p}>
@@ -480,7 +456,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
       <View style={{flexDirection:"row",alignItems:"center",justifyContent:"flex-end",gap:5}}>
        <Label size={16} color={p.muted}>Desenvolvido com</Label>
        <Svg width={16} height={16} viewBox="0 0 24 24"><Path d="M12 21 3.8 13A5 5 0 0 1 12 7.5 5 5 0 0 1 20.2 13Z" fill="#F5B92E"/></Svg>
-       <Label size={16} color={p.muted}>por eudanh</Label>
+       <Label size={16} color={p.muted}>por flamer</Label>
       </View>
      </Box>
  </FocusScope>;

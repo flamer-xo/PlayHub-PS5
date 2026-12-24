@@ -8,6 +8,7 @@ import type { Snapshot } from "./startup";
 import { collectionMetrics } from "./home-data";
 import { useExperience } from "./experience";
 import { SantaHat } from "./seasonal-snow";
+import { PlayHubMark } from "./brand";
 
 export function CollectionMetrics({ s, p, width = 900 }: { s: Snapshot; p: Colors; width?: number }) {
   const { preferences } = useExperience();
@@ -51,11 +52,13 @@ export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,tro
 }){
   const { preferences } = useExperience();
   return <>
-    <Box x={36} y={20} w={190} h={62}>
-      <Label size={39} bold color={p.ink}>Trofy</Label>
-      <Box x={104} y={11} w={42} h={19} style={{borderWidth:1,borderColor:p.accent,borderRadius:5,alignItems:"center",justifyContent:"center"}}>
-        <Label translate={false} size={11} bold color={p.accent} style={{lineHeight:15}}>Beta</Label>
-      </Box>
+    <Box x={36} y={20} w={236} h={62}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+        <View style={{ width: 42, height: 42, borderRadius: 10, backgroundColor: "#0035A2", alignItems: "center", justifyContent: "center" }}>
+          <PlayHubMark size={32} />
+        </View>
+        <Label translate={false} size={34} bold color={p.ink} lines={1}>Play Hub</Label>
+      </View>
     </Box>
     {preferences.holidayTheme ? <SantaHat /> : null}
     <Box x={navStart(home)} y={25} w={home ? 970 : 1280} h={60}>

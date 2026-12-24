@@ -25,6 +25,10 @@ std::string load_ps4_progress_json();
 std::string ps4_progress_revision();
 int set_playtime_override(const std::string& id,std::int64_t minutes,bool reset,std::int64_t& out_minutes);
 bool read_custom_media(const std::string& filename,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev);
+std::string load_portable_catalog_json();
+std::string portable_catalog_revision();
+std::string read_portable_trophies_json(const std::string& safe_key);
+bool read_portable_cover(const std::string& title_id,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev);
 #ifdef TROFY_WEB_HELPER
 int web_profile_lease(unsigned profile);
 std::string cached_catalog_revision(unsigned profile);

@@ -7,7 +7,7 @@ for (let frame = 0; frame < 650; frame++) {
   NativeUI.tick(16);
   __ps5ReactFrame(16);
   NativeUI.commit();
-  if (frame === 0 && __case !== "render-error") check(textExists("Trofy"), "test observes the initial splash");
+  if (frame === 0 && __case !== "render-error") check(textExists("Play Hub"), "test observes the initial splash");
   if(frame===0&&__case!=="render-error")check(!__qa.animations.some(a=>a.duration===570),"logo stays static before ready");
   if (frame === 100 && __case === "slow-media") {
     check(!__qa.animations.some(a=>a.duration===570),"no ray animation while collecting");
@@ -77,7 +77,7 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
   const advance = () => { for (let i = 0; i < 20; i++) { NativeUI.tick(16); __ps5ReactFrame(16); NativeUI.commit(); } };
   __ps5ReactDispatch("touchpad"); advance();
   check(textExists("Configurações") && textExists("Jogos ocultos"), "final settings rendered natively");
-  check(textExists("por eudanh"),"eudanh byline appears in shared settings footer");
+  check(textExists("por flamer"),"flamer byline appears in shared settings footer");
   check(!textExists("Padrão")&&!textExists("Modo noturno")&&!textExists("12 momentos")&&!textExists("Aparência")&&!textExists("Estalo")&&!textExists("Pluma"), "fixed defaults have no controls or decorative labels");
   check([...__qa.nodes.values()].some(n=>/^v\d+\.\d+\.\d+$/.test(n.text??"")),"settings display the app version");
   check(!textExists("Pôster claro")&&!textExists("Pôster imersivo"),"photo model selection exists only in photo mode");
@@ -87,12 +87,10 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
    check(__qa.savedPreferences.length===1&&__qa.savedPreferences[0].theme==="blue"&&__qa.savedPreferences[0].sound===3&&__qa.savedPreferences[0].momentLimit===3&&__qa.savedPreferences[0].haptic===0&&__qa.savedPreferences[0].light===true&&__qa.savedPreferences[0].motion===true,"persisted settings hydrate before autosave");
    check(textExists("Alterações salvas nesta instalação"),"asynchronous save acknowledgment reaches settings");
   }
-  check(__ps5ReactFocus("settings-telegram"),"controller can focus Telegram");
-  for(let i=0;i<10;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}
-  check(textExists("@TrofyApp")&&[...__qa.nodes.values()].some(n=>n.imageName==="telegram-trofyapp"),"Telegram shows bundled QR and username");
+  check(!__ps5ReactFocus("settings-telegram")&&!textExists("Telegram"),"upstream Telegram tab removed from settings");
   check(__ps5ReactFocus("settings-github"),"controller can focus GitHub");
   advance();
-  check(textExists("por eudanh")&&!textExists("PS5 React")&&textExists("github.com/eudanh/Trofy")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the repository QR and eudanh byline");
+  check(textExists("por flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
   check(__ps5ReactFocus("settings-diagnostics"), "controller can focus diagnostics");
   __ps5ReactDispatch("confirm"); advance();
   check(textExists("IMAGENS / MEMÓRIA"), "diagnostic screen rendered natively");
@@ -166,7 +164,7 @@ if(__case==="hide-game"){
  const frames=()=>{for(let i=0;i<35;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  check(__ps5ReactFocus("nav-games"),"library reachable");__ps5ReactDispatch("confirm");frames();
  check(__ps5ReactFocus("library-cover-0"),"selected cover focused");__ps5ReactDispatch("square");frames();
- check(textExists("Ocultar este jogo no Trofy"),"square opens cover actions");
+ check(textExists("Ocultar este jogo no Play Hub"),"square opens cover actions");
  check(__ps5ReactFocus("action-photo"),"photo action reachable with controller");__ps5ReactDispatch("confirm");frames();
  check(textExists("Modo foto")&&textExists("Alterar modelo"),"photo mode is functional, not just a study");
  check(__ps5ReactFocus("photo-stage"),"photo mode controller anchor reachable");__ps5ReactDispatch("back");frames();
@@ -201,7 +199,7 @@ if(__case==='navigation'){
  check(__renderedPixel(645,75)===0x0864F7,'opening paints the underline under Home');
  __ps5ReactDispatch('l1');frames();check(hasFocus('nav-home'),'L1 at Home stays at the first tab');
  check(__ps5ReactFocus('nav-stats'),'stats reachable');__ps5ReactDispatch('confirm');frames();
- check(textExists('Beta'),'homebrew header carries the Beta badge');
+ check(!textExists('Beta')&&textExists('Play Hub'),'header shows Play Hub without Beta badge');
  __ps5ReactDispatch('r1');frames();check(hasFocus('nav-search')&&!textExists('Buscar na sua coleção'),'R1 reaches the magnifier');
  __ps5ReactDispatch('l1');frames();check(hasFocus('nav-stats'),'L1 from magnifier goes back to journey');
  __ps5ReactDispatch('r1');frames();__ps5ReactDispatch('r1');frames();check(hasFocus('nav-search'),'R1 at the magnifier stays at the last item');
@@ -449,7 +447,7 @@ if(__case==='photo-pending'){
  __ps5ReactDispatch('triangle');frames();check(!textExists('Ajuste vendo o pôster no lugar'),'do not commit framing against a temporary image');
  __qa.wallpaperResolved=true;frames();
  check(!!poster(),'cover appears only after wallpaper lookup reports unavailable');
- check(textExists('Compartilhe no X com #trofy'),'sharing hint appears in photo mode');
+ check(textExists('Compartilhe no X com #playhub'),'sharing hint appears in photo mode');
  __ps5ReactDispatch('back');frames();check(textExists('Sua biblioteca'),'photo mode returns to the library');
  for(const game of [0,1]){
   check(__ps5ReactFocus('library-cover-'+game),'game reachable on revisit');
@@ -523,7 +521,7 @@ if(__case==="update-ui"){
  check(textExists('Nova versão v0.3.48')&&textExists('128.0 MB'),'manual check shows new version, size, and candidate status');
  check(__ps5ReactFocus('settings-update-action'),'download button focusable');
  __ps5ReactDispatch('confirm');tickMs(2200);
- check(textExists('Atualização verificada e pronta para aplicar.')&&textExists('Aplicar e fechar Trofy'),'download promotes to ready apply state');
+ check(textExists('Atualização verificada e pronta para aplicar.')&&textExists('Aplicar e fechar Play Hub'),'download promotes to ready apply state');
  check(__ps5ReactFocus('settings-update-action'),'apply action stays focused seamlessly');
  __ps5ReactDispatch('confirm');tickMs(320);
  check(textExists('Aplicar agora')&&hasFocus('apply-popup-confirm'),'apply opens pre-close confirmation popup');
