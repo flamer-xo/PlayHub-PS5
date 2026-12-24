@@ -11,7 +11,7 @@ export class InterfaceBoundary extends Component<{ children: ReactNode }, { fail
   render() {
     if (!this.state.failed) return this.props.children;
     return <View style={{ width: 1600, height: 900, backgroundColor: "#112236", alignItems: "center", justifyContent: "center", gap: 22 }}>
-      <Label size={44} color="#FFFFFF" bold>Trofy</Label>
+      <Label size={44} color="#FFFFFF" bold>Play Hub</Label>
       <Label size={29} color="#FFFFFF">Não foi possível abrir a interface</Label>
       <Label size={20} color="#B7C9DD">Feche o aplicativo pelo botão OPTIONS.</Label>
       <Label size={17} color="#B7C9DD">Código: UI:RENDER</Label>

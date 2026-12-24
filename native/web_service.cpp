@@ -506,6 +506,7 @@ Catalog make_catalog(const Roots& roots,unsigned profile,const Config& settings)
             if(npwr.empty())npwr=field(g,"trophyNpwrId",12);
             if(!is_npwr_sv(npwr))npwr.clear();
             auto linked_cap=field(g,"linkedCaptureTitleId",140);
+            if(linked_cap.empty())linked_cap=field(g,"linkedTitleId",140);
             if(!valid_capture_link_sv(linked_cap))linked_cap.clear();
             if(!linked_cap.empty()){
                 out.capture_links.emplace(id,linked_cap);

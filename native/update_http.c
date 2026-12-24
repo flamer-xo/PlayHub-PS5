@@ -671,7 +671,7 @@ static int http_open_stream(http_stream_t* s,const char* start_url,const char* u
         if(!req){conn_close(&s->conn);fail_res(res,0,"NET:MEM");return -1;}
         int rlen=snprintf(req,req_cap,
             "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
-            path_ptr,host_hdr,user_agent?user_agent:"Trofy-PS5/1.0");
+            path_ptr,host_hdr,user_agent?user_agent:"PlayHub-PS5/0.1");
         if(rlen<=0||(size_t)rlen>=req_cap){
             free(req);conn_close(&s->conn);fail_res(res,0,"NET:URL");return -1;
         }

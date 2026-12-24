@@ -77,9 +77,9 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
   const advance = () => { for (let i = 0; i < 20; i++) { NativeUI.tick(16); __ps5ReactFrame(16); NativeUI.commit(); } };
   __ps5ReactDispatch("touchpad"); advance();
   check(textExists("Configurações") && textExists("Jogos ocultos"), "final settings rendered natively");
-  check(textExists("Made by flamer"),"flamer byline appears in shared settings footer");
+  check(textExists("Made with ❤ by flamer"),"flamer byline appears in shared settings footer");
   check(!textExists("Padrão")&&!textExists("Modo noturno")&&!textExists("12 momentos")&&!textExists("Aparência")&&!textExists("Estalo")&&!textExists("Pluma"), "fixed defaults have no controls or decorative labels");
-  check([...__qa.nodes.values()].some(n=>/^v\d+\.\d+\.\d+$/.test(n.text??"")),"settings display the app version");
+  check([...__qa.nodes.values()].some(n=>/^v0\.1$/.test(n.text??"")),"settings display the app version");
   check(!textExists("Pôster claro")&&!textExists("Pôster imersivo"),"photo model selection exists only in photo mode");
   if(__case==="session-store")check(textExists("Alterações apenas nesta sessão"),"nonpersistent preferences are explicit");
   if(__case==="persistent-settings"){
@@ -90,7 +90,7 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
   check(!__ps5ReactFocus("settings-telegram")&&!textExists("Telegram"),"upstream Telegram tab removed from settings");
   check(__ps5ReactFocus("settings-github"),"controller can focus GitHub");
   advance();
-  check(textExists("Made by flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
+  check(textExists("Made with ❤ by flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
   check(__ps5ReactFocus("settings-diagnostics"), "controller can focus diagnostics");
   __ps5ReactDispatch("confirm"); advance();
   check(textExists("IMAGENS / MEMÓRIA"), "diagnostic screen rendered natively");
@@ -199,7 +199,7 @@ if(__case==='navigation'){
  check(__renderedPixel(645,75)===0x0864F7,'opening paints the underline under Home');
  __ps5ReactDispatch('l1');frames();check(hasFocus('nav-home'),'L1 at Home stays at the first tab');
  check(__ps5ReactFocus('nav-stats'),'stats reachable');__ps5ReactDispatch('confirm');frames();
- check(!textExists('Beta')&&textExists('Play Hub'),'header shows Play Hub without Beta badge');
+ check(!textExists('Beta')&&!textExists('Play Hub'),'header shows clean Play Hub logo without Beta badge or visible text');
  __ps5ReactDispatch('r1');frames();check(hasFocus('nav-search')&&!textExists('Buscar na sua coleção'),'R1 reaches the magnifier');
  __ps5ReactDispatch('l1');frames();check(hasFocus('nav-stats'),'L1 from magnifier goes back to journey');
  __ps5ReactDispatch('r1');frames();__ps5ReactDispatch('r1');frames();check(hasFocus('nav-search'),'R1 at the magnifier stays at the last item');

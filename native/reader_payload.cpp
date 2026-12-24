@@ -187,14 +187,14 @@ int main(int argc,char** argv){
                 if(source.format=="jxr")(void)trofy::original_jxr(source.bytes,image,batch.pixel_budget/4,&required);
                 else if(source.format=="dds")(void)trofy::original_dds(source.bytes,image,batch.pixel_budget/4,&required);
                 else if(source.format=="custom-png"||source.format=="custom-jpg"){
-                    const unsigned max_w=kind=="background"?1280u:512u;
-                    const unsigned max_h=kind=="background"?720u:512u;
+                    const unsigned max_w=kind=="background"?1280u:kind=="mediaThumb"?960u:512u;
+                    const unsigned max_h=kind=="background"?720u:kind=="mediaThumb"?540u:512u;
                     (void)trofy::custom_raster(source.bytes,image,max_w,max_h,batch.pixel_budget/4,&required);
                 }
                 else (void)trofy::original_raster(source.bytes,image,batch.pixel_budget/4,&required);
                 if(required>batch.pixel_budget/4)failure=3;
 #ifdef TROFY_DISK_HELPER
-                if(disk&&!image.argb.empty()&&trofy_payload_connected()){
+                if(disk&&!image.argb.empty()&&trofy_payload_connected()&&std::strncmp(wire.key,"custom_gallery/",15)!=0){
                     int user=-1;if(!sceUserServiceGetForegroundUser(&user)&&static_cast<unsigned>(user)==request.profile)(void)trofy::save_artwork(request.profile,kind,wire.key,image);
                 }
                 }

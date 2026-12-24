@@ -42,7 +42,7 @@ export function useCollectionPage(kind: "game" | "media" | `trophy:${string}`, g
   const [state, setState] = useState<{ key: string; value?: CollectionPage; error?: boolean }>({ key: "" });
   const cached = enabled ? pages.get(key) : undefined;
   useEffect(() => {
-    if (!enabled || !(kind === "game" ? /^(PPSA|CUSA|CUST)\d{5}$/ : /^(PPSA|CUSA)\d{5}$/).test(game) || !globalThis.__trofyCollection) return;
+    if (!enabled || !/^(PPSA|CUSA|CUST)\d{5}$/.test(game) || !globalThis.__trofyCollection) return;
     let active = true;
     references.set(key,(references.get(key)??0)+1);
     load(kind, game, cursor, () => (references.get(key)??0)>0).then(

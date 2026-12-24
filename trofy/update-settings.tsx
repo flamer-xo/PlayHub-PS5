@@ -22,8 +22,9 @@ export function UpdateSettings({ p, appUpdate, onRequestApply }: { p: Colors; ap
 
   const totalBytes = status.bytesTotal || status.size;
   const sizeDisplay = formatMegabytes(totalBytes);
-  const currentDisplay = `v${status.currentVersion}`;
-  const latestDisplay = status.latestVersion ? `v${status.latestVersion}` : "—";
+  const formatDisplayVersion = (v: string) => v.replace(/^v/i, "").replace(/^(\d+\.\d+)\.0$/, "$1");
+  const currentDisplay = `v${formatDisplayVersion(status.currentVersion)}`;
+  const latestDisplay = status.latestVersion ? `v${formatDisplayVersion(status.latestVersion)}` : "—";
 
   let statusIcon = "download";
   let statusIconColor = p.accent;

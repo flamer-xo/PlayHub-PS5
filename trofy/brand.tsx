@@ -37,7 +37,13 @@ function LoadingRay({side,index,enabled}:{side:number;index:number;enabled:boole
 export function Opening({ready,motionEnabled,showSlogan=true}:{ready:boolean;motionEnabled:boolean;showSlogan?:boolean}){
  return <motion.View initial={{opacity:1}} animate={{opacity:ready?0:1}}
   transition={{type:"tween",duration:motionEnabled?.28:.08,delay:motionEnabled?.57:0}}
-  style={{position:"absolute",left:0,top:0,width:1600,height:900,backgroundColor:"#0035A2",zIndex:20}}>
+  style={{position:"absolute",left:0,top:0,width:1600,height:900,backgroundColor:"#001E63",zIndex:20}}>
+  <Svg width={1600} height={900} viewBox="0 0 1600 900" style={{position:"absolute",left:0,top:0}}>
+   <Circle cx={800} cy={340} r={900} fill="#00297A"/>
+   <Circle cx={800} cy={340} r={660} fill="#00359C"/>
+   <Circle cx={800} cy={340} r={460} fill="#0044BD"/>
+   <Circle cx={800} cy={340} r={290} fill="#0A58DA"/>
+  </Svg>
   {/* Static while data is read. Mount the six one-shot rays only at ready. */}
   {ready&&motionEnabled?[-1,1].flatMap(side=>[0,1,2].map(index=><LoadingRay key={`${side}:${index}`} side={side} index={index} enabled/>)):null}
   <motion.View initial={{scale:1}} animate={{scale:ready&&motionEnabled?1.045:1}}

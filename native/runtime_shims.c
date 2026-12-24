@@ -30,7 +30,7 @@ __attribute__((noreturn)) void __assert(const char* function, const char* file,
     basename=basename?basename+1:file?file:"unknown";
     char message[768];
     snprintf(message,sizeof message,
-             "Trofy: falha interna\n%.96s:%d\n%.180s\n%.220s\ncaller=%p",
+             "Play Hub: falha interna\n%.96s:%d\n%.180s\n%.220s\ncaller=%p",
              basename,line,function?function:"unknown",expression?expression:"unknown",
              __builtin_return_address(0));
     __real_sceKernelDebugOutText(0,message);

@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/flamer-xo/PlayHub-PS5/releases/latest"><strong>Download PlayHub.exfat</strong></a> ·
+  <span>Version: <code>v0.1</code></span> ·
   <span>Title ID: <code>PLHB00001</code></span> ·
   <span>PS5 FW 13.60</span> ·
   <span>Storage: <code>/data/playhub/</code></span>

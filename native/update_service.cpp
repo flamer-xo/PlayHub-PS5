@@ -801,7 +801,7 @@ static std::string format_installed_notification(const std::string& lang,const s
     if(lang=="pt-BR")return "Play Hub v"+version+" instalada! Já pode abrir o Play Hub.";
     if(lang=="es")return "¡Play Hub v"+version+" instalada! Ya puedes abrir Play Hub.";
     if(lang=="fr")return "Play Hub v"+version+" installée ! Vous pouvez ouvrir Play Hub.";
-    if(lang=="de")return "Play Hub v"+version+" installiert! Du kannst Trofy jetzt öffnen.";
+    if(lang=="de")return "Play Hub v"+version+" installiert! Du kannst Play Hub jetzt öffnen.";
     if(lang=="it")return "Play Hub v"+version+" installata! Ora puoi aprire Play Hub.";
     if(lang=="ru")return "Play Hub v"+version+" установлена! Можно открыть Play Hub.";
     if(lang=="ko")return "Play Hub v"+version+" 설치 완료! 이제 Play Hub를 열 수 있습니다.";

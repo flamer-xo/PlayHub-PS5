@@ -1120,6 +1120,7 @@ std::string web_recent_captures(const Roots& roots,unsigned profile,const std::v
                 auto gid=text(g,"id",9);auto gt=text(g,"title",120);
                 if(!gid.empty()&&!gt.empty())titles_map.emplace(gid,gt);
                 auto lnk=text(g,"linkedCaptureTitleId",140);
+                if(lnk.empty())lnk=text(g,"linkedTitleId",140);
                 if(!gid.empty()&&!lnk.empty())links_map.emplace(lnk,gid);
             }
         }
@@ -1153,6 +1154,7 @@ std::string web_unlinked_captures(const Roots& roots,unsigned profile,const std:
                 auto gt=text(g,"title",120);
                 if(!gt.empty()){auto nt=normalize_title_match(gt);if(nt.size()>=3)excluded_norms.insert(nt);}
                 auto lnk=text(g,"linkedCaptureTitleId",140);
+                if(lnk.empty())lnk=text(g,"linkedTitleId",140);
                 if(!lnk.empty())excluded_norms.insert(lnk);
             }
         }
@@ -2332,7 +2334,10 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
         if(request.key.starts_with("custom_gallery/")){
             auto root=custom_gallery_root(roots);
             if(root.empty())return {};
-            return read_file(root+"/"+request.key.substr(15),suffix);
+            auto src=read_file(root+"/"+request.key.substr(15),suffix);
+            if(src.bytes.empty())return {};
+            if(request.kind=="mediaThumb")return {suffix=="png"?"custom-png":"custom-jpg",std::move(src.bytes)};
+            return src;
         }
         bool photo=!media_ext_is_video(suffix);
         if(request.kind=="photo")return photo?read_file(roots.media+"/"+request.key,suffix):ArtSource{};
@@ -2531,6 +2536,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     auto cplat=text(item,"platform",4);if(cplat!="PS4"&&cplat!="PS5")cplat="PS5";
                     auto ctitle=text(item,"title",120);if(ctitle.empty())ctitle=page.game;
                     auto linked_cap=text(item,"linkedCaptureTitleId",140);
+                    if(linked_cap.empty())linked_cap=text(item,"linkedTitleId",140);
                     const bool is_real_cap=identifier(linked_cap,"PPSA",9)||identifier(linked_cap,"CUSA",9);
                     const bool is_qk_cap=linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10));
                     if(!is_real_cap&&!is_qk_cap)linked_cap.clear();

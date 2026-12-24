@@ -288,7 +288,7 @@ JSValue request_page(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     auto kind=js_string(ctx,argv[0]),game=js_string(ctx,argv[1]),cursor=js_string(ctx,argv[2]);
     const bool is_real=game.size()==9&&(game.substr(0,4)=="PPSA"||game.substr(0,4)=="CUSA")&&game.find_first_not_of("0123456789",4)==std::string::npos;
     const bool is_cust=game.size()==9&&game.substr(0,4)=="CUST"&&game.find_first_not_of("0123456789",4)==std::string::npos;
-    if((kind!="game"&&kind!="media"&&!(kind.size()==11&&kind.substr(0,7)=="trophy:"&&kind.find_first_not_of("0123456789",7)==std::string::npos))||(!is_real&&!(is_cust&&kind=="game"))
+    if((kind!="game"&&kind!="media"&&!(kind.size()==11&&kind.substr(0,7)=="trophy:"&&kind.find_first_not_of("0123456789",7)==std::string::npos))||(!is_real&&!is_cust)
        ||cursor.size()>100||cursor.find("..")!=std::string::npos)return JS_FALSE;
     page_request={game,kind,cursor};page_pending=true;return JS_TRUE;
 }

@@ -16,6 +16,7 @@ import {getThemePalette, themeList} from "./themes";
 import {LayoutWireframe} from "./layout-wireframe";
 import {cardRadius, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
+const displayVersion=appVersion.replace(/^(\d+\.\d+)\.0$/,"$1");
 const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
 
@@ -87,7 +88,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
  }}>
   <View style={{flexDirection:"row",alignItems:"center",gap:12}}>
   <Label size={32} bold color={p.ink}>Configurações</Label>
-    <Label size={16} color={p.muted} translate={false}>v{appVersion}</Label>
+    <Label size={16} color={p.muted} translate={false}>v{displayVersion}</Label>
   </View>
   <Panel y={60} w={268} h={585} p={p}>
    <Box x={14} y={14} w={240}>
@@ -392,7 +393,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
      <Label size={25} bold color={p.ink}>Play Hub no GitHub</Label>
      <Label size={18} color={p.muted} style={{lineHeight:28,marginTop:12}}>Encontre o código-fonte, baixe novas versões e relate problemas.</Label>
      <Label translate={false} size={16} bold color={p.accent} style={{marginTop:24}}>flamer-xo/PlayHub-PS5</Label>
-     <Label translate={false} size={15} color={p.muted} style={{marginTop:8}}>Made by flamer</Label>
+     <Label translate={false} size={15} color={p.muted} style={{marginTop:8}}>Made with ❤ by flamer</Label>
     </Box>
    </Panel>
    <Panel x={454} y={77} w={520} h={484} p={p}>
@@ -454,7 +455,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
   </Box>
      <Box x={292} y={651} w={998}>
       <View style={{flexDirection:"row",alignItems:"center",justifyContent:"flex-end",gap:5}}>
-       <Label translate={false} size={16} color={p.muted}>Made by flamer</Label>
+       <Label translate={false} size={16} color={p.muted}>Made with ❤ by flamer</Label>
       </View>
      </Box>
  </FocusScope>;

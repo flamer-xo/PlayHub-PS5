@@ -29,7 +29,7 @@ export function MediaViewer({
 }) {
   const { preferences } = useExperience();
   const gameId = initial.gameId;
-  const canPageGame = live && /^(PPSA|CUSA)\d{5}$/.test(gameId) && initialList.every(item => item.gameId === gameId);
+  const canPageGame = live && /^(PPSA|CUSA|CUST)\d{5}$/.test(gameId) && initialList.every(item => item.gameId === gameId);
   const [items, setItems] = useState<Memory[]>(() => (initialList.length ? initialList : [initial]));
   const [currentId, setCurrentId] = useState(initial.id);
   const [fullscreen, setFullscreen] = useState(false);

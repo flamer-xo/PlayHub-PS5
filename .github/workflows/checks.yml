@@ -90,11 +90,12 @@ jobs:
             dist/playhub-artifacts/SHA256SUMS
       - name: Publish GitHub Release on version tags
         if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG" --title "Play Hub $TAG" --generate-notes \
-            dist/playhub-artifacts/PlayHub.exfat \
-            dist/playhub-artifacts/PLHB00001.zip \
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Play Hub ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/playhub-artifacts/PlayHub.exfat
+            dist/playhub-artifacts/PLHB00001.zip
             dist/playhub-artifacts/SHA256SUMS
