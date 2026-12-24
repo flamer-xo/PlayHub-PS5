@@ -44,7 +44,7 @@
 
 | TV Home & Layouts | Library & Filters | Wrapped Studio (9:16) | Web Companion & Backup |
 | :---: | :---: | :---: | :---: |
-| *Screenshot placeholder* | *Screenshot placeholder* | *Screenshot placeholder* | *Screenshot placeholder* |
+| *assets/Screenshot_20261224-222233.png* | *Screenshot placeholder* | *Screenshot placeholder* | *Screenshot placeholder* |
 
 ---
 
