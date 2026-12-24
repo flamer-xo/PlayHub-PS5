@@ -21,6 +21,7 @@
 ## Key Features
 
 - **10 Gaming UI Layouts & Live Wireframes** — Switch instantly between Play Hub Classic, PS5 Horizon, Switch Minimal, Steam Deck Big Picture, XMB Split-View, Bento Esports HUD, Cinema Showcase, Trophy Hunter Pro, Collector's Wall (6×3), and Compact List Pro. Includes Card Shape (`Rounded` / `Sharp`), Library Tile Stats (`Always Show` / `Focus Only`), and Playtime Format (`Days & Months` vs `Exact`).
+![Play Hub ](assets/757529632-25816cc7-d669-42f2-8c29-2eaaca005826.jpg)
 - **10 Dark & Light Color Themes** — TV-calibrated palettes (PS5 Midnight, OLED Pitch Black, Crimson Fury, Platinum Gold, Cyber Neon, Nordic Ice, Emerald Tactical, Sakura Dusk, PS2 Cosmos, Play Hub Frost) synced live across TV and Web.
 - **Native + Custom Game Slots** — Cleanly blends installed PS5/PS4 titles with custom entries (covers, backgrounds, custom galleries, playtime overrides, and linked `NPWR` trophy sets) without cluttering cards with `CUSTOM` tags.
 - **PS5 `trophy2` & PS4 Trophy Sync** — Native read-only PS5 `trophy2` reader plus PS4 `TROPHY.TRP`, `trophy_local.db`, and Web PS4 Trophy Sync. Never modifies Sony system databases (`sl2_log.db`, `app.db`, `TRPTITLE.DAT`, `trophy_local.db`, `av_content.db`, or `/user/av_contents/`).
