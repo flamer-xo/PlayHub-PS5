@@ -46,7 +46,7 @@
 
 | TV Home & Layouts | Library & Filters | Wrapped Studio (9:16) | Web Companion & Backup |
 | :---: | :---: | :---: | :---: |
-| ![Play Hub Screenshot 3](assets/757531103-102d793f-c832-48b9-bced-6cf6797a7625.jpg) | ![Play Hub Screenshot 3](assets/Screenshot_20261224-222154.png)  | ![Play Hub Screenshot 1](assets/Screenshot_20261224-225013.png) | ![Play Hub Screenshot 2](assets/Screenshot_20261224-225020.png) |
+| ![Play Hub Screenshot 3](assets/757531184-28214cce-3c86-467e-b945-13e96d779d53.jpg) | ![Play Hub Screenshot 3](assets/Screenshot_20261224-222154.png)  | ![Play Hub Screenshot 1](assets/Screenshot_20261224-225013.png) | ![Play Hub Screenshot 2](assets/Screenshot_20261224-225020.png) |
 
 ---
 
