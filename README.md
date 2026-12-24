@@ -17,7 +17,7 @@
 </p>
 
 ---
-
+![Play Hub Screenshot 3](assets/757531103-102d793f-c832-48b9-bced-6cf6797a7625.jpg)
 ## Key Features
 
 - **10 Gaming UI Layouts & Live Wireframes** — Switch instantly between Play Hub Classic, PS5 Horizon, Switch Minimal, Steam Deck Big Picture, XMB Split-View, Bento Esports HUD, Cinema Showcase, Trophy Hunter Pro, Collector's Wall (6×3), and Compact List Pro. Includes Card Shape (`Rounded` / `Sharp`), Library Tile Stats (`Always Show` / `Focus Only`), and Playtime Format (`Days & Months` vs `Exact`).
