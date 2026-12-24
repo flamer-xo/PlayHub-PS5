@@ -41,7 +41,7 @@ function sortKeyDate(value: string): string {
   return match ? value.slice(0, 19) : /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : "";
 }
 
-export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange,updateAvailable}:Props){
+export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,index,setIndex,filter,setFilter,query,clearQuery,search,onPhotoVisibilityChange}:Props){
  const {focus,focusedKey}=useFocus();
  const {preferences,update}=useExperience();
  const cfg=getUiLayout(preferences.uiLayout);
@@ -254,7 +254,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  }}>
   <Box w={1600} h={900} c={p.bg}>
    <ArtworkActivity active={!photo}>
-   <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"} updateAvailable={updateAvailable}/>
+   <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"}/>
    <Box x={cfg.id==="classic"?180:48} y={96} w={460}>
     <Label size={36} bold color={p.ink}>Sua biblioteca</Label>
     <Label size={16} color={p.muted} style={{marginTop:4}}>

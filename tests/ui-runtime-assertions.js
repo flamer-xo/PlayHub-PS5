@@ -88,6 +88,7 @@ if (__case === "settings"||__case==="session-store"||__case==="persistent-settin
    check(textExists("Alterações salvas nesta instalação"),"asynchronous save acknowledgment reaches settings");
   }
   check(!__ps5ReactFocus("settings-telegram")&&!textExists("Telegram"),"upstream Telegram tab removed from settings");
+  check(!__ps5ReactFocus("settings-update")&&!textExists("Atualização")&&!textExists("Nova versão"),"Updates tab and new version badge removed from settings");
   check(__ps5ReactFocus("settings-github"),"controller can focus GitHub");
   advance();
   check(textExists("Made with ❤ by flamer")&&!textExists("PS5 React")&&textExists("github.com/flamer-xo/PlayHub-PS5")&&[...__qa.nodes.values()].some(n=>n.imageName==="github-trofy"),"GitHub shows the PlayHub-PS5 repository QR and flamer byline");
@@ -509,25 +510,20 @@ if(__case==="search-keyboard"){
  check(__renderedPixel(350,622)===blue&&__renderedPixel(980,622)===blue,'the plate reaches both ends of the native spacebar');
 }
 if(__case==="update-ui"){
- const hasFocus=(id)=>JSON.parse(__ps5ReactInspect()).some(n=>n.focused&&n.focusKey===id);
  const tickMs=ms=>{const steps=Math.ceil(ms/16);for(let i=0;i<steps;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  tickMs(4200);
- check(!textExists('Atualização disponível'),'custom build disables automatic startup update popup');
+ check(__qa.updateCalls===0,'startup never polls updater bridge');
+ check(!textExists('Atualização disponível')&&!textExists('Nova versão')&&!textExists('v0.3.49'),'stale v0.3.49 update popup and badge never appear');
  __ps5ReactDispatch('touchpad');tickMs(320);
- check(__ps5ReactFocus('settings-update'),'settings update tab reachable');
- __ps5ReactDispatch('right');tickMs(320);
- check(__ps5ReactFocus('settings-update-check'),'manual check button focusable');
- __ps5ReactDispatch('confirm');tickMs(1200);
- check(textExists('Nova versão v0.3.48')&&textExists('128.0 MB'),'manual check shows new version, size, and candidate status');
- check(__ps5ReactFocus('settings-update-action'),'download button focusable');
- __ps5ReactDispatch('confirm');tickMs(2200);
- check(textExists('Atualização verificada e pronta para aplicar.')&&textExists('Aplicar e fechar Play Hub'),'download promotes to ready apply state');
- check(__ps5ReactFocus('settings-update-action'),'apply action stays focused seamlessly');
- __ps5ReactDispatch('confirm');tickMs(320);
- check(textExists('Aplicar agora')&&hasFocus('apply-popup-confirm'),'apply opens pre-close confirmation popup');
- __ps5ReactDispatch('confirm');tickMs(500);
- check(__qa.updateExited===true,'applying staged update requests clean app exit');
+ check(!__ps5ReactFocus('settings-update')&&!textExists('Atualização')&&!textExists('Nova versão')&&!textExists('v0.3.49'),'settings Updates tab is completely removed');
+ for(const id of ['settings-language','settings-web','settings-controller','settings-interface','settings-layout','settings-hidden','settings-github','settings-diagnostics']){
+  check(__ps5ReactFocus(id),'settings tab reachable without Updates: '+id);
+ }
+ tickMs(320);
+ check(textExists('Made with ❤ by flamer')&&textExists('github.com/flamer-xo/PlayHub-PS5'),'GitHub tab and flamer byline stay intact');
+ check([...__qa.nodes.values()].some(n=>/^v0\.1$/.test(n.text??'')),'settings version stays v0.1');
+ check(__qa.updateCalls===0&&__qa.updateExited===false,'Play Hub stays offline and never invokes updater');
  if(__qa.errors.length>0)console.log('UPDATE_UI_ERRORS',JSON.stringify(__qa.errors));
- check(__qa.errors.length===0,'update UI flow has no runtime errors');
+ check(__qa.errors.length===0,'offline settings flow has no runtime errors');
 }
 console.log(JSON.stringify({ test: __case, passed: __runtime_failed === 0, dateParse: typeof Date.parse, memoryLimitMiB: 24, metadataPages: __qa.requests, splashRemoved: !textExists("Cada jogo, uma história.") }));

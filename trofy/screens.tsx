@@ -38,7 +38,6 @@ export interface ScreenProps {
   go: (page: Page) => void;
   open: (game: Game) => void;
   show: (memory: Memory, list?: Memory[]) => void;
-  updateAvailable?: boolean;
   inspect: (trophy: Trophy) => void;
   demo: () => void;
   momentLimit?: number;

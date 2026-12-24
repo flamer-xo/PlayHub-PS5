@@ -9,27 +9,17 @@ import type {LanguagePreference} from "./i18n";
 import githubQr from "./assets/github-trofy.png";
 import config from "./app.json";
 import {WebSettings} from "./web-settings";
-import {UpdateSettings} from "./update-settings";
-import {useAppUpdate,type AppUpdateController} from "./update";
 import {LanguageFlag} from "./language-flags";
 import {getThemePalette, themeList} from "./themes";
 import {LayoutWireframe} from "./layout-wireframe";
 import {cardRadius, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
 const displayVersion=appVersion.replace(/^(\d+\.\d+)\.0$/,"$1");
-const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["update","Atualização","download"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
+const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
 export type SettingsSection=(typeof sections)[number][0];
 
-export function Settings({p,diagnostics,games=[],initialSection="language",appUpdate,onOpenPinEditor,onRequestApply}:{p:Colors;diagnostics:()=>void;games?:Game[];initialSection?:SettingsSection;appUpdate?:AppUpdateController;onOpenPinEditor?:()=>void;onRequestApply?:()=>void}){
+export function Settings({p,diagnostics,games=[],initialSection="language",onOpenPinEditor}:{p:Colors;diagnostics:()=>void;games?:Game[];initialSection?:SettingsSection;onOpenPinEditor?:()=>void}){
  const {preferences,update,stored,saving}=useExperience();
- const fallbackUpdate=useAppUpdate({
-  currentVersion:appVersion,
-  autoCheck:false,
-  startupReady:!appUpdate,
-  inUpdateSettings:false,
-  onApplying:()=>{(globalThis as {__ps5ReactNative?:{exit?:()=>void}}).__ps5ReactNative?.exit?.();},
- });
- const activeUpdate=appUpdate??fallbackUpdate;
  const gridLanguages:[Exclude<LanguagePreference,"auto">,string,string][]=[
   ["pt-BR","Português (Brasil)","Brasil · Padrão"],
   ["en","English","Inglês"],
@@ -57,8 +47,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
  },[section,page,shown.join(","),focus]);
  const restoreKey=(id:string)=>`restore-${id}`;
  const hiddenPager=page>0?"settings-hidden-previous":count>1?"settings-hidden-next":undefined;
- const showUpdateAction=activeUpdate.status.state==="downloading"||activeUpdate.status.state==="ready"||(activeUpdate.supported&&activeUpdate.status.available&&activeUpdate.status.state!=="applying");
- const right={web:"settings-web-refresh",update:showUpdateAction?"settings-update-action":"settings-update-check",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",layout:`settings-layout-${preferences.uiLayout}`,hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",github:"settings-github"};
+ const right={web:"settings-web-refresh",language:`settings-language-${preferences.language}`,controller:"settings-vibration",interface:"settings-reduced-motion",layout:`settings-layout-${preferences.uiLayout}`,hidden:shown[0]?`restore-${shown[0]}`:"settings-hidden",github:"settings-github"};
  const lastVolumeStep=useRef(0);
  const stepVolume=(delta:number)=>{
   const now=Date.now();
@@ -97,7 +86,6 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
       navigation:{nextFocusLeft:"settings-"+id,nextFocusRight:right[id],nextFocusDown:index+1<sections.length?"settings-"+sections[index+1][0]:"settings-diagnostics"},
       render:(ink,active)=><View style={{width:216,flexDirection:"row",alignItems:"center",gap:10}}>
        <Icon name={icon} color={active?"#FFFFFF":p.muted}/><Label size={18} bold={active} color={ink} style={{flex:1}}>{title}</Label>
-       {id==="update"&&(activeUpdate.status.available||activeUpdate.status.state==="ready")?<View style={{width:8,height:8,borderRadius:4,backgroundColor:active?"#FFFFFF":p.accent}}/>:null}
        {active&&id!=="github"?<Icon name="right" size={16} color={ink}/>:null}
       </View>
     }))}/>
@@ -111,7 +99,6 @@ export function Settings({p,diagnostics,games=[],initialSection="language",appUp
   </Panel>
   <Box x={292} y={60} w={998} h={585}>
   {section==="web"&&<WebSettings p={p} onOpenPinEditor={onOpenPinEditor}/>}
-  {section==="update"&&<UpdateSettings p={p} appUpdate={activeUpdate} onRequestApply={onRequestApply}/>}
   {section==="language"&&<Panel w={998} h={585} p={p}><Box x={28} y={24} w={942}>
    <View style={{flexDirection:"row",justifyContent:"space-between",alignItems:"flex-start"}}>
     <View>

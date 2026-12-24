@@ -1565,171 +1565,6 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "连接就绪后将显示二维码。",
     "ja": "接続の準備ができるとQRコードが表示されます。"
   },
-  "Atualização": {
-    "ko": "업데이트",
-    "zh-CN": "更新",
-    "ja": "アップデート"
-  },
-  "Atualização disponível": {
-    "ko": "새 업데이트 사용 가능",
-    "zh-CN": "有可用更新",
-    "ja": "アップデートがあります"
-  },
-  "Verifique e baixe novas versões do Play Hub.": {
-    "ko": "Play Hub 새 버전을 확인하고 다운로드합니다.",
-    "zh-CN": "检查并下载 Play Hub 新版本。",
-    "ja": "Play Hubの新バージョンの確認とダウンロードを行います。"
-  },
-  "Versão {version} disponível para download.": {
-    "ko": "버전 {version} 다운로드 가능.",
-    "zh-CN": "版本 {version} 可供下载。",
-    "ja": "バージョン {version} をダウンロードできます。"
-  },
-  "Nenhuma instalação automática acontece sem a sua confirmação.": {
-    "ko": "사용자 확인 없이 자동 설치되지 않습니다.",
-    "zh-CN": "未确认前不会自动安装。",
-    "ja": "確認なしに自動で変更されることはありません。"
-  },
-  "Abrir atualização": {
-    "ko": "업데이트 열기",
-    "zh-CN": "打开更新",
-    "ja": "アップデートを開く"
-  },
-  "Depois": {
-    "ko": "나중에",
-    "zh-CN": "以后",
-    "ja": "あとで"
-  },
-  "Versão instalada": {
-    "ko": "설치된 버전",
-    "zh-CN": "当前版本",
-    "ja": "現在のバージョン"
-  },
-  "Última versão": {
-    "ko": "최신 버전",
-    "zh-CN": "最新版本",
-    "ja": "最新バージョン"
-  },
-  "Tamanho do arquivo": {
-    "ko": "데이터 크기",
-    "zh-CN": "文件大小",
-    "ja": "ファイルサイズ"
-  },
-  "Instalação detectada": {
-    "ko": "설치 대상",
-    "zh-CN": "当前文件",
-    "ja": "保存先の状態"
-  },
-  "Somente leitura": {
-    "ko": "읽기 전용",
-    "zh-CN": "只读",
-    "ja": "変更不可"
-  },
-  "Instalação por pasta": {
-    "ko": "로컬 앱 설치",
-    "zh-CN": "其他安装方式",
-    "ja": "フォルダ版"
-  },
-  "Múltiplas instalações": {
-    "ko": "여러 항목 있음",
-    "zh-CN": "多个文件",
-    "ja": "ファイルがいくつかあります"
-  },
-  "Não encontrado em /data/homebrew.": {
-    "ko": "/data/homebrew에서 찾을 수 없습니다.",
-    "zh-CN": "在 /data/homebrew 中未找到。",
-    "ja": "/data/homebrew で見つかりません。"
-  },
-  "Clique em Verificar agora para buscar novas versões.": {
-    "ko": "새 버전을 찾으려면 확인을 선택하세요.",
-    "zh-CN": "请选择检查更新以查找新版本。",
-    "ja": "今すぐ確認を選んで新しいバージョンを見つけます。"
-  },
-  "Atualização indisponível nesta sessão.": {
-    "ko": "이 세션에서는 업데이트를 사용할 수 없습니다.",
-    "zh-CN": "当前会话不支持更新。",
-    "ja": "このセッションではアップデートを利用できません。"
-  },
-  "Aplicando atualização e fechando o Play Hub…": {
-    "ko": "업데이트 적용하고 Play Hub를 종료합니다…",
-    "zh-CN": "正在应用更新并关闭 Play Hub…",
-    "ja": "更新してPlay Hubを終了しています…"
-  },
-  "Atualização aplicada. Reabra o Play Hub pelo menu do console.": {
-    "ko": "업데이트 완료. 홈에서 Play Hub를 다시 여세요.",
-    "zh-CN": "更新已完成，请重新打开 Play Hub。",
-    "ja": "アップデート完了。ホームからPlay Hubを開き直してください。"
-  },
-  "Atualização verificada e pronta para aplicar.": {
-    "ko": "확인 완료. 적용할 준비가 되었습니다.",
-    "zh-CN": "已确认，可以应用更新。",
-    "ja": "確認済み。アップデートできます。"
-  },
-  "Baixando atualização… {percent}%": {
-    "ko": "다운로드 중… {percent}%",
-    "zh-CN": "正在下载… {percent}%",
-    "ja": "ダウンロード中… {percent}%"
-  },
-  "Verificando atualizações…": {
-    "ko": "업데이트 확인 중…",
-    "zh-CN": "正在检查更新…",
-    "ja": "アップデートを確認中…"
-  },
-  "Nova versão disponível para download.": {
-    "ko": "새 버전을 다운로드할 수 있습니다.",
-    "zh-CN": "有新版本可供下载。",
-    "ja": "新しいバージョンをダウンロードできます。"
-  },
-  "Você já está na versão mais recente.": {
-    "ko": "이미 최신 버전입니다.",
-    "zh-CN": "已是最新版本。",
-    "ja": "すでに最新バージョンです。"
-  },
-  "Verificar agora": {
-    "ko": "바로 확인",
-    "zh-CN": "检查更新",
-    "ja": "今すぐ確認"
-  },
-  "Verificando…": {
-    "ko": "확인 중…",
-    "zh-CN": "正在检查…",
-    "ja": "確認中…"
-  },
-  "Baixar atualização": {
-    "ko": "다운로드",
-    "zh-CN": "下载更新",
-    "ja": "ダウンロード"
-  },
-  "Cancelar download": {
-    "ko": "다운로드 취소",
-    "zh-CN": "取消下载",
-    "ja": "ダウンロードを中止"
-  },
-  "Aplicar e fechar Play Hub": {
-    "ko": "적용 및 종료",
-    "zh-CN": "应用并退出",
-    "ja": "更新して終了"
-  },
-  "Novidades desta versão": {
-    "ko": "이 버전의 변경 내용",
-    "zh-CN": "版本信息",
-    "ja": "バージョンの情報"
-  },
-  "Nenhuma nota de versão carregada ainda.": {
-    "ko": "아직 버전 정보가 없습니다.",
-    "zh-CN": "暂无版本信息。",
-    "ja": "バージョンの情報はまだありません。"
-  },
-  "Verificar ao abrir": {
-    "ko": "시작 시 확인",
-    "zh-CN": "启动时检查",
-    "ja": "起動時に確認"
-  },
-  "Apenas busca novas versões ao iniciar; nada é baixado sem você clicar.": {
-    "ko": "시작 시 새 버전만 확인하며 선택 전에는 다운로드하지 않습니다.",
-    "zh-CN": "仅在启动时检查新版本，未确认前不会下载。",
-    "ja": "起動時に確認のみ行い、操作するまでダウンロードしません。"
-  },
   "Download cancelado.": {
     "ko": "다운로드가 취소되었습니다.",
     "zh-CN": "已取消下载。",
@@ -1770,50 +1605,10 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "无法完成更新。",
     "ja": "アップデートを完了できませんでした。"
   },
-  "Versão": {
-    "ko": "버전",
-    "zh-CN": "版本",
-    "ja": "バージョン"
-  },
-  "Tamanho": {
-    "ko": "크기",
-    "zh-CN": "大小",
-    "ja": "サイズ"
-  },
-  "Atualizar": {
-    "ko": "업데이트",
-    "zh-CN": "更新",
-    "ja": "アップデート"
-  },
-  "Nova versão {version}": {
-    "ko": "새 버전 {version}",
-    "zh-CN": "新版本 {version}",
-    "ja": "新バージョン {version}"
-  },
-  "Pronta para baixar": {
-    "ko": "다운로드 준비 완료",
-    "zh-CN": "可下载",
-    "ja": "ダウンロード可能"
-  },
   "Informações": {
     "ko": "정보",
     "zh-CN": "信息",
     "ja": "情報"
-  },
-  "Nova versão": {
-    "ko": "새 버전",
-    "zh-CN": "新版本",
-    "ja": "新バージョン"
-  },
-  "Tamanho do download": {
-    "ko": "다운로드 크기",
-    "zh-CN": "下载大小",
-    "ja": "ダウンロードサイズ"
-  },
-  "Avisar automaticamente na tela inicial.": {
-    "ko": "홈 화면에서 자동으로 알립니다.",
-    "zh-CN": "在主界面自动提示。",
-    "ja": "ホーム画面でお知らせ。"
   },
   "Brasil · Padrão": {
     "ko": "Portuguese · PT-BR",
@@ -1864,16 +1659,6 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "ko": "Japanese · JA",
     "zh-CN": "Japanese · JA",
     "ja": "Japanese · JA"
-  },
-  "ATUALIZAÇÃO": {
-    "ko": "업데이트",
-    "zh-CN": "更新",
-    "ja": "アップデート"
-  },
-  "Se abrir a versão anterior, abra outro app ou reinicie o console.": {
-    "ko": "이전 버전이 열리면 다른 앱을 열거나 콘솔을 다시 시작하세요.",
-    "zh-CN": "如果打开之前版本，请打开其他应用或重启主机。",
-    "ja": "前のバージョンが開くときは、別のアプリを開くか本体を再起動してください。"
   },
   "Sons do aplicativo": {
     "ko": "앱 사운드",
@@ -1934,15 +1719,5 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "ko": "지금 끄기",
     "zh-CN": "立即关闭",
     "ja": "今すぐオフ"
-  },
-  "Aplicar agora": {
-    "ko": "지금 적용",
-    "zh-CN": "立即应用",
-    "ja": "今すぐ更新"
-  },
-  "O Play Hub será fechado para instalar a atualização. Aguarde alguns segundos pela notificação do console antes de abrir novamente.": {
-    "ko": "업데이트를 적용하기 위해 Play Hub가 종료됩니다. 콘솔에서 완료 메시지가 표시되면 다시 열어주세요.",
-    "zh-CN": "Play Hub 将关闭以安装更新。请等待数秒，看到主机提示后重新打开。",
-    "ja": "更新をインストールするためPlay Hubを終了します。本体のメッセージが表示されてから数秒待って開いてください。"
   }
 };

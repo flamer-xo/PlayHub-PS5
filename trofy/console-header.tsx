@@ -47,8 +47,8 @@ export function HeaderUnderline({p,page,home,focusedKey}:{p:Colors;page:Page;hom
   return <Slide rect={{x:x+14,y:74,width:width-28,height:4}} color={p.accent} layer={1}/>;
 }
 
-export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,trophyFilter,updateAvailable=false}:{
- p:Colors;s:Snapshot;page:Page;home:boolean;go:(page:Page)=>void;search:()=>void;library?:boolean;libraryTarget?:string;trophyFilter?:string;updateAvailable?:boolean;
+export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,trophyFilter}:{
+ p:Colors;s:Snapshot;page:Page;home:boolean;go:(page:Page)=>void;search:()=>void;library?:boolean;libraryTarget?:string;trophyFilter?:string;
 }){
   const { preferences } = useExperience();
   return <>
@@ -70,10 +70,8 @@ export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,tro
           nextFocusLeft={keyAt(i+3)} nextFocusRight={keyAt(i+5)} onPress={id==="search"?search:()=>go(id)}
           style={{width:48,height:50,alignItems:"center",justifyContent:"center"}}><Icon name={icon} size={22} color={p.muted}/></View>)}
         <View style={{ flex: 1 }} />
-        {updateAvailable?<Label size={13} bold color={p.accent} lines={1} style={{marginRight:4}}>Nova versão</Label>:null}
         <Button p={p} focusable={false} label="Configurações — touchpad" onPress={() => go("settings")} style={{width:38,height:54,flexDirection:"column",gap:0,justifyContent:"center",padding:2}}>
           <Icon name="touchpad" size={28} color={p.muted}/>
-          {updateAvailable?<Box x={24} y={10} w={9} h={9} c={p.accent} style={{borderRadius:5,borderWidth:2,borderColor:"#FFFFFF"}}/>:null}
         </Button>
         <View style={{ width: 150, height: 54, padding: 4, gap: 8,flexDirection:"row",alignItems:"center" }}>
           <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: p.side, alignItems: "center", justifyContent: "center" }}><Label translate={false} size={16} color="#FFFFFF">{s.profile[0] ?? "J"}</Label></View>

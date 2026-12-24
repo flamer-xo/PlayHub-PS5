@@ -11,7 +11,6 @@
 #include <cstring>
 #ifdef TROFY_LOCAL_READER
 #include "reader_broker.hpp"
-#include "update_broker.hpp"
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -34,115 +33,6 @@ pthread_t web_worker{};
 bool web_joinable=false;
 std::atomic<bool> web_cancel{false},web_running{false};
 std::string web_result,web_pending_pin,web_pending_ticket;
-std::mutex update_mutex;
-pthread_t update_worker{};
-bool update_joinable=false;
-std::atomic<bool> update_cancel{false},update_running{false};
-std::string update_status_raw,update_action_raw,update_queued_magic;
-std::uint64_t update_action_seq=0,update_status_seq=0;
-struct UpdateJob { unsigned profile=0; char magic[5]={'T','F','U','1',0}; };
-UpdateJob update_job{};
-bool update_is_status_reply(const std::string& reply) {
-    return reply.find("\"currentVersion\"")!=std::string::npos;
-}
-void* run_update_job(void*) {
-    char magic[5]{};
-    unsigned profile=0;
-    {
-        std::lock_guard<std::mutex> lock(update_mutex);
-        std::memcpy(magic,update_job.magic,5);
-        profile=update_job.profile;
-    }
-    for(;;) {
-        const int budget=(std::memcmp(magic,"TFU2",4)==0)?11500:5000;
-        std::string reply=trofy::read_through_updater(profile,update_cancel,budget,magic);
-        std::lock_guard<std::mutex> lock(update_mutex);
-        if(!reply.empty()) {
-            if(update_is_status_reply(reply)) {
-                update_status_raw=reply;
-                ++update_status_seq;
-                update_action_raw.clear();
-            } else {
-                update_action_raw=reply;
-                ++update_action_seq;
-            }
-        }
-        if(update_cancel.load()||update_queued_magic.size()!=4) {
-            update_queued_magic.clear();
-            break;
-        }
-        std::memcpy(magic,update_queued_magic.data(),4);
-        magic[4]='\0';
-        update_queued_magic.clear();
-    }
-    update_running=false;
-    return nullptr;
-}
-void queue_update_job(const char* magic) {
-    if(startup_user==-1||!magic||std::strlen(magic)!=4)return;
-    const bool is_poll=(std::memcmp(magic,"TFU1",4)==0);
-    if(update_running.exchange(true)) {
-        std::lock_guard<std::mutex> lock(update_mutex);
-        if(!is_poll||update_queued_magic.empty())update_queued_magic=magic;
-        return;
-    }
-    if(update_joinable){pthread_join(update_worker,nullptr);update_joinable=false;}
-    update_cancel=false;
-    {
-        std::lock_guard<std::mutex> lock(update_mutex);
-        update_queued_magic.clear();
-        update_job.profile=static_cast<unsigned>(startup_user);
-        std::memcpy(update_job.magic,magic,4);
-        update_job.magic[4]='\0';
-    }
-    pthread_attr_t attr;
-    int created=-1;
-    if(pthread_attr_init(&attr)==0) {
-        if(pthread_attr_setstacksize(&attr,1024*1024)==0)
-            created=pthread_create(&update_worker,&attr,run_update_job,nullptr);
-        pthread_attr_destroy(&attr);
-    } else {
-        created=pthread_create(&update_worker,nullptr,run_update_job,nullptr);
-    }
-    if(created!=0) {
-        std::lock_guard<std::mutex> lock(update_mutex);
-        update_action_raw="{\"error\":\"UPDATER:WORKER\"}";
-        ++update_action_seq;
-        update_running=false;
-        return;
-    }
-    update_joinable=true;
-}
-JSValue update_status(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    std::lock_guard<std::mutex> lock(update_mutex);
-    JSValue out=JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx,out,"busy",JS_NewBool(ctx,update_running.load()?1:0));
-    JS_SetPropertyStr(ctx,out,"statusRaw",JS_NewString(ctx,update_status_raw.c_str()));
-    JS_SetPropertyStr(ctx,out,"statusSeq",JS_NewInt64(ctx,static_cast<std::int64_t>(update_status_seq)));
-    JS_SetPropertyStr(ctx,out,"actionRaw",JS_NewString(ctx,update_action_raw.c_str()));
-    JS_SetPropertyStr(ctx,out,"actionSeq",JS_NewInt64(ctx,static_cast<std::int64_t>(update_action_seq)));
-    return out;
-}
-JSValue update_refresh(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    queue_update_job("TFU1");
-    return JS_NewBool(ctx,startup_user!=-1?1:0);
-}
-JSValue update_check(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    queue_update_job("TFU2");
-    return JS_NewBool(ctx,startup_user!=-1?1:0);
-}
-JSValue update_download(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    queue_update_job("TFU3");
-    return JS_NewBool(ctx,startup_user!=-1?1:0);
-}
-JSValue update_cancel_fn(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    queue_update_job("TFU4");
-    return JS_NewBool(ctx,startup_user!=-1?1:0);
-}
-JSValue update_apply(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    queue_update_job("TFU5");
-    return JS_NewBool(ctx,startup_user!=-1?1:0);
-}
 struct WebJob {unsigned profile;bool entropy;};
 WebJob web_job{};
 constexpr unsigned qr_side=300;
@@ -365,14 +255,6 @@ void ps5_react_install_host_api(JSContext* ctx) {
     JS_SetPropertyStr(ctx,web,"pin",JS_NewCFunction(ctx,web_pin,"pin",0));
     JS_SetPropertyStr(ctx,web,"qrImage",JS_NewCFunction(ctx,web_qr_image,"qrImage",2));
     JS_SetPropertyStr(ctx,global,"__trofyWeb",web);
-    JSValue updater=JS_NewObject(ctx);
-    JS_SetPropertyStr(ctx,updater,"status",JS_NewCFunction(ctx,update_status,"status",0));
-    JS_SetPropertyStr(ctx,updater,"refresh",JS_NewCFunction(ctx,update_refresh,"refresh",0));
-    JS_SetPropertyStr(ctx,updater,"check",JS_NewCFunction(ctx,update_check,"check",0));
-    JS_SetPropertyStr(ctx,updater,"download",JS_NewCFunction(ctx,update_download,"download",0));
-    JS_SetPropertyStr(ctx,updater,"cancel",JS_NewCFunction(ctx,update_cancel_fn,"cancel",0));
-    JS_SetPropertyStr(ctx,updater,"apply",JS_NewCFunction(ctx,update_apply,"apply",0));
-    JS_SetPropertyStr(ctx,global,"__trofyUpdate",updater);
     JSValue playtime=JS_NewObject(ctx);
     JS_SetPropertyStr(ctx,playtime,"set",JS_NewCFunction(ctx,playtime_set,"set",2));
     JS_SetPropertyStr(ctx,playtime,"reset",JS_NewCFunction(ctx,playtime_reset,"reset",1));
@@ -386,7 +268,6 @@ void ps5_react_install_host_api(JSContext* ctx) {
 void trofy_stop_web_launch() {
 #ifdef TROFY_LOCAL_READER
     web_cancel=true;if(web_joinable){pthread_join(web_worker,nullptr);web_joinable=false;}
-    update_cancel=true;if(update_joinable){pthread_join(update_worker,nullptr);update_joinable=false;}
     playtime_cancel=true;if(playtime_joinable){pthread_join(playtime_worker,nullptr);playtime_joinable=false;}
 #endif
 }

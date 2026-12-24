@@ -31,7 +31,7 @@ function Capture({memory,p,navigation,show,onFocus,focused}:Pick<ScreenProps,"p"
 
 // Approved concept 3. Shared by PC and console; the existing header is reused.
 // One selected album page, four visible captures plus a hint of the next row.
-export function AlbumGallery({p,s,go,search,show,updateAvailable}:ScreenProps&{search:()=>void}){
+export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void}){
  const {focus,focusedKey}=useFocus();
  const {preferences}=useExperience();
  const [album,setAlbum]=useState(()=>Math.max(0,s.games.findIndex(g=>g.id===selectedAlbum)));
@@ -136,7 +136,7 @@ export function AlbumGallery({p,s,go,search,show,updateAvailable}:ScreenProps&{s
     </Box>:null}
    </Box>
    {!s.games.length?<Box x={70} y={290}><Empty p={p} title="Nenhum jogo disponível" subtitle="A galeria usa os registros da sua coleção local."/></Box>:null}
-   <ConsoleHeader p={p} s={s} page="gallery" home={false} go={go} search={search} updateAvailable={updateAvailable}/>
+   <ConsoleHeader p={p} s={s} page="gallery" home={false} go={go} search={search}/>
   </Box>
  </FocusScope>;
 }

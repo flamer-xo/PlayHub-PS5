@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
 export type UpdateInstallKind = "exfat" | "folder" | "ambiguous" | "external";
 export type UpdateStateName = "idle" | "checking" | "downloading" | "ready" | "applying" | "applied" | "error";
@@ -61,18 +61,6 @@ export function emptyUpdateStatus(currentVersion = "0.0.0"): UpdateStatus {
     writable: false,
     freeBytes: 0,
   };
-}
-
-function parseJsonObject(raw: string): Record<string, unknown> | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 function normalizeStateName(value: unknown): UpdateStateName {
@@ -164,135 +152,15 @@ export function useAppUpdate(options: {
   inUpdateSettings: boolean;
   onApplying: () => void;
 }): AppUpdateController {
-  const { currentVersion = "0.0.0", autoCheck, startupReady, inUpdateSettings, onApplying } = options;
-  const bridge = globalThis.__trofyUpdate;
-  const [status, setStatus] = useState<UpdateStatus>(() => emptyUpdateStatus(currentVersion));
-  const [busy, setBusy] = useState(false);
-  const lastStatusRaw = useRef("");
-  const lastStatusSeq = useRef(0);
-  const lastActionSeq = useRef(0);
-  const checkStartedAt = useRef(0);
-  const didInitialRefresh = useRef(false);
-  const didAutoCheck = useRef(false);
-  const exitTriggered = useRef(false);
-  const pendingMode = useRef<"" | "check" | "download" | "cancel" | "apply">("");
-  const onApplyingRef = useRef(onApplying);
-  onApplyingRef.current = onApplying;
-
-  useEffect(() => {
-    if (!bridge || !startupReady || didInitialRefresh.current) return;
-    if (bridge.refresh()) didInitialRefresh.current = true;
-  }, [bridge, startupReady]);
-
-  useEffect(() => {
-    if (!bridge || !startupReady || !autoCheck || didAutoCheck.current) return;
-    const timer = setTimeout(() => {
-      if (didAutoCheck.current) return;
-      if (bridge.check()) {
-        didAutoCheck.current = true;
-        pendingMode.current = "check";
-        checkStartedAt.current = Date.now();
-        setStatus(prev => prev.state === "downloading" || prev.state === "ready" ? prev : { ...prev, state: "checking", error: "" });
-      }
-    }, 2600);
-    return () => clearTimeout(timer);
-  }, [bridge, startupReady, autoCheck]);
-
-  useEffect(() => {
-    if (!bridge) return;
-    const sync = () => {
-      const snap = bridge.status();
-      setBusy(Boolean(snap.busy));
-      const seq = typeof snap.statusSeq === "number" ? snap.statusSeq : -1;
-      const hasNewStatus = seq >= 0 ? seq > lastStatusSeq.current : Boolean(snap.statusRaw && snap.statusRaw !== lastStatusRaw.current);
-      let updatedThisTick = false;
-      if (hasNewStatus && snap.statusRaw) {
-        if (seq >= 0) lastStatusSeq.current = seq;
-        lastStatusRaw.current = snap.statusRaw;
-        const parsed = parseJsonObject(snap.statusRaw);
-        if (parsed) {
-          pendingMode.current = "";
-          checkStartedAt.current = 0;
-          updatedThisTick = true;
-          setStatus(prev => normalizeUpdateStatus(parsed, prev));
-        }
-      }
-      if (snap.actionSeq > lastActionSeq.current) {
-        lastActionSeq.current = snap.actionSeq;
-        const action = parseJsonObject(snap.actionRaw);
-        if (action) {
-          if (action.applying === true) {
-            pendingMode.current = "";
-            checkStartedAt.current = 0;
-            updatedThisTick = true;
-            setStatus(prev => ({ ...prev, state: "applying", error: "" }));
-            if (!exitTriggered.current) {
-              exitTriggered.current = true;
-              setTimeout(() => onApplyingRef.current(), 120);
-            }
-          } else if (action.started === true) {
-            pendingMode.current = "";
-            checkStartedAt.current = 0;
-            updatedThisTick = true;
-            setStatus(prev => ({ ...prev, state: "downloading", error: "" }));
-            bridge.refresh();
-          } else if (action.canceling === true) {
-            pendingMode.current = "";
-            checkStartedAt.current = 0;
-            updatedThisTick = true;
-            bridge.refresh();
-          } else if (typeof action.error === "string" && action.error) {
-            pendingMode.current = "";
-            checkStartedAt.current = 0;
-            updatedThisTick = true;
-            setStatus(prev => ({ ...prev, state: "error", error: String(action.error) }));
-          }
-        }
-      }
-      if (!updatedThisTick && pendingMode.current === "check" && checkStartedAt.current > 0 && Date.now() - checkStartedAt.current > 13000) {
-        pendingMode.current = "";
-        checkStartedAt.current = 0;
-        setStatus(prev => prev.state === "checking" ? { ...prev, state: "error", error: "NET:TIMEOUT" } : prev);
-      }
-    };
-    sync();
-    const intervalMs = status.state === "downloading" || inUpdateSettings || busy ? 450 : 1200;
-    const timer = setInterval(() => {
-      sync();
-      if (status.state === "downloading") bridge.refresh();
-    }, intervalMs);
-    return () => clearInterval(timer);
-  }, [bridge, status.state, inUpdateSettings, busy]);
-
+  const { currentVersion = "0.0.0" } = options;
+  const [status] = useState<UpdateStatus>(() => emptyUpdateStatus(currentVersion));
   return {
-    supported: Boolean(bridge),
-    busy,
+    supported: false,
+    busy: false,
     status,
-    checkNow() {
-      if (!bridge || status.state === "downloading" || status.state === "applying") return;
-      if (bridge.check()) {
-        pendingMode.current = "check";
-        checkStartedAt.current = Date.now();
-        setStatus(prev => ({ ...prev, state: "checking", error: "" }));
-      }
-    },
-    startDownload() {
-      if (!bridge || status.state === "downloading" || status.state === "applying") return;
-      if (bridge.download()) {
-        pendingMode.current = "download";
-        setStatus(prev => ({ ...prev, state: "downloading", bytesLoaded: 0, bytesTotal: prev.size || prev.bytesTotal, error: "" }));
-      }
-    },
-    cancelDownload() {
-      if (!bridge || status.state !== "downloading") return;
-      if (bridge.cancel()) pendingMode.current = "cancel";
-    },
-    applyUpdate() {
-      if (!bridge || status.state !== "ready") return;
-      if (bridge.apply()) {
-        pendingMode.current = "apply";
-        setStatus(prev => ({ ...prev, state: "applying", error: "" }));
-      }
-    },
+    checkNow() {},
+    startDownload() {},
+    cancelDownload() {},
+    applyUpdate() {},
   };
 }

@@ -56,43 +56,17 @@ if(__case==="web-settings"){
 }
 if(__case==="update-ui"){
  __qa.updateExited=false;
- __qa.updatePrefs={};
+ __qa.updateCalls=0;
  globalThis.__ps5ReactNative.exit=()=>{__qa.updateExited=true;};
- globalThis.__trofyFeedback={readPreferences(){return '{"holidayNoticeSeen":true}';},savePreferences(v){__qa.updatePrefs=JSON.parse(v);return true;},preferencesState(){return 2;},tone(){return false;},pulse(){return false;},light(){return false;}};
- let state={currentVersion:"0.3.47",state:"idle",available:false,latestVersion:"",sha256:"",size:0,bytesLoaded:0,bytesTotal:0,stagedVersion:"",notes:[],error:"",checkedAt:0,installKind:"exfat",targetName:"Trofy.exfat",targetCount:1,writable:true,freeBytes:500000000};
- let actionRaw="",actionSeq=0,statusSeq=0,dlTicks=0;
+ globalThis.__trofyFeedback={readPreferences(){return '{"holidayNoticeSeen":true,"updateAutoCheck":true}';},savePreferences(){return true;},preferencesState(){return 2;},tone(){return false;},pulse(){return false;},light(){return false;}};
+ const stale={currentVersion:"0.1.0",state:"ready",available:true,latestVersion:"0.3.49",sha256:"",size:134217728,bytesLoaded:134217728,bytesTotal:134217728,stagedVersion:"0.3.49",notes:["Trofy Web stale cache"],error:"",checkedAt:1700000000,installKind:"exfat",targetName:"Trofy.exfat",targetCount:1,writable:true,freeBytes:500000000};
  globalThis.__trofyUpdate={
-  status(){return {busy:false,statusRaw:JSON.stringify(state),statusSeq,actionRaw,actionSeq};},
-  refresh(){
-   if(state.state==="downloading"){
-    dlTicks++;
-    if(dlTicks>=2)state={...state,state:"ready",bytesLoaded:state.size,bytesTotal:state.size,stagedVersion:"0.3.48"};
-    else state={...state,bytesLoaded:Math.floor(state.size/2)};
-    statusSeq++;
-   }
-   return true;
-  },
-  check(){
-   state={...state,state:"idle",available:true,latestVersion:"0.3.48",size:134217728,bytesTotal:134217728,notes:["Correção real no console"],checkedAt:1700000000};
-   statusSeq++;
-   return true;
-  },
-  download(){
-   dlTicks=0;
-   state={...state,state:"downloading",bytesLoaded:0,bytesTotal:state.size};
-   actionRaw='{"started":true}';actionSeq++;
-   return true;
-  },
-  cancel(){
-   state={...state,state:"error",error:"UPDATE:CANCELED"};
-   actionRaw='{"canceling":true}';actionSeq++;
-   return true;
-  },
-  apply(){
-   state={...state,state:"applying"};
-   actionRaw='{"applying":true}';actionSeq++;
-   return true;
-  }
+  status(){__qa.updateCalls++;return {busy:false,statusRaw:JSON.stringify(stale),statusSeq:1,actionRaw:"",actionSeq:0};},
+  refresh(){__qa.updateCalls++;return true;},
+  check(){__qa.updateCalls++;return true;},
+  download(){__qa.updateCalls++;return true;},
+  cancel(){__qa.updateCalls++;return true;},
+  apply(){__qa.updateCalls++;return true;}
  };
 }
 if(__case.startsWith('locale-')){

@@ -135,6 +135,104 @@ bool copy_file_readonly_locked(int src_dir,int dst_dir,const std::string& name,s
     (void)unlinkat(dst_dir,tmp.c_str(),0);
     return false;
 }
+bool is_stale_update_cache_name(const std::string& name){
+    std::string lower;lower.reserve(name.size());
+    for(char c:name)lower.push_back((c>='A'&&c<='Z')?static_cast<char>(c-'A'+'a'):c);
+    if(lower=="update")return true;
+    if(lower.starts_with("update")&&lower.ends_with(".json"))return true;
+    if(lower.ends_with("-update.json")||lower.ends_with("_update.json"))return true;
+    if(lower=="release.json"||lower=="releases.json"||lower=="latest_release.json"||lower=="latest-release.json"||
+       lower=="release_cache.json"||lower=="release-cache.json"||lower=="release_meta.json"||lower=="release-meta.json"||
+       lower=="release_metadata.json"||lower=="release-metadata.json")return true;
+    if(lower.starts_with(".trofy-update.")||lower.starts_with(".playhub-update."))return true;
+    if(lower.ends_with(".exfat")||lower.ends_with(".exfat.part")||lower.ends_with(".exfat.ready")||lower.ends_with(".exfat.bak"))return true;
+    return false;
+}
+void remove_dir_contents_locked(int dir_fd,int depth,bool& removed_any){
+    if(depth>2)return;
+    FD scan_fd(dup(dir_fd));
+    DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!dir)return;
+    scan_fd.value=-1;
+    std::vector<std::string> names;
+    while(auto e=readdir(dir)){
+        std::string n=e->d_name;
+        if(n=="."||n=="..")continue;
+        if(names.size()<1024)names.push_back(std::move(n));
+    }
+    closedir(dir);
+    for(const auto& n:names){
+        struct stat st{};
+        if(fstatat(dir_fd,n.c_str(),&st,AT_SYMLINK_NOFOLLOW))continue;
+        if(S_ISDIR(st.st_mode)){
+            FD sub(openat(dir_fd,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(sub.value>=0)remove_dir_contents_locked(sub.value,depth+1,removed_any);
+            if(!unlinkat(dir_fd,n.c_str(),AT_REMOVEDIR))removed_any=true;
+        }else if(S_ISREG(st.st_mode)){
+            if(!unlinkat(dir_fd,n.c_str(),0))removed_any=true;
+        }
+    }
+}
+void cleanup_stale_update_cache_locked(int playhub_fd){
+    static std::uint64_t cleaned_dev=0,cleaned_ino=0;
+    struct stat root_st{};
+    if(fstat(playhub_fd,&root_st))return;
+    const auto dev=static_cast<std::uint64_t>(root_st.st_dev);
+    const auto ino=static_cast<std::uint64_t>(root_st.st_ino);
+    if(cleaned_dev==dev&&cleaned_ino==ino)return;
+    FD scan_fd(dup(playhub_fd));
+    DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!dir)return;
+    scan_fd.value=-1;
+    std::vector<std::string> names;
+    while(auto e=readdir(dir)){
+        std::string n=e->d_name;
+        if(n=="."||n==".."||n=="owner"||n==".migrated_from_trofy")continue;
+        if(names.size()<4096)names.push_back(std::move(n));
+    }
+    closedir(dir);
+    bool removed_any=false;
+    for(const auto& n:names){
+        struct stat st{};
+        if(fstatat(playhub_fd,n.c_str(),&st,AT_SYMLINK_NOFOLLOW))continue;
+        if(n=="update"&&S_ISDIR(st.st_mode)){
+            FD udir(openat(playhub_fd,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(udir.value>=0)remove_dir_contents_locked(udir.value,0,removed_any);
+            if(!unlinkat(playhub_fd,n.c_str(),AT_REMOVEDIR))removed_any=true;
+        }else if(is_stale_update_cache_name(n)&&S_ISREG(st.st_mode)){
+            if(!unlinkat(playhub_fd,n.c_str(),0))removed_any=true;
+        }else if(is_hex_profile_dir(n)&&S_ISDIR(st.st_mode)){
+            FD pdir(openat(playhub_fd,n.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(pdir.value<0)continue;
+            FD pscan_fd(dup(pdir.value));
+            DIR* pscan=pscan_fd.value>=0?fdopendir(pscan_fd.value):nullptr;
+            if(!pscan)continue;
+            pscan_fd.value=-1;
+            std::vector<std::string> pnames;
+            while(auto pe=readdir(pscan)){
+                std::string pn=pe->d_name;
+                if(pn=="."||pn=="..")continue;
+                if(is_stale_update_cache_name(pn)&&pnames.size()<256)pnames.push_back(std::move(pn));
+            }
+            closedir(pscan);
+            bool profile_removed=false;
+            for(const auto& pn:pnames){
+                struct stat pst{};
+                if(fstatat(pdir.value,pn.c_str(),&pst,AT_SYMLINK_NOFOLLOW))continue;
+                if(pn=="update"&&S_ISDIR(pst.st_mode)){
+                    FD udir(openat(pdir.value,pn.c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+                    if(udir.value>=0)remove_dir_contents_locked(udir.value,0,profile_removed);
+                    if(!unlinkat(pdir.value,pn.c_str(),AT_REMOVEDIR))profile_removed=true;
+                }else if(S_ISREG(pst.st_mode)){
+                    if(!unlinkat(pdir.value,pn.c_str(),0))profile_removed=true;
+                }
+            }
+            if(profile_removed){(void)fsync(pdir.value);removed_any=true;}
+        }
+    }
+    if(removed_any)(void)fsync(playhub_fd);
+    cleaned_dev=dev;cleaned_ino=ino;
+}
 void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::vector<unsigned char>& buf,
                               std::uint64_t& copied_bytes,std::uint64_t byte_limit,
                               std::chrono::steady_clock::time_point deadline,bool& hit_limit){
@@ -146,7 +244,7 @@ void copy_dir_readonly_locked(int src_dir,int dst_dir,int depth,std::vector<unsi
     std::vector<std::string> names;
     while(auto e=readdir(dir)){
         std::string n=e->d_name;
-        if(n=="."||n==".."||(depth==0&&(n=="owner"||n==".migrated_from_trofy"))||n.ends_with(".tmp")||n.ends_with(".argb"))continue;
+        if(n=="."||n==".."||(depth==0&&(n=="owner"||n==".migrated_from_trofy"))||n.ends_with(".tmp")||n.ends_with(".argb")||is_stale_update_cache_name(n))continue;
         if(names.size()<4096)names.push_back(std::move(n));
     }
     closedir(dir);
@@ -220,7 +318,7 @@ void migrate_from_legacy_trofy_locked(int data_fd,int playhub_fd,bool newly_crea
             }
         }
     }
-    // Phase 3: Remaining user media/portable directories (still skipping *.argb and *.tmp).
+    // Phase 3: Remaining user media/portable directories (still skipping *.argb, *.tmp, and update cache files).
     if(!hit_limit){
         for(const char* sub:{"custom_covers","custom_backgrounds","custom_gallery","portable_trophies","portable_covers"}){
             if(hit_limit||std::chrono::steady_clock::now()>=deadline){hit_limit=true;break;}
@@ -248,7 +346,10 @@ int global_root(bool create){
     FD marker(openat(root.value,"owner",O_RDONLY|O_NOFOLLOW|O_CLOEXEC));char check[sizeof magic]{};
     struct stat marker_stat{};
     if(marker.value<0||fstat(marker.value,&marker_stat)||!S_ISREG(marker_stat.st_mode)||marker_stat.st_nlink!=1||read(marker.value,check,sizeof check)!=sizeof magic-1||memcmp(check,magic,sizeof magic-1)){errno=EPERM;return -1;}
-    if(create)migrate_from_legacy_trofy_locked(data.value,root.value,made);
+    if(create){
+        migrate_from_legacy_trofy_locked(data.value,root.value,made);
+        cleanup_stale_update_cache_locked(root.value);
+    }
     int fd=root.value;root.value=-1;return fd;
 }
 int directory(unsigned profile,bool create){
