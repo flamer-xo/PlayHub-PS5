@@ -1719,5 +1719,35 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "ko": "지금 끄기",
     "zh-CN": "立即关闭",
     "ja": "今すぐオフ"
+  },
+  "Fotos": {
+    "ko": "사진",
+    "zh-CN": "照片",
+    "ja": "写真"
+  },
+  "Vídeos": {
+    "ko": "동영상",
+    "zh-CN": "视频",
+    "ja": "ビデオ"
+  },
+  "Filtrar": {
+    "ko": "필터",
+    "zh-CN": "筛选",
+    "ja": "フィルター"
+  },
+  "Nenhuma foto para este jogo.": {
+    "ko": "이 게임의 사진이 없습니다.",
+    "zh-CN": "此游戏暂无照片。",
+    "ja": "このゲームの写真はありません。"
+  },
+  "Nenhum vídeo para este jogo.": {
+    "ko": "이 게임의 동영상이 없습니다.",
+    "zh-CN": "此游戏暂无视频。",
+    "ja": "このゲームのビデオはありません。"
+  },
+  "Use △ para trocar o filtro ou escolha outro jogo.": {
+    "ko": "△ 버튼을 눌러 필터를 바꾸거나 다른 게임을 선택하세요.",
+    "zh-CN": "按 △ 切换筛选或选择其他游戏。",
+    "ja": "△でフィルターを切り替えるか別のゲームを選択してください。"
   }
 };

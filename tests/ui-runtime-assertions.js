@@ -7,15 +7,10 @@ for (let frame = 0; frame < 650; frame++) {
   NativeUI.tick(16);
   __ps5ReactFrame(16);
   NativeUI.commit();
-  if (frame === 0 && __case !== "render-error") check(textExists("Play Hub"), "test observes the initial splash");
-  if(frame===0&&__case!=="render-error")check(!__qa.animations.some(a=>a.duration===570),"logo stays static before ready");
-  if (frame === 100 && __case === "slow-media") {
-    check(!__qa.animations.some(a=>a.duration===570),"no ray animation while collecting");
-    check(textExists("Cada jogo, uma história."), "splash prepares the first previews while metadata is pending");
-    check(__qa.mediaReturned === 0, "slow captures still pending at first reveal");
+  if (__case !== "render-error") {
+    check(!textExists("Cada jogo, uma história."), "in-app splash slogan never appears");
+    check(!__qa.animations.some(a => a.duration === 570), "no in-app splash ray animation runs");
   }
-  if(frame===65&&["startup-visuals","startup-art-timeout"].includes(__case))check(textExists("Cada jogo, uma história."),"ready covers alone do not reveal missing hero/previews");
-  if(frame===300&&__case==="startup-visuals")check(!textExists("Cada jogo, uma história."),"ready first view reveals before a stalled image deadline");
 }
 check(!textExists("Cada jogo, uma história."), "splash removed");
 if (__case !== "render-error" && JSON.parse(__ps5ReactInspect()).some(n => n.focusKey === "holiday-popup-keep")) {
@@ -23,7 +18,7 @@ if (__case !== "render-error" && JSON.parse(__ps5ReactInspect()).some(n => n.foc
   __ps5ReactDispatch("confirm");
   for (let i = 0; i < 15; i++) { NativeUI.tick(16); __ps5ReactFrame(16); NativeUI.commit(); }
 }
-if(__case!=="render-error")check(__qa.animations.filter(a=>a.duration===570&&a.from===1&&a.target===0).length===6,"exactly one final burst of six rays");
+if (__case !== "render-error") check((__qa.homeReadyCalls ?? 0) >= 1, "Home UI notifies native host to hide OS splash");
 check(__qa.requests <= 2, "at most two metadata pages");
 if (__case === "render-error") {
   check(textExists("Código: UI:RENDER"), "render error gives an explicit fallback");
@@ -245,8 +240,11 @@ if(__case==='feedback'){
 if(__case==='gallery'){
  const frames=()=>{for(let i=0;i<40;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith('memory-'));
+ const hasFocus=id=>JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey===id&&n.focused);
  check(__ps5ReactFocus('nav-gallery'),'gallery reachable');__ps5ReactDispatch('confirm');frames();
  check(textExists('Sua galeria')&&textExists('Fotos e clipes'),'album layout renders directly');
+ check(textExists('Todos 12')&&textExists('Fotos 11')&&textExists('Vídeos 1'),'filter sub-tabs show item counts');
+ check(textExists('Filtrar'),'footer shows Triangle filter hint');
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'first album focusable');frames();
  check(tiles().length===6,'four captures and next-row hint mounted');
  __ps5ReactDispatch('down');frames();check(__ps5ReactFocus('gallery-album-PPSA00002'),'down selects next album');
@@ -255,6 +253,15 @@ if(__case==='gallery'){
  check(__qa.requests===3,'only selected album queried beyond first two startup pages');
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'return to first album');frames();__ps5ReactDispatch('confirm');frames();
  check(tiles().some(n=>n.focusKey==='memory-PPSA00001-one'&&n.focused),'X enters first capture');
+ __ps5ReactDispatch('up');frames();check(hasFocus('gallery-filter-all'),'up from top row reaches All filter pill');
+ __ps5ReactDispatch('right');frames();check(hasFocus('gallery-filter-photo'),'right moves to Photos filter pill');
+ __ps5ReactDispatch('confirm');frames();
+ check(!tiles().some(n=>n.focusKey==='memory-PPSA00001-two'),'Photos filter hides video clip');
+ __ps5ReactDispatch('triangle');frames();
+ check(tiles().length===1&&tiles()[0].focusKey==='memory-PPSA00001-two','Triangle cycles to Videos filter and shows only clip');
+ __ps5ReactDispatch('triangle');frames();
+ check(tiles().length===6,'Triangle cycles back to All filter with full grid');
+ check(__ps5ReactFocus('memory-PPSA00001-one'),'refocus first capture after filter cycle');frames();
  __ps5ReactDispatch('right');frames();__ps5ReactDispatch('down');frames();__ps5ReactDispatch('down');frames();
  check(tiles().some(n=>n.focusKey==='memory-PPSA00001-5'&&n.focused),'D-pad scrolls to the next full row');
  check(!tiles().some(n=>n.focusKey==='memory-PPSA00001-one'),'old rows unmount rather than loading every capture');
@@ -272,6 +279,9 @@ if(__case==='gallery-empty'||__case==='catalog500'){
   check(textExists('Nenhuma captura acessível para este jogo e perfil.'),'empty selected album has a useful state');
   check(__ps5ReactFocus('gallery-album-PPSA00001'),'empty album focusable');__ps5ReactDispatch('down');frames();
   check(__ps5ReactFocus('memory-PPSA00002-one'),'another album still exposes its captures');
+  __ps5ReactDispatch('triangle');frames();__ps5ReactDispatch('triangle');frames();
+  check(textExists('Nenhum vídeo para este jogo.'),'Videos filter shows clean empty state when game has only photos');
+  __ps5ReactDispatch('triangle');frames();
  }else{
   const nodes=JSON.parse(__ps5ReactInspect());
   check(nodes.filter(n=>n.focusKey?.startsWith('gallery-album-')).length===4,'500-game collection only mounts four album covers');

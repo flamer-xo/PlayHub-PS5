@@ -31,6 +31,7 @@ interface ReadOnlyBridge {
   readStartup?: () => { name?: string; pending?: boolean; diagnostic?: string; cached?: Snapshot };
   pollStartup?: () => Snapshot | null;
   cancelStartup?: () => void;
+  notifyHomeReady?: () => void;
 }
 const refreshListeners=new Set<(snapshot:Snapshot)=>void>();
 export function subscribeStartupRefresh(listener:(snapshot:Snapshot)=>void){refreshListeners.add(listener);return()=>{refreshListeners.delete(listener);};}

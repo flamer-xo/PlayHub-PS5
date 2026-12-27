@@ -23,6 +23,7 @@
 #include <iterator>
 #include <pthread.h>
 void trofy_stop_web_launch();
+bool trofy_home_ready();
 extern "C" {
 #include "er_runtime.h"
 #include "er_scene.h"
@@ -97,8 +98,11 @@ bool run() {
         er_register_assets();
         ok = er_runtime_load_source(proof_bundle, proof_bundle_length, "trofy.bundle.js");
     }
-    std::int64_t previous = hui::sys::monotonic_us();
-    bool first = true;
+    const std::int64_t boot_started_us = hui::sys::monotonic_us();
+    constexpr std::int64_t splash_fallback_us = 9LL * 1000000LL;
+    std::int64_t previous = boot_started_us;
+    bool splash_hidden = false;
+    unsigned home_frames = 0;
     GcScheduler gc(hui::sys::monotonic_us);
     while (ok) {
         const std::int64_t now = hui::sys::monotonic_us();
@@ -146,7 +150,13 @@ bool run() {
         ok = ok && presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),display.width(),display.height());
         damage_tracker_clear();
         ok = ok && display.swap();
-        if (first && ok) { hui::sys::hide_splash_screen(); first = false; }
+        if (!splash_hidden && ok) {
+            if (trofy_home_ready()) {
+                if (++home_frames >= 2) { hui::sys::hide_splash_screen(); splash_hidden = true; }
+            } else if (now - boot_started_us >= splash_fallback_us) {
+                hui::sys::hide_splash_screen(); splash_hidden = true;
+            }
+        }
         (void)gc.frame(JS_GetRuntime(er_runtime_context()),now);
         embedded_renderer_tick(static_cast<std::uint32_t>(std::clamp<std::int64_t>((now-previous)/1000,0,50)));
         previous = now;
@@ -157,6 +167,7 @@ bool run() {
         if (elapsed >= 0 && elapsed < 16667)
             hui::sys::sleep_us(static_cast<std::uint32_t>(16667-elapsed));
     }
+    if (!splash_hidden) hui::sys::hide_splash_screen();
     trofy_stop_web_launch();
     trofy::stop_collection();
     trofy_feedback_stop();

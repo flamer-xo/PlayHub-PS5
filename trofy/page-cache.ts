@@ -31,6 +31,14 @@ export class PageCache<T> {
     this.pending.set(key, job);
     return job;
   }
+  deletePrefix(prefix: string) {
+    for (const key of [...this.values.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.used -= this.values.get(key)!.bytes;
+        this.values.delete(key);
+      }
+    }
+  }
   clear() { this.values.clear(); this.used = 0; }
   get bytes() { return this.used; }
   get count() { return this.values.size; }

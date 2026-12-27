@@ -80,7 +80,7 @@ std::vector<trofy::ArtReply> replies;
 std::size_t receive_budget=0;
 trofy::PageRequest page_request;
 std::string page_reply;
-bool page_pending=false,page_running=false,page_ready=false,last_job_was_page=false;
+bool page_pending=false,page_running=false,page_ready=false,page_cancel_requested=false,last_job_was_page=false;
 Clock::time_point next_batch{},profile_due{};
 bool same_profile(){int current=-1;return configured&&!sceUserServiceGetForegroundUser(&current)&&static_cast<unsigned>(current)==profile;}
 std::size_t bytes(){std::size_t total=0;for(const auto& entry:assets)total+=entry.second.image.argb.size()*4;return total;}
@@ -290,11 +290,21 @@ JSValue request_page(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     const bool is_cust=game.size()==9&&game.substr(0,4)=="CUST"&&game.find_first_not_of("0123456789",4)==std::string::npos;
     if((kind!="game"&&kind!="media"&&!(kind.size()==11&&kind.substr(0,7)=="trophy:"&&kind.find_first_not_of("0123456789",7)==std::string::npos))||(!is_real&&!is_cust)
        ||cursor.size()>100||cursor.find("..")!=std::string::npos)return JS_FALSE;
-    page_request={game,kind,cursor};page_pending=true;return JS_TRUE;
+    page_request={game,kind,cursor};page_pending=true;page_cancel_requested=false;return JS_TRUE;
 }
 JSValue poll_page(JSContext* ctx,JSValueConst,int,JSValueConst*){
     if(!same_profile()||!page_ready)return JS_NULL;
     page_ready=false;auto result=JS_ParseJSON(ctx,page_reply.data(),page_reply.size(),"trofy.page");page_reply.clear();return result;
+}
+JSValue cancel_page(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
+    auto matches=[&](const trofy::PageRequest& req){
+        if(argc<3)return true;
+        return req.kind==js_string(ctx,argv[0])&&req.game==js_string(ctx,argv[1])&&req.cursor==js_string(ctx,argv[2]);
+    };
+    if(page_pending&&matches(page_request)){page_pending=false;page_cancel_requested=false;}
+    if(page_running&&matches(page_request)){page_cancel_requested=true;canceled.store(true);}
+    if(page_ready&&matches(page_request)){page_ready=false;page_reply.clear();}
+    return JS_UNDEFINED;
 }
 void* work(void*){
     if(page_running){page_reply=trofy::read_through_loader(profile,canceled,3000,page_request);
@@ -334,7 +344,11 @@ void trofy_artwork_tick(){
     }
     if(started&&ready.load(std::memory_order_acquire)){
         pthread_join(worker,nullptr);started=false;
-        if(page_running){page_running=false;page_ready=true;}
+        if(page_running){
+            page_running=false;
+            if(page_cancel_requested){page_cancel_requested=false;page_reply.clear();}
+            else page_ready=true;
+        }
         for(auto& reply:replies){auto found=assets.find(reply.request.kind+":"+reply.request.key);if(found==assets.end())continue;
             auto& asset=found->second;asset.loading=false;asset.pending=false;asset.warming=false;asset.error=reply.error;
             // A conservative 32 MiB reservation for EVERY wallpaper used to
@@ -417,7 +431,7 @@ void trofy_artwork_tick(){
     started=!rc;
     if(rc){if(page_running){page_reply="{}";page_ready=true;page_running=false;}for(const auto& request:requests){auto& asset=assets[request.kind+":"+request.key];asset.loading=false;asset.pending=false;asset.warming=false;asset.error="ART:THREAD";}requests.clear();}
 }
-void trofy_stop_artwork(){canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();page_pending=page_running=page_ready=false;page_reply.clear();}
+void trofy_stop_artwork(){canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();}
 void trofy_release_artwork(){unload_card_backdrop();for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
 bool trofy_cover_color(const char* title,unsigned& rgb){
     auto found=assets.find(std::string("cover:")+title);if(found==assets.end()||found->second.image.argb.empty())return false;
@@ -457,6 +471,7 @@ void trofy_install_artwork_api(JSContext* ctx,JSValueConst global){
     auto collection=JS_NewObject(ctx);
     JS_SetPropertyStr(ctx,collection,"request",JS_NewCFunction(ctx,request_page,"request",3));
     JS_SetPropertyStr(ctx,collection,"poll",JS_NewCFunction(ctx,poll_page,"poll",0));
+    JS_SetPropertyStr(ctx,collection,"cancel",JS_NewCFunction(ctx,cancel_page,"cancel",3));
     JS_SetPropertyStr(ctx,global,"__trofyCollection",collection);
 }
 

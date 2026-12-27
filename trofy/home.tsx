@@ -21,8 +21,7 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   const setMomentPage = setHomeMomentPage ?? setLocalPage;
   const latest = s.games[0];
   const key = latest?.id ?? "";
-  // At most two first pages, never recurse through the collection. Mounted
-  // behind the splash, so useful previews can start before the first reveal.
+  // At most two first pages, never recurse through the collection.
   // Existing bounded page/image LRUs retain results when leaving this screen.
   const first = useCollectionPage("media", key, "", s.mode === "live" && !latest?.custom);
   const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live" && !s.games[1]?.custom);

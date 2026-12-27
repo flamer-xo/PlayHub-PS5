@@ -25,6 +25,7 @@ int sceSystemServiceParamGetInt(int parameter,int* value);
 }
 namespace {
 bool exit_requested = false;
+bool home_ready_signaled = false;
 int startup_user = -1;
 GamepadState state;
 #ifdef TROFY_LOCAL_READER
@@ -221,7 +222,12 @@ JSValue poll_startup(JSContext* ctx,JSValueConst,int,JSValueConst*) {
 JSValue cancel_startup(JSContext*,JSValueConst,int,JSValueConst*) {
     trofy::cancel_collection();trofy::store_startup_failed();return JS_UNDEFINED;
 }
+JSValue notify_home_ready(JSContext*,JSValueConst,int,JSValueConst*) {
+    home_ready_signaled = true;
+    return JS_UNDEFINED;
 }
+}
+bool trofy_home_ready() { return home_ready_signaled; }
 void ps5_react_install_host_api(JSContext* ctx) {
     timespec now{};
     if (clock_gettime(CLOCK_REALTIME, &now) == 0)
@@ -246,6 +252,7 @@ void ps5_react_install_host_api(JSContext* ctx) {
     JS_SetPropertyStr(ctx, read_only, "readStartup", JS_NewCFunction(ctx, startup, "readStartup", 0));
     JS_SetPropertyStr(ctx, read_only, "pollStartup", JS_NewCFunction(ctx, poll_startup, "pollStartup", 0));
     JS_SetPropertyStr(ctx, read_only, "cancelStartup", JS_NewCFunction(ctx, cancel_startup, "cancelStartup", 0));
+    JS_SetPropertyStr(ctx, read_only, "notifyHomeReady", JS_NewCFunction(ctx, notify_home_ready, "notifyHomeReady", 0));
     JS_SetPropertyStr(ctx, global, "__trofyReadOnly", read_only);
 #ifdef TROFY_LOCAL_READER
     JSValue web=JS_NewObject(ctx);

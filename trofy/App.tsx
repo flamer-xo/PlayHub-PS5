@@ -46,7 +46,7 @@ import {
 import type { Page, ScreenProps } from "./screens";
 import {LibraryCarousel} from "./library-carousel";
 import {AlbumGallery} from "./album-gallery";
-import {cue,ExperienceProvider,useExperience,getHolidayMusicStartedAt,playIfQuiet,playSectionTone,playTone} from "./experience";
+import {cue,ExperienceProvider,useExperience,playIfQuiet,playSectionTone,playTone} from "./experience";
 import {SeasonalSnow} from "./seasonal-snow";
 import {Settings,type SettingsSection} from "./settings";
 import {PinEditorModal} from "./web-settings";
@@ -54,8 +54,7 @@ import {MediaViewer} from "./media-viewer";
 import {visibleCollection} from "./visibility";
 import {ArtworkActivity,artworkLimitMiB,useOriginalArtState} from "./original-art";
 import type {ArtKind} from "./original-art";
-import {Opening,TrofyMark} from "./brand";
-import {captureTitle} from "./i18n";
+import {TrofyMark} from "./brand";
 type OpeningAsset = {kind: ArtKind; id: string};
 function OpeningImage({kind,id}:OpeningAsset){
   let bytes=0;
@@ -94,8 +93,8 @@ function PlayHub() {
     [image, setImage] = useState<Memory | null>(null),
     [imageList, setImageList] = useState<Memory[]>([]),
     [rawSnapshot, setSnapshot] = useState<Snapshot>(emptySnapshot),
-    [opening, setOpening] = useState(true),
-    [splashExit, setSplashExit] = useState(false),
+    [startupDone, setStartupDone] = useState(false),
+    [deferredReady, setDeferredReady] = useState(false),
     [gameFilter, setGameFilter] = useState(false),
     [trophyFilter, setTrophyFilter] = useState("Todas"),
     [trophyGame, setTrophyGame] = useState("all"),
@@ -103,7 +102,7 @@ function PlayHub() {
     [query, setQuery] = useState(""),
     [keyboard, setKeyboard] = useState(false),
     [detailTab, setDetailTab] = useState("Resumo");
-  const showHolidayNotice=!opening&&hydrated&&rawSnapshot.mode==="live"&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
+  const showHolidayNotice=startupDone&&hydrated&&rawSnapshot.mode==="live"&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
   const snapshot=visibleCollection(rawSnapshot,preferences.hiddenGames);
   const p = getThemePalette(theme, preferences.themeMode);
   useEffect(()=>{
@@ -115,23 +114,22 @@ function PlayHub() {
     if(pendingHeaderFocus.current){focus(pendingHeaderFocus.current);pendingHeaderFocus.current=null;}
   },[page,keyboard,selected?.id,detailTab,showHolidayNotice,focusedKey,focus]);
   useLayoutEffect(()=>{
-    if(splashExit)focus("nav-home");
-  },[splashExit,focus]);
+    if(startupDone)focus("nav-home");
+  },[startupDone,focus]);
   useNavigationEvents(event=>{
-    if(!keyboard&&!opening&&event.type==="move"&&focusedKey?.startsWith("nav-"))playTone(preferences.sound);
+    if(!keyboard&&startupDone&&event.type==="move"&&focusedKey?.startsWith("nav-"))playTone(preferences.sound);
   });
   const homePreviews=useHomePreviews(snapshot);
   const latest=snapshot.games[0];
   const live=snapshot.mode==="live";
-  const trackOpening=opening||artworkLimitMiB()>=192;
-  const galleryOpening=useCollectionPage("media",latest?.id??"","",live&&trackOpening&&!latest?.custom);
+  const trackOpening=deferredReady&&artworkLimitMiB()>=192;
   const latestDetails=useCollectionPage("game",latest?.id??"","",live&&trackOpening&&!latest?.custom&&latest?.detailLoaded===false);
-  const initialTrophies=useTrophyWindow(snapshot,undefined,"all","Todas",0);
+  const initialTrophies=useTrophyWindow(trackOpening?snapshot:emptySnapshot,undefined,"all","Todas",0);
   const openingAssets:OpeningAsset[]=trackOpening?(()=>{
     const featured=highlightedTrophy({...snapshot,trophies:[...(latestDetails.value?.trophies.filter(t=>t.gameId===latest?.id)??[]),...snapshot.trophies]});
     const covers=[...snapshot.games.slice(0,8),...[...snapshot.games].sort((a,b)=>b.minutes-a.minutes).slice(0,5)];
     const trophies=[...initialTrophies.list,...(featured?[featured]:[])].filter(t=>t.earned&&t.stateKnown!==false);
-    const previews=(galleryOpening.value?.memories??snapshot.memories).filter(item=>item.gameId===latest?.id).slice(0,4);
+    const previews=(homePreviews.firstMemories.length?homePreviews.firstMemories:snapshot.memories).filter(item=>item.gameId===latest?.id).slice(0,4);
     return [
       ...[...new Set(covers.map(g=>g.id))].filter(id=>/^(PPSA|CUSA|CUST)\d{5}$/.test(id)).map(id=>({kind:"cover" as const,id})),
       ...[...new Set(trophies.map(t=>t.id))].filter(id=>/^(PPSA|CUSA|CUST)\d{5}-\d{4}$/.test(id)).map(id=>({kind:"trophy" as const,id})),
@@ -140,16 +138,10 @@ function PlayHub() {
   })():[];
   useEffect(()=>subscribeStartupRefresh(value=>{localSnapshot.current=value;setSnapshot(value);}),[]);
   const homeArt = useHomeArt(snapshot.games[0]);
-  const visualsReady=useRef(false);
-  const openingImages=useRef(openingAssets);
-  openingImages.current=openingAssets;
-  visualsReady.current=!homeArt.pending&&!homePreviews.pending&&!initialTrophies.pending;
   useEffect(() => setHomeMomentPage(0), [snapshot.games[0]?.id]);
   useEffect(() => setLibraryPage(0), [query, gameFilter]);
   useEffect(() => {
     let active = true;
-    let reveal: ReturnType<typeof setTimeout>,
-      done: ReturnType<typeof setTimeout>;
     boundedStartup(readStartup, STARTUP_BUDGET_MS).then(({ snapshot: s, timedOut }) => {
       if (!active) return;
       const loaded = s.diagnostics ? s : {
@@ -158,31 +150,18 @@ function PlayHub() {
       };
       localSnapshot.current = loaded;
       setSnapshot(loaded);
-      const shownAt=Date.now();
-      const revealWhenReady=()=>{
-        if(!active)return;
-        const bridge=globalThis.__trofyArtwork;
-        let imagesReady=true;
-        try{imagesReady=!bridge?.peek||openingImages.current.every(({kind,id})=>bridge.peek?.(kind,id)?.pending===false);}catch{}
-        const ready=visualsReady.current&&imagesReady;
-        // A small first view, never the entire collection. Broken or stalled
-        // assets cannot hold the splash beyond this fixed preparation window.
-        if(!ready&&Date.now()-shownAt<5000){reveal=setTimeout(revealWhenReady,75);return;}
-        const musicAt=loaded.mode==="live"?getHolidayMusicStartedAt():0;
-        if(musicAt>0&&Date.now()-musicAt<6300&&Date.now()-shownAt<7800){reveal=setTimeout(revealWhenReady,50);return;}
-        setSplashExit(true);
-        done = setTimeout(() => {
-          if (active) setOpening(false);
-        }, preferences.motion ? 900 : 100);
-      };
-      reveal=setTimeout(revealWhenReady,300);
+      setStartupDone(true);
     });
-    return () => {
-      active = false;
-      clearTimeout(reveal);
-      clearTimeout(done);
-    };
+    return () => { active = false; };
   }, []);
+  useEffect(() => {
+    if (!startupDone) return;
+    // Home UI has now committed; allow native host to hide the PS5 OS splash
+    // after presenting this frame, and defer non-critical prewarming.
+    try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
+    const timer = setTimeout(() => setDeferredReady(true), 0);
+    return () => clearTimeout(timer);
+  }, [startupDone]);
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
     if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
     if(next==="settings"){
@@ -266,7 +245,7 @@ function PlayHub() {
   }
   function tabs(action: string) {
     if (showHolidayNotice) return true;
-    if (keyboard || image || trophy || opening) return false;
+    if (keyboard || image || trophy || !startupDone) return false;
     if(action==="touchpad"){playSectionTone(cue.record);go("settings",{silent:true});return true;}
     if (action !== "l1" && action !== "r1") return false;
     if (selected) {
@@ -420,21 +399,22 @@ function PlayHub() {
           overflow: "hidden",
         }}
       >
-        {(opening||artworkLimitMiB()>=192?openingAssets:[]).map(asset=><OpeningImage key={asset.kind+":"+asset.id} {...asset}/>)}
+        {openingAssets.map(asset=><OpeningImage key={asset.kind+":"+asset.id} {...asset}/>)}
         <ArtworkActivity active={!image&&!trophy}>
         {selected ? <GameBackdrop key={`backdrop-${selected.id}`} game={selected} p={p} cachedSource={selected.id === snapshot.games[0]?.id && homeArt.wallpaper ? homeArt.source : undefined} /> : null}
         <FocusScope key={`${page}:${selected?.id ?? "overview"}`} autoFocus={!carousel}>
-          {page === "diagnostics" ? content() : carousel ? <LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>
+          {!startupDone ? <Box w={1600} h={900} c={p.bg} /> : page === "diagnostics" ? content() : carousel ? <LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>
             {!selected&&page!=="settings"&&page!=="stats"&&<Box x={155} y={108} w={1290}><CollectionMetrics s={snapshot} p={p} width={1290} /></Box>}
             <Box x={155} y={page==="settings"?110:selected||page==="stats"?128:190} w={1290} h={658}>{content()}</Box>
           </>}
-          {page!=="diagnostics"&&!carousel&&!albumGallery ? <ConsoleHeader p={p} s={snapshot} page={page} home={page === "home" && !selected} go={go} search={search} trophyFilter={trophyFilter} /> : null}
+          {startupDone&&page!=="diagnostics"&&!carousel&&!albumGallery ? <ConsoleHeader p={p} s={snapshot} page={page} home={page === "home" && !selected} go={go} search={search} trophyFilter={trophyFilter} /> : null}
         </FocusScope>
         </ArtworkActivity>
-        {page!=="diagnostics"&&!photoVisible?<HeaderUnderline p={p} page={page} home={page==="home"&&!selected} focusedKey={focusedKey}/>:null}
-        {page!=="diagnostics"&&!carousel?<Footer background={p.bg} right={snapshot.mode==="demo"?<Label size={12} color={p.muted}>Demonstração · Dados ilustrativos</Label>:undefined}>
+        {startupDone&&page!=="diagnostics"&&!photoVisible?<HeaderUnderline p={p} page={page} home={page==="home"&&!selected} focusedKey={focusedKey}/>:null}
+        {startupDone&&page!=="diagnostics"&&!carousel?<Footer background={p.bg} right={snapshot.mode==="demo"?<Label size={12} color={p.muted}>Demonstração · Dados ilustrativos</Label>:undefined}>
           <ControlHint control="X" label={focusedKey?.startsWith("nav-")?"Selecionar":focusedKey?.startsWith("memory-")?"Abrir prévia":focusedKey?.startsWith("trophy-card-")?"Ver conquista":page==="home"||page==="activity"||page==="stats"?"Abrir registro":"Selecionar"} color={p.muted}/>
           {page!=="home"||selected?<ControlHint control="○" label="Voltar" color={p.muted}/>:null}
+          {albumGallery?<ControlHint control="△" label="Filtrar" color={p.muted}/>:null}
           {page!=="settings"?<ControlHint control={page==="gallery"?"L2 / R2":"L1 / R1"} label={page==="gallery"?"Rolar":"Navegar"} color={p.muted}/>:null}
           <ControlHint control="options" label="Sair" color={p.muted}/>
         </Footer>:null}
@@ -453,7 +433,7 @@ function PlayHub() {
             }}
           />
         ) : null}
-        {!opening ? <SeasonalSnow active={!keyboard && !pinEditorOpen} /> : null}
+        {startupDone ? <SeasonalSnow active={!keyboard && !pinEditorOpen} /> : null}
         {showHolidayNotice ? (
           <Box w={1600} h={900} c="#0812249E" style={{ zIndex: 14 }}>
             <FocusScope autoFocus trap onBack={() => { dismissHolidayNotice(false); return true; }} onAction={() => true}>
@@ -537,7 +517,6 @@ function PlayHub() {
           </Box>
         ) : null}
         {pinEditorOpen ? <PinEditorModal p={p} close={() => setPinEditorOpen(false)} /> : null}
-        {opening ? <Opening ready={splashExit} motionEnabled={preferences.motion} showSlogan={hydrated}/> : null}
       </View>
     </FocusScope>
   );

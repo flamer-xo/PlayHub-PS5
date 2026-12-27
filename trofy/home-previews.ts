@@ -20,5 +20,5 @@ export function useHomePreviews(s:Snapshot){
  const b=usePinnedPreview(recent[1]?.id??"",!!recent[1]&&!recent[1].artKey);
  const c=usePinnedPreview(recent[2]?.id??"",!!recent[2]&&!recent[2].artKey);
  const waiting=(game:string|undefined,page:typeof first)=>s.mode==="live"&&!!game&&!!globalThis.__trofyCollection&&!page.value&&!page.error;
- return {ids:new Set(recent.map(m=>m.id)),pending:waiting(s.games[0]?.id,first)||waiting(s.games[1]?.id,second)||!!(a.pending||b.pending||c.pending)};
+ return {ids:new Set(recent.map(m=>m.id)),firstMemories:first.value?.memories??[],pending:waiting(s.games[0]?.id,first)||waiting(s.games[1]?.id,second)||!!(a.pending||b.pending||c.pending)};
 }

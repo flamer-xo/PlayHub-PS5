@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { View } from "@ps5-react/core";
 import { Label } from "./ui";
 
-// A render exception must not leave the last splash frame looking like an
-// endless collection. This fallback does no reads, retries or writes.
+// A render exception must not stall startup with an unhandled error.
+// This fallback does no reads, retries or writes.
 export class InterfaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
