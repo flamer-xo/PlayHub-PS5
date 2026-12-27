@@ -1746,7 +1746,7 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "ja": "このゲームのビデオはありません。"
   },
   "Use △ para trocar o filtro ou escolha outro jogo.": {
-    "ko": "△ 버튼을 눌러 필터를 바꾸거나 다른 게임을 선택하세요.",
+    "ko": "△로 필터를 변경하거나 다른 게임을 선택하세요.",
     "zh-CN": "按 △ 切换筛选或选择其他游戏。",
     "ja": "△でフィルターを切り替えるか別のゲームを選択してください。"
   }

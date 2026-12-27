@@ -19,4 +19,6 @@ export function TrofyMark({size=128}:{size?:number}){
  </Svg>;
 }
 export const PlayHubMark = TrofyMark;
+// Compatibility stub kept for web/lab/console-refinement; PS5 TV UI boots directly to Home.
+export function Opening(_props:{ready:boolean;motionEnabled:boolean;showSlogan?:boolean}){return null;}
 
