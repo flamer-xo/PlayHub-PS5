@@ -6,7 +6,7 @@ import {ControlHint,Footer} from "./footer";
 import { Home } from "./home";
 import { useHomeArt } from "./home-art";
 import {useHomePreviews} from "./home-previews";
-import {useCollectionPage,startMediaIndex} from "./collection-pages";
+import {useCollectionPage,startMediaIndex,syncMediaIndexContext} from "./collection-pages";
 import {highlightedTrophy,spotlightGames} from "./home-data";
 import { InterfaceBoundary } from "./interface-boundary";
 import { ConsoleHeader, CollectionMetrics, HeaderUnderline } from "./console-header";
@@ -211,6 +211,19 @@ function PlayHub() {
     const pollTimer=setTimeout(()=>setHomeReadyTick(n=>n+1),32);
     return ()=>clearTimeout(pollTimer);
   }, [startupDone,live,snapshot.games.length,homeArt.pending,homePreviews.pending,homeDetailsNeeded,latestDetails.value,latestDetails.error,visibleHomeCoverIds.join(","),featuredHomeTrophyId,homeReadyTick]);
+  const customMediaSig=snapshot.games
+    .filter(g=>g.custom)
+    .map(g=>`${g.id}:${g.linkedCaptureTitleId??""}:${g.title}`)
+    .join("|");
+  useEffect(()=>{
+    if(!live)return;
+    const changed=syncMediaIndexContext(preferences.includeAllProfiles,customMediaSig);
+    if(changed&&homeRevealedRef.current){
+      // Allow async savePreferences() to flush preferences.json before re-indexing.
+      const timer=setTimeout(()=>startMediaIndex(),400);
+      return ()=>clearTimeout(timer);
+    }
+  },[live,preferences.includeAllProfiles,customMediaSig]);
   useEffect(()=>{
     if(!startupDone||homeRevealedRef.current)return;
     // Hard JS-side safety timeout (5.2s, safely under the 6s native splash cap)

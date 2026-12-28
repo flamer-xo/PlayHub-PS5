@@ -45,8 +45,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const [mediaFilter,setMediaFilter]=useState<MediaFilter>(selectedFilter);
  const index=Math.max(0,Math.min(album,s.games.length-1)),game=s.games[index],key=game?.id??"";
  const [settledKey,setSettledKey]=useState(key);
- const indexed=isMediaIndexed();
- const isCached=s.mode!=="live"||!key||indexed||hasCollectionPage("media",key,"");
+ const isCached=s.mode!=="live"||!key||hasCollectionPage("media",key,"");
  const queryKey=isCached?key:settledKey;
  const [position,setPosition]=useState<Position>(initial);
  const current=useRef(key),target=useRef<"capture"|"album"|null>(null);
@@ -99,7 +98,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const more=!!response.value?.mediaMore&&!!response.value.mediaCursor&&response.value.mediaCursor!==pos.cursors[pos.batch]&&pos.cursors.length<64;
  function store(next:Position){setPosition(next);}
  useEffect(()=>{
-  if(s.mode!=="live"||!key||isMediaIndexed()||hasCollectionPage("media",key,"")){setSettledKey(key);return;}
+  if(s.mode!=="live"||!key||hasCollectionPage("media",key,"")){setSettledKey(key);return;}
   const timer=setTimeout(()=>setSettledKey(key),ALBUM_DEBOUNCE_MS);
   return ()=>clearTimeout(timer);
  },[key,s.mode,mediaIndexVersion]);

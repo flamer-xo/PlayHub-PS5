@@ -197,33 +197,88 @@ bool downscale_image(const OriginalImage& src,OriginalImage& dst,unsigned max_w,
     if(dst_w>max_w){dst_h=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_h)*max_w+dst_w/2)/dst_w));dst_w=max_w;}
     if(dst_h>max_h){dst_w=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_w)*max_h+dst_h/2)/dst_h));dst_h=max_h;}
     if(dst_w==src.width&&dst_h==src.height){dst=src;return true;}
+    const unsigned sw=src.width,sh=src.height;
+    // Separable premultiplied Catmull-Rom bicubic resampling with anti-aliased
+    // filter support for downscaling (>1.0 ratio). Preserves crisp edges and
+    // fine UI/text detail on 4K TVs without nearest-neighbor aliasing or blur.
+    auto catmull_rom=[](double x)->double{
+        const double ax=x<0.0?-x:x;
+        if(ax<1.0)return ((1.5*ax-2.5)*ax*ax)+1.0;
+        if(ax<2.0)return ((-0.5*ax+2.5)*ax-4.0)*ax+2.0;
+        return 0.0;
+    };
+    auto clamp_u8=[](double v,double hi)->unsigned{
+        if(v<=0.0)return 0u;
+        if(v>=hi)return static_cast<unsigned>(hi+0.5);
+        return static_cast<unsigned>(v+0.5);
+    };
+    struct Tap {unsigned start;std::vector<double> weights;};
+    auto build_taps=[&](unsigned in_size,unsigned out_size)->std::vector<Tap>{
+        const double scale=static_cast<double>(in_size)/static_cast<double>(out_size);
+        const double support=scale>1.0?2.0*scale:2.0;
+        const double inv_scale=scale>1.0?1.0/scale:1.0;
+        std::vector<Tap> taps(out_size);
+        for(unsigned o=0;o<out_size;o++){
+            const double center=(static_cast<double>(o)+0.5)*scale-0.5;
+            const int i0=std::max(0,static_cast<int>(center-support));
+            const int i1=std::min(static_cast<int>(in_size)-1,static_cast<int>(center+support+1.0));
+            Tap t{static_cast<unsigned>(i0),{}};
+            t.weights.reserve(static_cast<std::size_t>(i1-i0+1));
+            double sum=0.0;
+            for(int i=i0;i<=i1;i++){
+                const double w=catmull_rom((static_cast<double>(i)-center)*inv_scale);
+                t.weights.push_back(w);
+                sum+=w;
+            }
+            if(sum!=0.0){
+                const double inv_sum=1.0/sum;
+                for(double& w:t.weights)w*=inv_sum;
+            }
+            taps[o]=std::move(t);
+        }
+        return taps;
+    };
+    const auto h_taps=build_taps(sw,dst_w);
+    const auto v_taps=build_taps(sh,dst_h);
+    // Horizontal pass: sw x sh -> dst_w x sh (floating premultiplied RGBA).
+    std::vector<float> tmp(std::size_t(sh)*dst_w*4u);
+    for(unsigned y=0;y<sh;y++){
+        const std::uint32_t* srow=src.argb.data()+std::size_t(y)*sw;
+        float* trow=tmp.data()+std::size_t(y)*dst_w*4u;
+        for(unsigned x=0;x<dst_w;x++){
+            const auto& t=h_taps[x];
+            double aa=0.0,rr=0.0,gg=0.0,bb=0.0;
+            for(std::size_t k=0;k<t.weights.size();k++){
+                const double w=t.weights[k];
+                const std::uint32_t px=srow[t.start+k];
+                aa+=static_cast<double>((px>>24)&255u)*w;
+                rr+=static_cast<double>((px>>16)&255u)*w;
+                gg+=static_cast<double>((px>>8)&255u)*w;
+                bb+=static_cast<double>(px&255u)*w;
+            }
+            trow[x*4u+0]=static_cast<float>(aa);
+            trow[x*4u+1]=static_cast<float>(rr);
+            trow[x*4u+2]=static_cast<float>(gg);
+            trow[x*4u+3]=static_cast<float>(bb);
+        }
+    }
+    // Vertical pass: dst_w x sh -> dst_w x dst_h.
     OriginalImage out;
     out.width=dst_w;out.height=dst_h;out.opaque=src.opaque;
     out.argb.resize(std::size_t(dst_w)*dst_h);
-    const unsigned sw=src.width,sh=src.height;
-    // Exact overlap area integration over premultiplied ARGB keeps edges and
-    // thin UI/text detail crisp without aliasing or color fringing.
     for(unsigned y=0;y<dst_h;y++){
-        const unsigned sy0=static_cast<unsigned>(std::uint64_t(y)*sh/dst_h);
-        unsigned sy1=std::max(sy0+1u,static_cast<unsigned>((std::uint64_t(y+1)*sh+dst_h-1)/dst_h));
-        if(sy1>sh)sy1=sh;
+        const auto& t=v_taps[y];
+        std::uint32_t* drow=out.argb.data()+std::size_t(y)*dst_w;
         for(unsigned x=0;x<dst_w;x++){
-            const unsigned sx0=static_cast<unsigned>(std::uint64_t(x)*sw/dst_w);
-            unsigned sx1=std::max(sx0+1u,static_cast<unsigned>((std::uint64_t(x+1)*sw+dst_w-1)/dst_w));
-            if(sx1>sw)sx1=sw;
-            std::uint64_t aa=0,rr=0,gg=0,bb=0,cnt=0;
-            for(unsigned sy=sy0;sy<sy1;sy++){
-                const std::uint32_t* row=src.argb.data()+std::size_t(sy)*sw;
-                for(unsigned sx=sx0;sx<sx1;sx++){
-                    const std::uint32_t px=row[sx];
-                    aa+=(px>>24)&255;rr+=(px>>16)&255;gg+=(px>>8)&255;bb+=px&255;cnt++;
-                }
+            double aa=0.0,rr=0.0,gg=0.0,bb=0.0;
+            for(std::size_t k=0;k<t.weights.size();k++){
+                const double w=t.weights[k];
+                const float* s=tmp.data()+(std::size_t(t.start+k)*dst_w+x)*4u;
+                aa+=s[0]*w;rr+=s[1]*w;gg+=s[2]*w;bb+=s[3]*w;
             }
-            const std::uint64_t half=cnt/2;
-            out.argb[std::size_t(y)*dst_w+x]=(static_cast<std::uint32_t>((aa+half)/cnt)<<24)
-                |(static_cast<std::uint32_t>((rr+half)/cnt)<<16)
-                |(static_cast<std::uint32_t>((gg+half)/cnt)<<8)
-                |static_cast<std::uint32_t>((bb+half)/cnt);
+            const unsigned a=src.opaque?255u:clamp_u8(aa,255.0);
+            const double hi=static_cast<double>(a);
+            drow[x]=(a<<24)|(clamp_u8(rr,hi)<<16)|(clamp_u8(gg,hi)<<8)|clamp_u8(bb,hi);
         }
     }
     dst=std::move(out);
@@ -231,7 +286,7 @@ bool downscale_image(const OriginalImage& src,OriginalImage& dst,unsigned max_w,
 }
 std::string thumb_cache_key(const std::string& kind,const std::string& identity){
     if(kind.empty()||identity.empty())return {};
-    std::string input="TFTC1|"+kind+"|"+identity;
+    std::string input="TFTC2|"+kind+"|"+identity;
     std::uint64_t h1=14695981039346656037ULL,h2=0x9e3779b97f4a7c15ULL;
     for(unsigned char c:input){
         h1^=c;h1*=1099511628211ULL;

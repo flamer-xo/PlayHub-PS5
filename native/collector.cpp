@@ -561,7 +561,7 @@ void scan_direct_dir(const std::string& abs_dir,const std::string& rel_dir,const
                      const std::string& category,unsigned depth,unsigned& scanned,bool& partial,
                      const Context& context,const std::set<std::string>& seen_keys,
                      std::vector<DirectMediaCandidate>& out,std::size_t max_candidates,unsigned scan_limit,
-                     bool allow_any_media=false){
+                     bool allow_any_media=false,bool all_profiles=true,unsigned profile=0){
     if(depth>4||!context.alive()||out.size()>=max_candidates||scanned>scan_limit)return;
     int fd=checked_open(abs_dir,O_RDONLY|O_DIRECTORY);
     if(fd<0)return;
@@ -586,10 +586,16 @@ void scan_direct_dir(const std::string& abs_dir,const std::string& rel_dir,const
         struct stat st{};
         if(descriptor_stat(abs_path.c_str(),&st)!=0)continue;
         if(S_ISDIR(st.st_mode)){
-            scan_direct_dir(abs_path,rel_path,game_id,category,depth+1,scanned,partial,context,seen_keys,out,max_candidates,scan_limit,allow_any_media);
+            scan_direct_dir(abs_path,rel_path,game_id,category,depth+1,scanned,partial,context,seen_keys,out,max_candidates,scan_limit,allow_any_media,all_profiles,profile);
         }else if(S_ISREG(st.st_mode)&&st.st_size>0){
             auto ext=media_extension_if_valid(category,name,allow_any_media);
             if(ext.empty()||seen_keys.contains(rel_path))continue;
+            if(!all_profiles&&rel_path.find("/NPXS40087/")!=std::string::npos){
+                auto dot=name.rfind('.');
+                if(dot==24&&capture_base(name.substr(0,24))){
+                    if(!capture_owner(abs_dir+"/"+name.substr(0,24)+".dat",profile,context))continue;
+                }
+            }
             const std::string item_cat=media_ext_is_video(ext)?"video":"photo";
             out.push_back({rel_path,game_id,item_cat,name,capture_date_from_stat(st,name),capture_title_from_filename(name,item_cat),ext});
         }
@@ -643,6 +649,7 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
           if(nt.size()>=3)norm_titles.emplace(nt,id);
       }
       auto link=text(game,"linkedCaptureTitleId",140);
+      if(link.empty())link=text(game,"linkedTitleId",140);
       if(!link.empty())explicit_links.emplace(link,id);
       for(const auto& category:{std::string("photo"),std::string("video")}){
         auto directory=roots.media+"/"+category+"/NPXS40087/"+id;
@@ -675,22 +682,34 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             auto id=candidate.id,category=candidate.category,shard=candidate.shard;
             if(!all_profiles&&!capture_owner(path+".dat",profile,context)){skipped++;return;}
             File meta(path+".meta",16384);auto bytes=meta.read(0,meta.fd>=0?meta.original.st_size:0,context);
-            if(bytes.empty()||bytes!=meta.read(0,bytes.size(),context)){format++;return;}
-            auto data=parse(bytes);auto meta_id=text(data,"appVerTitleId",9);
-            if((meta_id!=id&&!(meta_id.empty()&&identifier(id,"NPXS",9)))||!data.contains("segmentInfo")){format++;return;}
-            auto start=integer(data["segmentInfo"],"start",32503680000000ULL);
-            auto end=integer(data["segmentInfo"],"end",32503680000000ULL);
-            if(start==UINT64_MAX||end==UINT64_MAX||end<start||end-start>3600000){format++;return;}
+            std::string date_str;
+            uint64_t duration_ms=0;
+            if(bytes.empty()||bytes!=meta.read(0,bytes.size(),context)){
+                if(!all_profiles){format++;return;}
+            }else{
+                auto data=parse(bytes);auto meta_id=text(data,"appVerTitleId",9);
+                if(!all_profiles&&(meta_id!=id&&!(meta_id.empty()&&identifier(id,"NPXS",9)))){format++;return;}
+                if(data.contains("segmentInfo")){
+                    auto start=integer(data["segmentInfo"],"start",32503680000000ULL);
+                    auto end=integer(data["segmentInfo"],"end",32503680000000ULL);
+                    if(start!=UINT64_MAX&&end!=UINT64_MAX&&end>=start&&end-start<=3600000){
+                        date_str=capture_date(start);
+                        duration_ms=end-start;
+                    }else if(!all_profiles){format++;return;}
+                }else if(!all_profiles){format++;return;}
+            }
             std::string suffix;
+            struct stat media_st{};
             auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
             for(const auto& extension:extensions){File media(path+"."+extension,category=="photo"?64*1024*1024ULL:8*1024*1024*1024ULL);
-                if(media.fd>=0&&media.original.st_size>0){suffix=extension;break;}}
+                if(media.fd>=0&&media.original.st_size>0){suffix=extension;media_st=media.original;break;}}
             if(suffix.empty()){skipped++;return;}
+            if(date_str.empty())date_str=capture_date_from_stat(media_st,base+"."+suffix);
             auto key=category+"/NPXS40087/"+id+"/"+shard+"/"+base+"."+suffix;
             seen_keys.insert(key);
             Json item={{"id",key},{"gameId",id},{"title",category=="photo"?"Captura de tela":"Clipe de jogo"},
                        {"kind",category=="photo"?"image":"video"},{"format",suffix},{"hdr",suffix=="jxr"},
-                       {"date",capture_date(start)},{"durationMs",end-start},{"trophyIds",Json::array()}};
+                       {"date",std::move(date_str)},{"durationMs",duration_ms},{"trophyIds",Json::array()}};
             File ext(path+".ext",8192);auto extra=ext.read(0,ext.fd>=0?ext.original.st_size:0,context);
             auto links=parse(extra);auto bound=bindings.find(id);
             if(!extra.empty()&&extra==ext.read(0,extra.size(),context)&&integer(links,"version",3)==3
@@ -727,7 +746,7 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
                         std::string rel=category+"/"+app_ns+"/"+id;
                         std::string abs=roots.media+"/"+rel;
                         bool dir_partial=false;
-                        scan_direct_dir(abs,rel,id,category,0,scanned,dir_partial,context,seen_keys,direct_items,max_direct,scan_limit,false);
+                        scan_direct_dir(abs,rel,id,category,0,scanned,dir_partial,context,seen_keys,direct_items,max_direct,scan_limit,false,all_profiles,profile);
                         if(dir_partial)partial=true;
                     }
                 }
@@ -754,7 +773,7 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
                         std::string rel=category+"/"+ns_name+"/"+sub;
                         std::string abs=ns_abs+"/"+sub;
                         bool dir_partial=false;
-                        scan_direct_dir(abs,rel,matched,category,0,scanned,dir_partial,context,seen_keys,direct_items,max_direct,scan_limit,is_qk);
+                        scan_direct_dir(abs,rel,matched,category,0,scanned,dir_partial,context,seen_keys,direct_items,max_direct,scan_limit,is_qk,all_profiles,profile);
                         if(dir_partial)partial=true;
                     }
                     if(ns_partial)partial=true;
@@ -1001,15 +1020,16 @@ std::string capture_format(const Roots& roots,unsigned profile,const std::string
 }
 #if defined(TROFY_WEB_HELPER) || defined(TROFY_DISK_HELPER)
 void collect_custom_gallery(const Roots& roots,const std::string& cust_id,const Context& context,Json& memories,std::size_t limit=36){
-    if(!identifier(cust_id,"CUST",9)||!memories.is_array()||memories.size()>=limit)return;
+    if(!identifier(cust_id,"CUST",9)||!memories.is_array()||limit==0)return;
     auto root=custom_gallery_root(roots);
     if(root.empty())return;
     auto dir=root+"/"+cust_id;
     unsigned scanned=0;bool partial=false;
     auto files=direct_entries(dir,context,scanned,partial,256);
     std::sort(files.begin(),files.end(),std::greater<std::string>());
+    std::size_t added=0;
     for(const auto& name:files){
-        if(!context.alive()||memories.size()>=limit)break;
+        if(!context.alive()||added>=limit)break;
         if(!valid_custom_image_name(name))continue;
         auto dot=name.rfind('.');
         if(dot==std::string::npos)continue;
@@ -1031,6 +1051,7 @@ void collect_custom_gallery(const Roots& roots,const std::string& cust_id,const 
             {"durationMs",0},
             {"trophyIds",Json::array()}
         });
+        ++added;
     }
 }
 #endif
@@ -2337,11 +2358,16 @@ std::string read_original_cache_id(const Roots& roots,unsigned profile,const Art
             if(root.empty())return {};
             return stat_id(root+"/"+request.key.substr(15),8*1024*1024ULL);
         }
+        // Photos: ALWAYS key off the untouched full-res capture so we never
+        // cache or display tiny blurry Sony thumbnails when higher-res exists.
+        if(!media_ext_is_video(suffix)){
+            auto id=stat_id(roots.media+"/"+request.key,original_source_limit);
+            if(!id.empty())return id;
+        }
         for(const auto& extension:{std::string("jxr"),std::string("png"),std::string("jpeg"),std::string("jpg")}){
             auto id=stat_id(roots.media+"/thumbnails/"+request.key+"."+extension,original_source_limit);
             if(!id.empty())return id;
         }
-        if(!media_ext_is_video(suffix))return stat_id(roots.media+"/"+request.key,original_source_limit);
         return {};
     }
     if(request.kind=="cover"||request.kind=="background"){
@@ -2380,6 +2406,14 @@ std::string read_original_cache_id(const Roots& roots,unsigned profile,const Art
             auto id=stat_id(root+"/"+title+"/icon0.png",original_source_limit);
             if(!id.empty())return id;
         }
+#ifdef TROFY_DISK_HELPER
+        if(request.kind=="cover"){
+            std::vector<unsigned char> pbytes;std::string pfmt,prev;
+            if(read_portable_cover(title,pbytes,pfmt,prev)&&!prev.empty()){
+                return "portable:"+title+"|"+prev;
+            }
+        }
+#endif
     }
     return {};
 }
@@ -2404,15 +2438,19 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
             return src;
         }
         bool photo=!media_ext_is_video(suffix);
+        // Full-screen lightbox/viewer ALWAYS reads the untouched original capture.
         if(request.kind=="photo")return photo?read_file(roots.media+"/"+request.key,suffix):ArtSource{};
+        // Gallery card thumbnails for photos: ALWAYS decode from the crisp full-res
+        // capture first (resampled to 1280x720 with Catmull-Rom) rather than tiny
+        // blurry Sony system thumbnails. Fall back to thumbnails/ only if unreadable.
+        if(photo){
+            auto orig=read_file(roots.media+"/"+request.key,suffix);
+            if(!orig.bytes.empty())return orig;
+        }
         for(const auto& extension:{std::string("jxr"),std::string("png"),std::string("jpeg"),std::string("jpg")}){
             auto image=read_file(roots.media+"/thumbnails/"+request.key+"."+extension,extension);
             if(!image.bytes.empty())return image;
         }
-        // A newly saved photo may not have a system thumbnail yet. Its own
-        // validated original can serve the preview; videos are never decoded
-        // here. The existing per-request pixel/time limits still apply.
-        if(photo)return read_file(roots.media+"/"+request.key,suffix);
         return {};
     }
     auto title=request.key.substr(0,9);
@@ -2431,7 +2469,7 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
                 if(fname.empty()||!valid_custom_image_name(fname))return {};
                 std::vector<unsigned char> bytes;std::string fmt,rev;
                 if(!read_custom_media(fname,bytes,fmt,rev)||bytes.empty())return {};
-                return {fmt=="jpg"?"custom-jpg":"custom-png",std::move(bytes)};
+                return {fmt=="jpg"?"custom-jpg":"custom-png",std::move(bytes),rev.empty()?std::string{}:("custom:"+fname+"|"+rev)};
             }
 #endif
             return {};
@@ -2454,13 +2492,13 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
                 for(const auto& ext:{std::string("jxr"),std::string("png"),std::string("jpg"),std::string("jpeg")}){
                     File media(path+"."+ext,artwork_source_limit);
                     if(media.fd<0||media.original.st_size<=0)continue;
+                    auto orig=read_file(path+"."+ext,ext);
+                    if(!orig.bytes.empty())return orig;
                     auto key="photo/NPXS40087/"+title+"/"+shard+"/"+base_name+"."+ext;
                     for(const auto& text_ext:{std::string("jxr"),std::string("png"),std::string("jpeg"),std::string("jpg")}){
                         auto thumb=read_file(roots.media+"/thumbnails/"+key+"."+text_ext,text_ext);
                         if(!thumb.bytes.empty())return thumb;
                     }
-                    auto orig=read_file(path+"."+ext,ext);
-                    if(!orig.bytes.empty())return orig;
                 }
             }
             if(!sub.alive())return {};
@@ -2485,7 +2523,7 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
         if(request.kind=="cover"){
             std::vector<unsigned char> pbytes;std::string pfmt,prev;
             if(read_portable_cover(title,pbytes,pfmt,prev)&&!pbytes.empty()){
-                return {pfmt=="jpg"?"custom-jpg":pfmt=="webp"?"custom-webp":"custom-png",std::move(pbytes)};
+                return {pfmt=="jpg"?"custom-jpg":pfmt=="webp"?"custom-webp":"custom-png",std::move(pbytes),prev.empty()?std::string{}:("portable:"+title+"|"+prev)};
             }
         }
 #endif
@@ -2586,87 +2624,139 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
     return {"png",std::move(bytes)};
 }
 std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cancel,int budget_ms,const PageRequest& page) {
+    auto resolve_custom_capture_link=[&](const Json& item)->std::string{
+        auto lnk=text(item,"linkedCaptureTitleId",140);
+        if(lnk.empty())lnk=text(item,"linkedTitleId",140);
+        if(identifier(lnk,"PPSA",9)||identifier(lnk,"CUSA",9))return lnk;
+        if(lnk.starts_with("_QkVidEdt/")&&safe_media_segment(lnk.substr(10)))return lnk;
+        return {};
+    };
     if(page.kind=="media-index"){
         if(!same_profile(profile))return "{}";
         Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,2400))};
         const bool all_profiles=include_all_profiles(roots);
+        if(roots.media.empty()){
+            Json resp={
+                {"mode","live"},{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()},
+                {"indexed",false},{"partial",true},{"allProfiles",all_profiles},{"mediaIndex",Json::object()},
+                {"diagnostics",Json::array({"MEDIA_INDEX:NO_MEDIA_ROOT"})}
+            };
+            return resp.dump();
+        }
         std::set<std::string> wanted_ids;
         std::map<std::string,std::string> norm_titles;
         std::map<std::string,std::string> explicit_links;
-        std::map<std::string,std::string> custom_capture_map;
+        std::map<std::string,std::vector<std::string>> custom_capture_map;
+        std::set<std::string> custom_id_set;
         std::vector<std::string> custom_ids;
+        std::vector<std::string> game_order;
+        std::set<std::string> game_order_seen;
+        auto push_order=[&](const std::string& id){
+            if(!id.empty()&&game_order_seen.insert(id).second)game_order.push_back(id);
+        };
         auto add_title=[&](const std::string& id,const std::string& title){
             if(title.empty()||title==id)return;
             auto nt=normalize_title_match(title);
             if(nt.size()>=3)norm_titles.emplace(nt,id);
         };
-        if(!roots.cache.empty()){
-            File cache(roots.cache+"/index.json",4*1024*1024);
-            auto cached=parse(cache.read(0,cache.fd<0?0:cache.original.st_size,context),4*1024*1024);
-            if(cached.is_object()&&cached.contains("games")&&cached["games"].is_array()){
-                for(const auto& g:cached["games"]){
-                    auto id=text(g,"id",9);
-                    if(!identifier(id,"PPSA",9)&&!identifier(id,"CUSA",9))continue;
-                    wanted_ids.insert(id);
-                    add_title(id,text(g,"title",120));
-                    auto link=text(g,"linkedCaptureTitleId",140);
-                    if(!link.empty())explicit_links.emplace(link,id);
-                }
+        auto register_custom_link=[&](const std::string& cid,const std::string& linked_cap){
+            if(cid.empty()||linked_cap.empty())return;
+            if(identifier(linked_cap,"PPSA",9)||identifier(linked_cap,"CUSA",9)){
+                wanted_ids.insert(linked_cap);
+                auto& vec=custom_capture_map[linked_cap];
+                if(std::find(vec.begin(),vec.end(),cid)==vec.end())vec.push_back(cid);
+                push_order(linked_cap);
+            }else if(linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10))){
+                explicit_links.emplace(linked_cap,cid);
             }
-        }
-        if(!roots.metadata.empty()&&context.alive()){
-            unsigned scanned=0;bool partial=false;
-            for(const auto& id:direct_entries(roots.metadata,context,scanned,partial,1024)){
-                if(identifier(id,"PPSA",9)||identifier(id,"CUSA",9))wanted_ids.insert(id);
-            }
-        }
+        };
+        std::string custom_rev;
 #ifdef TROFY_DISK_HELPER
         {
+            custom_rev=custom_games_revision();
             auto custom_store=Json::parse(load_custom_games_json(),nullptr,false);
             if(custom_store.is_object()&&custom_store.contains("games")&&custom_store["games"].is_array()){
                 for(const auto& item:custom_store["games"]){
                     if(!item.is_object())continue;
                     auto cid=text(item,"id",9);
                     if(!identifier(cid,"CUST",9))continue;
-                    custom_ids.push_back(cid);
+                    if(custom_id_set.insert(cid).second)custom_ids.push_back(cid);
                     wanted_ids.insert(cid);
                     add_title(cid,text(item,"title",120));
-                    auto linked_cap=text(item,"linkedCaptureTitleId",140);
-                    if(linked_cap.empty())linked_cap=text(item,"linkedTitleId",140);
-                    if(identifier(linked_cap,"PPSA",9)||identifier(linked_cap,"CUSA",9)){
-                        wanted_ids.insert(linked_cap);
-                        custom_capture_map[linked_cap]=cid;
-                    }else if(linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10))){
-                        explicit_links.emplace(linked_cap,cid);
-                    }
+                    register_custom_link(cid,resolve_custom_capture_link(item));
                 }
             }
         }
 #endif
-        Json all_memories=Json::array();
-        std::set<std::string> seen_keys;
-        if(!roots.media.empty()&&context.alive()){
-            // 1. Query av_content.db ONCE read-only for the entire library.
-            scan_av_content_db(roots,profile,all_profiles,wanted_ids,norm_titles,explicit_links,context,seen_keys,all_memories,4096);
-            // 2. Scan NPXS40087 .meta entries once per game with media folders (stat + direct listing only).
-            unsigned scanned=0;bool partial=false;
-            std::set<std::string> media_games;
-            for(const auto& category:{std::string("photo"),std::string("video")}){
-                for(const auto& app_ns:{std::string("NPXS40087"),std::string("NPXS20001")}){
-                    for(const auto& id:direct_entries(roots.media+"/"+category+"/"+app_ns,context,scanned,partial,512)){
-                        if(!context.alive())break;
-                        if(wanted_ids.contains(id))media_games.insert(id);
+        if(!roots.cache.empty()){
+            File cache(roots.cache+"/index.json",4*1024*1024);
+            auto cached=parse(cache.read(0,cache.fd<0?0:cache.original.st_size,context),4*1024*1024);
+            if(cached.is_object()&&cached.contains("games")&&cached["games"].is_array()){
+                for(const auto& g:cached["games"]){
+                    auto id=text(g,"id",9);
+                    if(identifier(id,"CUST",9)){
+                        if(custom_id_set.insert(id).second)custom_ids.push_back(id);
+                        wanted_ids.insert(id);
+                        add_title(id,text(g,"title",120));
+                        register_custom_link(id,resolve_custom_capture_link(g));
+                        continue;
                     }
+                    if(!identifier(id,"PPSA",9)&&!identifier(id,"CUSA",9))continue;
+                    wanted_ids.insert(id);
+                    push_order(id);
+                    add_title(id,text(g,"title",120));
+                    auto link=resolve_custom_capture_link(g);
+                    if(!link.empty())explicit_links.emplace(link,id);
                 }
             }
+        }
+        if(!roots.metadata.empty()&&context.alive()){
+            unsigned meta_scanned=0;bool meta_partial=false;
+            for(const auto& id:direct_entries(roots.metadata,context,meta_scanned,meta_partial,1024)){
+                if(identifier(id,"PPSA",9)||identifier(id,"CUSA",9)){
+                    wanted_ids.insert(id);
+                    push_order(id);
+                }
+            }
+        }
+        bool index_partial=false;
+        Json all_memories=Json::array();
+        std::set<std::string> seen_keys;
+        if(context.alive()){
+            // 1. Query av_content.db ONCE read-only for the entire library.
+            scan_av_content_db(roots,profile,all_profiles,wanted_ids,norm_titles,explicit_links,context,seen_keys,all_memories,8192);
+            // 2. Discover which wanted title IDs actually have media directories.
+            std::set<std::string> media_game_set;
+            for(const auto& category:{std::string("photo"),std::string("video")}){
+                for(const auto& app_ns:{std::string("NPXS40087"),std::string("NPXS20001")}){
+                    if(!context.alive()){index_partial=true;break;}
+                    unsigned ns_scanned=0;bool ns_partial=false;
+                    for(const auto& id:direct_entries(roots.media+"/"+category+"/"+app_ns,context,ns_scanned,ns_partial,2048)){
+                        if(!context.alive()){index_partial=true;break;}
+                        if(wanted_ids.contains(id))media_game_set.insert(id);
+                    }
+                    if(ns_partial)index_partial=true;
+                }
+            }
+            // Scan custom-linked and recently played games first.
+            std::vector<std::string> media_games;
+            for(const auto& id:game_order){
+                if(media_game_set.erase(id))media_games.push_back(id);
+            }
+            for(const auto& id:media_game_set)media_games.push_back(id);
+            // 3. Scan NPXS40087 .meta entries with a PER-GAME scan counter so
+            // earlier games with many captures can never starve later games.
             for(const auto& id:media_games){
-                if(!context.alive()||all_memories.size()>=4096)break;
+                if(!context.alive()||all_memories.size()>=8192){index_partial=true;break;}
+                unsigned game_scanned=0;bool game_partial=false;
                 for(const auto& category:{std::string("photo"),std::string("video")}){
+                    if(!context.alive()){index_partial=true;break;}
                     auto dir=roots.media+"/"+category+"/NPXS40087/"+id;
-                    for(const auto& shard:direct_entries(dir,context,scanned,partial,1024)){
+                    for(const auto& shard:direct_entries(dir,context,game_scanned,game_partial,2048)){
+                        if(!context.alive()){index_partial=true;break;}
                         if(shard.size()!=3||shard.find_first_not_of("0123456789abcdef")!=std::string::npos)continue;
-                        for(const auto& filename:direct_entries(dir+"/"+shard,context,scanned,partial,4096)){
-                            if(!context.alive()||all_memories.size()>=4096)break;
+                        for(const auto& filename:direct_entries(dir+"/"+shard,context,game_scanned,game_partial,4096)){
+                            if(!context.alive()||all_memories.size()>=8192){index_partial=true;break;}
                             if(filename.size()!=29||filename.substr(24)!=".meta"||!capture_base(filename.substr(0,24)))continue;
                             auto base=filename.substr(0,24);
                             auto path=dir+"/"+shard+"/"+base;
@@ -2692,6 +2782,8 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                                     auto start=integer(data["segmentInfo"],"start",32503680000000ULL);
                                     if(start!=UINT64_MAX)date=capture_date(start);
                                 }
+                            }else if(!all_profiles){
+                                seen_keys.erase(key);continue;
                             }
                             if(date.empty())date=capture_date_from_stat(media_st,base+"."+suffix);
                             all_memories.push_back({
@@ -2702,46 +2794,52 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                         }
                     }
                 }
+                if(game_partial)index_partial=true;
             }
-            // 3. Also scan direct NPXS20001 / _QkVidEdt / custom folders once.
+            // 4. Scan direct NPXS40087/NPXS20001/_QkVidEdt/custom folders with per-game scan counters.
             std::vector<DirectMediaCandidate> direct_items;
+            constexpr std::size_t max_direct_items=4096;
             for(const auto& id:media_games){
-                if(!context.alive()||direct_items.size()>=2048)break;
+                if(!context.alive()||direct_items.size()>=max_direct_items){index_partial=true;break;}
+                unsigned game_scanned=0;bool dir_partial=false;
                 for(const auto& app_ns:{std::string("NPXS40087"),std::string("NPXS20001")}){
                     for(const auto& category:{std::string("photo"),std::string("video")}){
-                        if(!context.alive()||direct_items.size()>=2048)break;
+                        if(!context.alive()||direct_items.size()>=max_direct_items){index_partial=true;break;}
                         std::string rel=category+"/"+app_ns+"/"+id;
-                        bool dir_partial=false;
-                        scan_direct_dir(roots.media+"/"+rel,rel,id,category,0,scanned,dir_partial,context,seen_keys,direct_items,2048,8192,false);
+                        scan_direct_dir(roots.media+"/"+rel,rel,id,category,0,game_scanned,dir_partial,context,seen_keys,direct_items,max_direct_items,4096,false,all_profiles,profile);
                     }
                 }
+                if(dir_partial)index_partial=true;
             }
             for(const auto& category:{std::string("video"),std::string("photo")}){
-                if(!context.alive()||direct_items.size()>=2048)break;
+                if(!context.alive()||direct_items.size()>=max_direct_items){index_partial=true;break;}
                 std::set<std::string> top_folders={"_QkVidEdt"};
                 unsigned top_scanned=0;bool top_partial=false;
                 for(const auto& ns:direct_entries(roots.media+"/"+category,context,top_scanned,top_partial,128)){
                     if(!safe_media_segment(ns)||ns=="NPXS40087"||ns=="NPXS20001"||ns=="thumbnails"||ns=="cache")continue;
                     top_folders.insert(ns);
                 }
+                if(top_partial)index_partial=true;
                 for(const auto& ns_name:top_folders){
-                    if(!context.alive()||direct_items.size()>=2048)break;
+                    if(!context.alive()||direct_items.size()>=max_direct_items){index_partial=true;break;}
                     const bool is_qk=(ns_name=="_QkVidEdt");
                     const std::string ns_abs=roots.media+"/"+category+"/"+ns_name;
                     unsigned ns_scanned=0;bool ns_partial=false;
-                    for(const auto& sub:direct_entries(ns_abs,context,ns_scanned,ns_partial,256)){
-                        if(!context.alive()||direct_items.size()>=2048)break;
+                    for(const auto& sub:direct_entries(ns_abs,context,ns_scanned,ns_partial,512)){
+                        if(!context.alive()||direct_items.size()>=max_direct_items){index_partial=true;break;}
                         if(!safe_media_segment(sub))continue;
                         std::string matched=match_capture_subfolder(ns_name,sub,wanted_ids,explicit_links,norm_titles);
                         if(matched.empty())continue;
                         std::string rel=category+"/"+ns_name+"/"+sub;
-                        bool dir_partial=false;
-                        scan_direct_dir(ns_abs+"/"+sub,rel,matched,category,0,scanned,dir_partial,context,seen_keys,direct_items,2048,8192,is_qk);
+                        unsigned sub_scanned=0;bool dir_partial=false;
+                        scan_direct_dir(ns_abs+"/"+sub,rel,matched,category,0,sub_scanned,dir_partial,context,seen_keys,direct_items,max_direct_items,4096,is_qk,all_profiles,profile);
+                        if(dir_partial)index_partial=true;
                     }
+                    if(ns_partial)index_partial=true;
                 }
             }
             for(auto& item:direct_items){
-                if(all_memories.size()>=4096)break;
+                if(all_memories.size()>=8192){index_partial=true;break;}
                 if(!seen_keys.insert(item.key).second)continue;
                 all_memories.push_back({
                     {"id",std::move(item.key)},{"gameId",std::move(item.game_id)},{"title",std::move(item.title)},
@@ -2749,28 +2847,37 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     {"date",std::move(item.date)},{"durationMs",0},{"trophyIds",Json::array()}
                 });
             }
+        }else{
+            index_partial=true;
         }
 #ifdef TROFY_DISK_HELPER
         for(const auto& cid:custom_ids){
-            if(!context.alive())break;
+            if(!context.alive()){index_partial=true;break;}
             collect_custom_gallery(roots,cid,context,all_memories,36);
         }
 #endif
-        struct GameBucket {unsigned total=0,photos=0,videos=0;std::vector<Json> items;};
+        struct GameBucket {unsigned total=0,photos=0,videos=0;std::set<std::string> seen;std::vector<Json> items;};
         std::map<std::string,GameBucket> buckets;
+        auto push_bucket=[&](const std::string& target_gid,Json item){
+            auto mid=item.value("id",std::string{});
+            if(target_gid.empty()||mid.empty())return;
+            auto& b=buckets[target_gid];
+            if(!b.seen.insert(mid).second)return;
+            b.total++;
+            if(text(item,"kind",8)=="video")b.videos++;else b.photos++;
+            b.items.push_back(std::move(item));
+        };
         for(auto& mem:all_memories){
             auto gid=text(mem,"gameId",9);
             if(gid.empty())continue;
             if(auto cm=custom_capture_map.find(gid);cm!=custom_capture_map.end()){
-                // Mirror linked captures under the custom game ID as well.
-                Json copy=mem;copy["gameId"]=cm->second;
-                auto& cb=buckets[cm->second];
-                cb.total++;if(text(copy,"kind",8)=="video")cb.videos++;else cb.photos++;
-                cb.items.push_back(std::move(copy));
+                // Mirror linked captures under every custom game referencing this title ID.
+                for(const auto& cid:cm->second){
+                    Json copy=mem;copy["gameId"]=cid;
+                    push_bucket(cid,std::move(copy));
+                }
             }
-            auto& b=buckets[gid];
-            b.total++;if(text(mem,"kind",8)=="video")b.videos++;else b.photos++;
-            b.items.push_back(std::move(mem));
+            push_bucket(gid,std::move(mem));
         }
         Json index_obj=Json::object();
         constexpr std::size_t max_bytes=1800*1024;
@@ -2795,8 +2902,9 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
         }
         Json resp={
             {"mode","live"},{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()},
-            {"indexed",true},{"mediaIndex",std::move(index_obj)},
-            {"diagnostics",Json::array({"MEDIA_INDEX:OK:"+std::to_string(buckets.size())+":"+std::to_string(total_items)})}
+            {"indexed",true},{"partial",index_partial},{"allProfiles",all_profiles},{"customRev",custom_rev},
+            {"mediaIndex",std::move(index_obj)},
+            {"diagnostics",Json::array({std::string("MEDIA_INDEX:")+(index_partial?"PARTIAL:":"OK:")+std::to_string(buckets.size())+":"+std::to_string(total_items)})}
         };
         return resp.dump();
     }
@@ -2813,11 +2921,9 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     if(!identifier(npwr,"NPWR",12))npwr.clear();
                     auto cplat=text(item,"platform",4);if(cplat!="PS4"&&cplat!="PS5")cplat="PS5";
                     auto ctitle=text(item,"title",120);if(ctitle.empty())ctitle=page.game;
-                    auto linked_cap=text(item,"linkedCaptureTitleId",140);
-                    if(linked_cap.empty())linked_cap=text(item,"linkedTitleId",140);
+                    auto linked_cap=resolve_custom_capture_link(item);
                     const bool is_real_cap=identifier(linked_cap,"PPSA",9)||identifier(linked_cap,"CUSA",9);
                     const bool is_qk_cap=linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10));
-                    if(!is_real_cap&&!is_qk_cap)linked_cap.clear();
                     if(page.kind=="game"){
                         if(npwr.empty())break;
                         auto summary=read_any_trophy_set(roots,npwr,cplat,ctx,page.game,true);
@@ -2860,7 +2966,8 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                             }
                         }
                         collect_captures(roots,profile,ctx,resp,binds,page.cursor,
-                            page.kind=="media"?"":target_id+"-"+page.kind.substr(7));
+                            page.kind=="media"?"":target_id+"-"+page.kind.substr(7),
+                            page.kind=="media"?36u:12u,8192,800);
                         for(auto& mem:resp["memories"]){
                             mem["gameId"]=page.game;
                             if(mem.contains("trophyIds")&&mem["trophyIds"].is_array()){
@@ -2875,7 +2982,19 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     }
                     if(page.kind=="media"&&page.cursor.empty()){
                         collect_custom_gallery(roots,page.game,ctx,resp["memories"],36);
-                        std::sort(resp["memories"].begin(),resp["memories"].end(),[](const Json& a,const Json& b){return a.value("date","")>b.value("date","");});
+                        // Deduplicate by capture id and sort newest-first to match Play Hub Web 1-to-1.
+                        std::set<std::string> dedup;
+                        Json unique=Json::array();
+                        for(auto& mem:resp["memories"]){
+                            auto mid=mem.value("id",std::string{});
+                            if(mid.empty()||!dedup.insert(mid).second)continue;
+                            unique.push_back(std::move(mem));
+                        }
+                        resp["memories"]=std::move(unique);
+                        std::sort(resp["memories"].begin(),resp["memories"].end(),[](const Json& a,const Json& b){
+                            auto ad=a.value("date",""),bd=b.value("date","");
+                            return ad==bd?a.value("id","")>b.value("id",""):ad>bd;
+                        });
                     }
                     resp["games"]=Json::array();
                     resp["trophies"]=Json::array();
@@ -3118,9 +3237,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                 auto npwr=text(item,"linked_npwr",12);
                 if(npwr.empty())npwr=text(item,"trophyNpwrId",12);
                 if(!identifier(npwr,"NPWR",12))npwr.clear();
-                auto linked_cap=text(item,"linkedCaptureTitleId",140);
-                if(!identifier(linked_cap,"PPSA",9)&&!identifier(linked_cap,"CUSA",9)
-                   &&!(linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10))))linked_cap.clear();
+                auto linked_cap=resolve_custom_capture_link(item);
                 std::int64_t cmins=0;
                 if(item.contains("minutes")&&item["minutes"].is_number_integer()){
                     const auto raw_m=item["minutes"].get<std::int64_t>();

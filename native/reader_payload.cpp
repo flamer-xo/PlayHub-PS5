@@ -249,16 +249,16 @@ int main(int argc,char** argv){
                             }
                         }else if(source.format=="dds"){
                             ok_decode=trofy::original_dds(source.bytes,decoded,decode_max_pixels,&required);
-                        }else if(source.format=="custom-png"||source.format=="custom-jpg"){
-                            const unsigned max_w=kind=="background"?1280u:kind=="mediaThumb"?trofy::thumb_cache_max_w:512u;
-                            const unsigned max_h=kind=="background"?720u:kind=="mediaThumb"?trofy::thumb_cache_max_h:512u;
-                            ok_decode=trofy::custom_raster(source.bytes,decoded,max_w,max_h,item_budget/4,&required);
                         }else{
+                            // Covers, Hero banners, game icons, trophy icons, and full-res lightbox photos
+                            // MUST decode at their crisp untouched original dimensions (zero quality loss).
+                            // custom_gallery mediaThumb also decodes full source first and only resamples
+                            // down to thumb_cache_max_w x thumb_cache_max_h below when oversized.
                             ok_decode=trofy::original_raster(source.bytes,decoded,decode_max_pixels,&required);
                         }
                     }
                     if(ok_decode&&!decoded.argb.empty()){
-                        // Crisp high-quality area-filtered downscale for oversized mediaThumb (e.g. 4K screenshots without native Sony thumbs).
+                        // High-quality separable Catmull-Rom resample for oversized Gallery card thumbnails (e.g. 4K screenshots).
                         if(kind=="mediaThumb"&&(decoded.width>trofy::thumb_cache_max_w||decoded.height>trofy::thumb_cache_max_h)){
                             trofy::OriginalImage scaled;
                             if(trofy::downscale_image(decoded,scaled,trofy::thumb_cache_max_w,trofy::thumb_cache_max_h))decoded=std::move(scaled);

@@ -44,4 +44,23 @@ int main(int argc,char** argv){
     assert(pixels[0]==0&&pixels[1]==0xffff&&pixels[512]==0);
     assert(!trofy::png_thumbnail(red,encoded,64));
     assert(!trofy::png_thumbnail(red,encoded,4096));
+    // Verify high-quality downscale_image keeps images <= max_w x max_h untouched,
+    // resamples oversized 1920x1080 photos crisply to 1280x720, and clamps alpha.
+    trofy::OriginalImage hd;hd.width=1920;hd.height=1080;hd.opaque=true;hd.argb.assign(1920u*1080u,0xff102030u);
+    for(unsigned y=0;y<1080;y++)for(unsigned x=960;x<1920;x++)hd.argb[std::size_t(y)*1920u+x]=0xffe0e8f0u;
+    trofy::OriginalImage scaled;
+    assert(trofy::downscale_image(hd,scaled,1280,720));
+    assert(scaled.width==1280&&scaled.height==720&&scaled.opaque);
+    assert(scaled.argb[0]==0xff102030u);
+    assert(scaled.argb[1279]==0xffe0e8f0u);
+    // Exact 1:1 copy when already within bounds (zero quality loss).
+    trofy::OriginalImage same;
+    assert(trofy::downscale_image(scaled,same,1280,720));
+    assert(same.width==1280&&same.height==720&&same.argb==scaled.argb);
+    // Cache key format is 32 lowercase hex chars and changes with identity/kind.
+    auto k1=trofy::thumb_cache_key("mediaThumb","photo-a");
+    auto k2=trofy::thumb_cache_key("mediaThumb","photo-b");
+    auto k3=trofy::thumb_cache_key("cover","photo-a");
+    assert(k1.size()==32&&k1!=k2&&k1!=k3);
+    for(char c:k1)assert((c>='0'&&c<='9')||(c>='a'&&c<='f'));
 }

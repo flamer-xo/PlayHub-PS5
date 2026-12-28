@@ -12,6 +12,9 @@ export interface MediaIndexEntry {
 }
 interface MediaIndexPayload {
   indexed?: boolean;
+  partial?: boolean;
+  allProfiles?: boolean;
+  customRev?: string;
   mediaIndex?: Record<string, Partial<MediaIndexEntry>>;
 }
 declare global {
@@ -31,9 +34,13 @@ const MEDIA_INDEX_BYTE_LIMIT = Math.floor(1.5 * 1024 * 1024);
 const mediaIndex = new Map<string, MediaIndexEntry>();
 let mediaIndexBytes = 0;
 let mediaIndexReady = false;
+let mediaIndexPartial = false;
 let mediaIndexStarted = false;
 let mediaIndexTimer: ReturnType<typeof setTimeout> | undefined;
 let mediaIndexVersion = 0;
+let contextInitialized = false;
+let lastAllProfiles: boolean | undefined;
+let lastCustomSig = "";
 const mediaIndexListeners = new Set<() => void>();
 function notifyMediaIndex() {
   mediaIndexVersion++;
@@ -45,26 +52,52 @@ function estimateMemoriesBytes(memories: Memory[]): number {
   return bytes;
 }
 function applyMediaIndex(payload: MediaIndexPayload) {
+  if (!payload.indexed || !payload.mediaIndex || typeof payload.mediaIndex !== "object") {
+    return;
+  }
   mediaIndex.clear();
   mediaIndexBytes = 0;
   const map = payload.mediaIndex;
-  if (map && typeof map === "object") {
-    for (const [gameId, raw] of Object.entries(map)) {
-      if (!/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId) || !raw || typeof raw !== "object") continue;
-      const list = Array.isArray(raw.memories) ? raw.memories : [];
-      const total = typeof raw.total === "number" ? raw.total : list.length;
-      const photos = typeof raw.photos === "number" ? raw.photos : list.filter(m => m.kind !== "video").length;
-      const videos = typeof raw.videos === "number" ? raw.videos : list.filter(m => m.kind === "video").length;
-      const cost = estimateMemoriesBytes(list);
-      const keepList = mediaIndexBytes + cost <= MEDIA_INDEX_BYTE_LIMIT;
-      if (keepList) mediaIndexBytes += cost;
-      const memories = keepList ? list : [];
-      const mediaMore = Boolean(raw.mediaMore) || memories.length < total;
-      mediaIndex.set(gameId, { total, photos, videos, memories, mediaMore });
-    }
+  for (const [gameId, raw] of Object.entries(map)) {
+    if (!/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId) || !raw || typeof raw !== "object") continue;
+    const list = Array.isArray(raw.memories) ? raw.memories : [];
+    const total = typeof raw.total === "number" ? raw.total : list.length;
+    const photos = typeof raw.photos === "number" ? raw.photos : list.filter(m => m.kind !== "video").length;
+    const videos = typeof raw.videos === "number" ? raw.videos : list.filter(m => m.kind === "video").length;
+    const cost = estimateMemoriesBytes(list);
+    const keepList = mediaIndexBytes + cost <= MEDIA_INDEX_BYTE_LIMIT;
+    if (keepList) mediaIndexBytes += cost;
+    const memories = keepList ? list : [];
+    const mediaMore = Boolean(raw.mediaMore) || memories.length < total;
+    mediaIndex.set(gameId, { total, photos, videos, memories, mediaMore });
+  }
+  mediaIndexPartial = payload.partial === true;
+  if (typeof payload.allProfiles === "boolean" && lastAllProfiles !== undefined && payload.allProfiles !== lastAllProfiles) {
+    // Native read preferences from disk that no longer match current UI state;
+    // do not cache stale profile-filtered results.
+    mediaIndex.clear();
+    mediaIndexBytes = 0;
+    mediaIndexReady = false;
+    mediaIndexPartial = true;
+    mediaIndexStarted = false;
+    notifyMediaIndex();
+    return;
   }
   mediaIndexReady = true;
   notifyMediaIndex();
+}
+export function syncMediaIndexContext(allProfiles: boolean, customSig: string): boolean {
+  if (!contextInitialized) {
+    contextInitialized = true;
+    lastAllProfiles = allProfiles;
+    lastCustomSig = customSig;
+    return false;
+  }
+  if (allProfiles === lastAllProfiles && customSig === lastCustomSig) return false;
+  lastAllProfiles = allProfiles;
+  lastCustomSig = customSig;
+  invalidateCollectionCache();
+  return true;
 }
 export function startMediaIndex() {
   if (mediaIndexReady || mediaIndexStarted) return;
@@ -99,12 +132,14 @@ export function isMediaIndexed() { return mediaIndexReady; }
 export function getIndexedMediaCounts(gameId: string): { total: number; photos: number; videos: number } | undefined {
   if (!mediaIndexReady || !/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId)) return undefined;
   const entry = mediaIndex.get(gameId);
-  return entry ? { total: entry.total, photos: entry.photos, videos: entry.videos } : { total: 0, photos: 0, videos: 0 };
+  if (entry) return { total: entry.total, photos: entry.photos, videos: entry.videos };
+  // Never poison missing games with 0 when the background index was partial.
+  return mediaIndexPartial ? undefined : { total: 0, photos: 0, videos: 0 };
 }
 export function getIndexedMediaMemories(gameId: string): Memory[] | undefined {
   if (!mediaIndexReady || !/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId)) return undefined;
   const entry = mediaIndex.get(gameId);
-  if (!entry) return [];
+  if (!entry) return mediaIndexPartial ? undefined : [];
   if (entry.total > 0 && entry.memories.length === 0) return undefined;
   return entry.memories;
 }
@@ -112,6 +147,7 @@ function getIndexedMediaPage(gameId: string): CollectionPage | undefined {
   if (!mediaIndexReady || !/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId)) return undefined;
   const entry = mediaIndex.get(gameId);
   if (!entry) {
+    if (mediaIndexPartial) return undefined;
     return { mode: "live", profile: "", games: [], trophies: [], memories: [], mediaCursor: "", mediaMore: false };
   }
   if (entry.total > 0 && entry.memories.length === 0) return undefined;
@@ -159,6 +195,7 @@ export function invalidateCollectionCache(gameId?: string) {
     mediaIndex.clear();
     mediaIndexBytes = 0;
     mediaIndexReady = false;
+    mediaIndexPartial = false;
     mediaIndexStarted = false;
     notifyMediaIndex();
     return;
@@ -170,6 +207,7 @@ export function invalidateCollectionCache(gameId?: string) {
     mediaIndexBytes = Math.max(0, mediaIndexBytes - estimateMemoriesBytes(prev.memories));
     mediaIndex.delete(gameId);
     mediaIndexReady = false;
+    mediaIndexPartial = false;
     mediaIndexStarted = false;
     notifyMediaIndex();
   }
@@ -210,7 +248,8 @@ function load(kind: string, game: string, cursor: string, alive: () => boolean) 
 }
 export function useCollectionPage(kind: "game" | "media" | `trophy:${string}`, game: string, cursor = "", enabled = true) {
   const key = `${kind}:${game}:${cursor}`;
-  const [state, setState] = useState<{ key: string; value?: CollectionPage; error?: boolean }>({ key: "" });
+  const version = useMediaIndexVersion();
+  const [state, setState] = useState<{ key: string; version: number; value?: CollectionPage; error?: boolean }>({ key: "", version: -1 });
   const indexed = enabled && kind === "media" && cursor === "" ? getIndexedMediaPage(game) : undefined;
   const cached = enabled ? (pages.get(key) ?? indexed) : undefined;
   useEffect(() => {
@@ -219,8 +258,8 @@ export function useCollectionPage(kind: "game" | "media" | `trophy:${string}`, g
     let active = true;
     references.set(key,(references.get(key)??0)+1);
     load(kind, game, cursor, () => (references.get(key)??0)>0).then(
-      (value) => { if (active) setState({ key, value }); },
-      (error) => { if (active && String(error?.message ?? "") !== "PAGE:CANCELED") setState({ key, error: true }); },
+      (value) => { if (active) setState({ key, version, value }); },
+      (error) => { if (active && String(error?.message ?? "") !== "PAGE:CANCELED") setState({ key, version, error: true }); },
     );
     return () => {
       active = false;
@@ -231,6 +270,6 @@ export function useCollectionPage(kind: "game" | "media" | `trophy:${string}`, g
         try { globalThis.__trofyCollection?.cancel?.(kind, game, cursor); } catch {}
       }
     };
-  }, [kind, game, cursor, enabled]);
-  return { value: cached ?? (state.key === key ? state.value : undefined), error: state.key === key && state.error };
+  }, [kind, game, cursor, enabled, version]);
+  return { value: cached ?? (state.key === key && state.version === version ? state.value : undefined), error: state.key === key && state.version === version && state.error };
 }
