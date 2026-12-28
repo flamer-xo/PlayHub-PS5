@@ -191,4 +191,56 @@ bool custom_raster(const std::vector<unsigned char>& raw,OriginalImage& result,u
     result.width=dst_w;result.height=dst_h;result.opaque=opaque;
     return true;
 }
+bool downscale_image(const OriginalImage& src,OriginalImage& dst,unsigned max_w,unsigned max_h){
+    if(!src.width||!src.height||!max_w||!max_h||src.argb.size()!=std::size_t(src.width)*src.height)return false;
+    unsigned dst_w=src.width,dst_h=src.height;
+    if(dst_w>max_w){dst_h=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_h)*max_w+dst_w/2)/dst_w));dst_w=max_w;}
+    if(dst_h>max_h){dst_w=std::max(1u,static_cast<unsigned>((std::uint64_t(dst_w)*max_h+dst_h/2)/dst_h));dst_h=max_h;}
+    if(dst_w==src.width&&dst_h==src.height){dst=src;return true;}
+    OriginalImage out;
+    out.width=dst_w;out.height=dst_h;out.opaque=src.opaque;
+    out.argb.resize(std::size_t(dst_w)*dst_h);
+    const unsigned sw=src.width,sh=src.height;
+    // Exact overlap area integration over premultiplied ARGB keeps edges and
+    // thin UI/text detail crisp without aliasing or color fringing.
+    for(unsigned y=0;y<dst_h;y++){
+        const unsigned sy0=static_cast<unsigned>(std::uint64_t(y)*sh/dst_h);
+        unsigned sy1=std::max(sy0+1u,static_cast<unsigned>((std::uint64_t(y+1)*sh+dst_h-1)/dst_h));
+        if(sy1>sh)sy1=sh;
+        for(unsigned x=0;x<dst_w;x++){
+            const unsigned sx0=static_cast<unsigned>(std::uint64_t(x)*sw/dst_w);
+            unsigned sx1=std::max(sx0+1u,static_cast<unsigned>((std::uint64_t(x+1)*sw+dst_w-1)/dst_w));
+            if(sx1>sw)sx1=sw;
+            std::uint64_t aa=0,rr=0,gg=0,bb=0,cnt=0;
+            for(unsigned sy=sy0;sy<sy1;sy++){
+                const std::uint32_t* row=src.argb.data()+std::size_t(sy)*sw;
+                for(unsigned sx=sx0;sx<sx1;sx++){
+                    const std::uint32_t px=row[sx];
+                    aa+=(px>>24)&255;rr+=(px>>16)&255;gg+=(px>>8)&255;bb+=px&255;cnt++;
+                }
+            }
+            const std::uint64_t half=cnt/2;
+            out.argb[std::size_t(y)*dst_w+x]=(static_cast<std::uint32_t>((aa+half)/cnt)<<24)
+                |(static_cast<std::uint32_t>((rr+half)/cnt)<<16)
+                |(static_cast<std::uint32_t>((gg+half)/cnt)<<8)
+                |static_cast<std::uint32_t>((bb+half)/cnt);
+        }
+    }
+    dst=std::move(out);
+    return true;
+}
+std::string thumb_cache_key(const std::string& kind,const std::string& identity){
+    if(kind.empty()||identity.empty())return {};
+    std::string input="TFTC1|"+kind+"|"+identity;
+    std::uint64_t h1=14695981039346656037ULL,h2=0x9e3779b97f4a7c15ULL;
+    for(unsigned char c:input){
+        h1^=c;h1*=1099511628211ULL;
+        h2^=c+(h2<<6)+(h2>>2);h2*=0xbf58476d1ce4e5b9ULL;
+    }
+    h2^=h2>>30;h2*=0xbf58476d1ce4e5b9ULL;h2^=h2>>27;h2*=0x94d049bb133111ebULL;h2^=h2>>31;
+    constexpr char hex[]="0123456789abcdef";
+    std::string out(32,'0');
+    for(int i=0;i<16;i++){out[i]=hex[(h1>>((15-i)*4))&15];out[16+i]=hex[(h2>>((15-i)*4))&15];}
+    return out;
+}
 }

@@ -103,6 +103,11 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
     }else if(playtime){
         if(!page.game.empty()||page.cursor.empty()||page.cursor.size()>1024)return failure("PLAYTIME:INVALID_REQUEST");
         std::memcpy(request.magic,"TFS5",4);request.amount=page.cursor.size();
+    }else if(page.kind=="media-index"){
+        if(!page.game.empty()||!page.cursor.empty())return failure("PAGE:INVALID");
+        query.budget_ms=request.amount;query.kind=4;
+        std::memcpy(query.game,"ALLGAMES0",10);query.cursor[0]='\0';
+        std::memcpy(request.magic,"TFD3",4);request.amount=sizeof query;
     }else if(!page.game.empty()){
         if(page.game.size()!=9||page.cursor.size()>100||(page.kind!="game"&&page.kind!="media"&&!(page.kind.size()==11&&page.kind.substr(0,7)=="trophy:"&&page.kind.find_first_not_of("0123456789",7)==std::string::npos)))return failure("PAGE:INVALID");
         query.budget_ms=request.amount;query.kind=page.kind=="media"?2:page.kind=="game"?1:3;
@@ -111,7 +116,7 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
         std::memcpy(query.game,page.game.c_str(),10);std::memcpy(query.cursor,cursor.c_str(),cursor.size()+1);
         std::memcpy(request.magic,"TFD3",4);request.amount=sizeof query;
     }
-    if(!transfer(&request,sizeof request,true)||((preferences||playtime)&&!transfer(const_cast<char*>(page.cursor.data()),page.cursor.size(),true))||(!page.game.empty()&&!transfer(&query,sizeof query,true)))return failure("LOADER:SEND_REQUEST");
+    if(!transfer(&request,sizeof request,true)||((preferences||playtime)&&!transfer(const_cast<char*>(page.cursor.data()),page.cursor.size(),true))||((!page.game.empty()||page.kind=="media-index")&&!transfer(&query,sizeof query,true)))return failure("LOADER:SEND_REQUEST");
     ReaderFrame response{};
     if(!receive(&response,sizeof response))return failure("LOADER:REPLY");
     if(!reader_frame(response,"TFR2",profile,nonce,web?128:reader_max_bytes))return failure("LOADER:INVALID_FRAME");

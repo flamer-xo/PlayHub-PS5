@@ -113,4 +113,6 @@ int set_playtime_override(const std::string&,std::int64_t,bool,std::int64_t&){re
 bool read_custom_media(const std::string&,std::vector<unsigned char>&,std::string&,std::string&){return false;}
 bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}
 bool save_artwork(unsigned,const std::string&,const std::string&,const OriginalImage&){return false;}
+bool cached_thumb(const std::string&,OriginalImage&,std::size_t){return false;}
+bool save_thumb(const std::string&,const OriginalImage&){return false;}
 }

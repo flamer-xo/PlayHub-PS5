@@ -54,4 +54,6 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
 #endif
 bool cached_artwork(unsigned profile,const std::string& kind,const std::string& title,OriginalImage& image,std::size_t budget);
 bool save_artwork(unsigned profile,const std::string& kind,const std::string& title,const OriginalImage& image);
+bool cached_thumb(const std::string& key_hex,OriginalImage& image,std::size_t budget);
+bool save_thumb(const std::string& key_hex,const OriginalImage& image);
 }

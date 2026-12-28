@@ -9,7 +9,8 @@
 namespace trofy {
 struct Roots { std::string metadata, states, definitions, activity; std::string artwork{},media{},cache{}; };
 struct ArtRequest {std::string kind,key;};
-struct ArtSource {std::string format;std::vector<unsigned char> bytes;};
+struct ArtSource {std::string format;std::vector<unsigned char> bytes;std::string cache_id{};};
+std::string read_original_cache_id(const Roots&,unsigned,const ArtRequest&,std::atomic<bool>&,int);
 ArtSource read_original_source(const Roots&,unsigned,const ArtRequest&,std::atomic<bool>&,int);
 #ifdef TROFY_WEB_HELPER
 int open_web_capture(const Roots&,unsigned,const std::string&,std::uint64_t&);

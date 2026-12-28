@@ -5,8 +5,8 @@ import {FocusScope,Image,View,motion,useFocus,useNavigationEvents} from "@ps5-re
 import type {ScreenProps} from "./screens";
 import type {Memory} from "./model";
 import {playedDate} from "./model";
-import {hasCollectionPage,useCollectionPage} from "./collection-pages";
-import {useOriginalArtState} from "./original-art";
+import {getIndexedMediaCounts,getIndexedMediaMemories,hasCollectionPage,isMediaIndexed,peekCollectionPage,startMediaIndex,useCollectionPage,useMediaIndexVersion} from "./collection-pages";
+import {cancelPrefetchArtwork,prefetchArtwork,useOriginalArtState} from "./original-art";
 import {ConsoleHeader} from "./console-header";
 import {Artwork,Box,Button,Empty,Icon,Label} from "./ui";
 import {art} from "./art";
@@ -16,6 +16,7 @@ type MediaFilter="all"|"photo"|"video";
 const MEDIA_FILTERS:readonly MediaFilter[]=["all","photo","video"];
 const FILTER_LABELS:Record<MediaFilter,string>={all:"Todos",photo:"Fotos",video:"Vídeos"};
 const ALBUM_DEBOUNCE_MS=120;
+const NEIGHBOR_PREFETCH_LIMIT=6;
 
 type Position={cursors:string[];counts:number[];batch:number;item:number};
 let selectedAlbum="";
@@ -39,11 +40,13 @@ function Capture({memory,p,navigation,show,onFocus,focused,thumbsEnabled}:Pick<S
 export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void}){
  const {focus,focusedKey}=useFocus();
  const {preferences}=useExperience();
+ const mediaIndexVersion=useMediaIndexVersion();
  const [album,setAlbum]=useState(()=>Math.max(0,s.games.findIndex(g=>g.id===selectedAlbum)));
  const [mediaFilter,setMediaFilter]=useState<MediaFilter>(selectedFilter);
  const index=Math.max(0,Math.min(album,s.games.length-1)),game=s.games[index],key=game?.id??"";
  const [settledKey,setSettledKey]=useState(key);
- const isCached=s.mode!=="live"||!key||hasCollectionPage("media",key,"");
+ const indexed=isMediaIndexed();
+ const isCached=s.mode!=="live"||!key||indexed||hasCollectionPage("media",key,"");
  const queryKey=isCached?key:settledKey;
  const [position,setPosition]=useState<Position>(initial);
  const current=useRef(key),target=useRef<"capture"|"album"|null>(null);
@@ -63,14 +66,20 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   }
   if(lastRows.current.key!==key)lastRows.current={key,rows:[]};
   return lastRows.current.rows;
- },[key,liveRows]);
- const {photoCount,videoCount,filteredRows}=useMemo(()=>{
+ },[key,liveRows,mediaIndexVersion]);
+ const indexedCounts=s.mode==="live"&&pos.batch===0?getIndexedMediaCounts(key):undefined;
+ const {totalCount,photoCount,videoCount,filteredRows}=useMemo(()=>{
   let photos=0,videos=0;
   for(const m of allRows){if(m.kind==="video")videos++;else photos++;}
   const rows=mediaFilter==="all"?allRows:allRows.filter(m=>mediaFilter==="video"?m.kind==="video":m.kind!=="video");
-  return {photoCount:photos,videoCount:videos,filteredRows:rows};
- },[allRows,mediaFilter]);
- const countsKnown=s.mode!=="live"||liveRows!==null;
+  return {
+   totalCount:indexedCounts?indexedCounts.total:allRows.length,
+   photoCount:indexedCounts?indexedCounts.photos:photos,
+   videoCount:indexedCounts?indexedCounts.videos:videos,
+   filteredRows:rows,
+  };
+ },[allRows,mediaFilter,indexedCounts?.total,indexedCounts?.photos,indexedCounts?.videos]);
+ const countsKnown=s.mode!=="live"||liveRows!==null||indexedCounts!==undefined;
  const rows=filteredRows;
  const at=Math.max(0,Math.min(pos.item,rows.length-1));
  const start=Math.max(0,Math.floor(at/2)-1)*2,list=rows.slice(start,start+6);
@@ -90,10 +99,10 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const more=!!response.value?.mediaMore&&!!response.value.mediaCursor&&response.value.mediaCursor!==pos.cursors[pos.batch]&&pos.cursors.length<64;
  function store(next:Position){setPosition(next);}
  useEffect(()=>{
-  if(s.mode!=="live"||!key||hasCollectionPage("media",key,"")){setSettledKey(key);return;}
+  if(s.mode!=="live"||!key||isMediaIndexed()||hasCollectionPage("media",key,"")){setSettledKey(key);return;}
   const timer=setTimeout(()=>setSettledKey(key),ALBUM_DEBOUNCE_MS);
   return ()=>clearTimeout(timer);
- },[key,s.mode]);
+ },[key,s.mode,mediaIndexVersion]);
  useEffect(()=>{
   if(current.current!==key){
    current.current=key;
@@ -101,6 +110,28 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   }
   selectedAlbum=key;
  },[key]);
+ useEffect(()=>{
+  // Cancel stale background thumbnail decodes for skipped games during fast
+  // scrolling, then pre-decode adjacent games' first 4-6 thumbnails quietly.
+  if(s.mode!=="live"||!s.games.length)return;
+  if(!isMediaIndexed())startMediaIndex();
+  cancelPrefetchArtwork("mediaThumb");
+  const timer=setTimeout(()=>{
+   const neighbors=[index+1,index-1,index+2];
+   for(const ni of neighbors){
+    if(ni<0||ni>=s.games.length)continue;
+    const gid=s.games[ni].id;
+    const cached=getIndexedMediaMemories(gid)??peekCollectionPage("media",gid,"")?.memories;
+    if(!cached||!cached.length)continue;
+    const filtered=mediaFilter==="all"?cached:cached.filter(m=>mediaFilter==="video"?m.kind==="video":m.kind!=="video");
+    const picked=filtered.length?filtered:cached;
+    for(const m of picked.slice(0,NEIGHBOR_PREFETCH_LIMIT)){
+     if(!m.artKey)prefetchArtwork("mediaThumb",m.id);
+    }
+   }
+  },0);
+  return ()=>clearTimeout(timer);
+ },[index,key,mediaFilter,s.mode,s.games.length,mediaIndexVersion]);
  useEffect(()=>{selectedFilter=mediaFilter;},[mediaFilter]);
  useEffect(()=>{if(rows.length&&pos.counts[pos.batch]!==rows.length){const counts=[...pos.counts];counts[pos.batch]=rows.length;store({...pos,counts});}},[key,pos.batch,rows.length]);
  useNavigationSound(["gallery-album-","gallery-filter-","memory-"],`${key}:${mediaFilter}:${pos.batch}:${start}`,true,true);
@@ -154,7 +185,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   }
  });
  const filterChoices=MEDIA_FILTERS.map((id,i)=>{
-  const count=id==="all"?allRows.length:id==="photo"?photoCount:videoCount;
+  const count=id==="all"?totalCount:id==="photo"?photoCount:videoCount;
   const base=translate(FILTER_LABELS[id]);
   const label=countsKnown?`${base} ${count}`:base;
   return {
@@ -174,14 +205,14 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   ?"Não foi possível consultar as capturas."
   :s.mode==="live"&&!countsKnown
   ?"Carregando capturas deste jogo…"
-  :allRows.length===0
+  :totalCount===0
   ?"Nenhuma captura acessível para este jogo e perfil."
   :mediaFilter==="photo"
   ?"Nenhuma foto para este jogo."
   :"Nenhum vídeo para este jogo.";
  const emptySubtitle=response.error
   ?"Volte ao álbum para consultar novamente."
-  :allRows.length===0
+  :totalCount===0
   ?"Escolha outro jogo na lista ao lado."
   :"Use △ para trocar o filtro ou escolha outro jogo.";
  return <FocusScope autoFocus={false} onBack={()=>{

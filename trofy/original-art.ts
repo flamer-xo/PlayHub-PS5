@@ -15,6 +15,7 @@ interface ArtworkBridge {
   clearBackdrop?():void;
   peek?(kind: ArtKind, key: string): Lease | null;
   prefetch?(kind: ArtKind, key: string): void;
+  cancelPrefetch?(kind?: ArtKind): void;
   retain(kind: ArtKind, key: string): Lease | null;
   release(token: number): void;
   poll(): Lease[];
@@ -37,6 +38,7 @@ export function artworkHistory() {
 export function artworkLimitMiB() { return globalThis.__trofyArtwork?.limitMiB ?? 192; }
 export function artworkMemory(){try{return globalThis.__trofyArtwork?.memory?.();}catch{return undefined;}}
 export function prefetchArtwork(kind: ArtKind,key:string){try{globalThis.__trofyArtwork?.prefetch?.(kind,key);}catch{}}
+export function cancelPrefetchArtwork(kind?: ArtKind){try{globalThis.__trofyArtwork?.cancelPrefetch?.(kind);}catch{}}
 let retryVersion = 0;
 const subscribers = new Set<() => void>();
 export function retryArtwork() {
@@ -57,7 +59,7 @@ function schedule() {
       if (!value.pending) listeners.delete(value.token);
     }
     schedule();
-  }, 50);
+  }, 16);
 }
 // Each visible component holds a reference. The native LRU owns the pixels;
 // unmounting releases the reference, not the cached original. No disk writes.

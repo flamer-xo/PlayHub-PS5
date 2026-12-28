@@ -52,4 +52,6 @@ std::string read_portable_trophies_json(const std::string&){return {};}
 bool read_portable_cover(const std::string&,std::vector<unsigned char>&,std::string&,std::string&){return false;}
 bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}
 bool save_artwork(unsigned,const std::string&,const std::string&,const OriginalImage&){return false;}
+bool cached_thumb(const std::string&,OriginalImage&,std::size_t){return false;}
+bool save_thumb(const std::string&,const OriginalImage&){return false;}
 }

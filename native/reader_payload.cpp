@@ -22,8 +22,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <mutex>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -32,7 +34,11 @@ extern "C" int sceUserServiceGetForegroundUser(int*);
 #if defined(TROFY_READER_TEST) && defined(TROFY_DISK_HELPER)
 const char* trofy_store_test_root=nullptr;
 #endif
-namespace {using Clock=std::chrono::steady_clock;auto last_probe=Clock::time_point{};bool connected=true;
+namespace {
+using Clock=std::chrono::steady_clock;
+std::mutex connected_mutex;
+auto last_probe=Clock::time_point{};
+bool connected=true;
 #ifdef TROFY_WEB_HELPER
 bool serving_web=false;
 #endif
@@ -41,6 +47,7 @@ extern "C" bool trofy_payload_connected(){
 #ifdef TROFY_WEB_HELPER
     if(serving_web)return true;
 #endif
+    std::lock_guard<std::mutex> lock(connected_mutex);
     if(Clock::now()-last_probe<std::chrono::milliseconds(100))return connected;
     last_probe=Clock::now();pollfd fd{STDIN_FILENO,POLLIN,0};
     if(poll(&fd,1,0)<0||(fd.revents&(POLLHUP|POLLERR|POLLNVAL)))connected=false;
@@ -161,51 +168,178 @@ int main(int argc,char** argv){
             auto n=read(STDIN_FILENO,q,amount);if(n<=0)return 1;q+=n;amount-=n;}
         if(amount||!batch.count||batch.count>trofy::art_batch_max||request.amount!=16+batch.count*sizeof(trofy::ArtWireRequest)
            ||!batch.budget_ms||batch.budget_ms>4000||batch.reserved||batch.pixel_budget>trofy::original_transport_budget)return 1;
-#ifdef TROFY_DISK_HELPER
-        const bool disk=trofy::initialize_store(request.profile);
-#endif
-        auto until=Clock::now()+std::chrono::milliseconds(batch.budget_ms);
+        std::string kinds[trofy::art_batch_max];
         for(unsigned i=0;i<batch.count;i++){
             auto& wire=batch.requests[i];if(!memchr(wire.key,0,sizeof wire.key))return 1;
-            std::string kind=wire.kind==1?"cover":wire.kind==2?"background":wire.kind==3?"trophy":wire.kind==4?"mediaThumb":wire.kind==5?"photo":"";
-            if(kind.empty())return 1;
-            trofy::OriginalImage image;
-            unsigned failure=batch.pixel_budget<4?3:4; // Free pixel budget, deadline or closed transport.
-            auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count();
-            if(remaining>0&&batch.pixel_budget&&trofy_payload_connected()){
+            kinds[i]=wire.kind==1?"cover":wire.kind==2?"background":wire.kind==3?"trophy":wire.kind==4?"mediaThumb":wire.kind==5?"photo":"";
+            if(kinds[i].empty())return 1;
+        }
 #ifdef TROFY_DISK_HELPER
-                bool cached=disk&&trofy::cached_artwork(request.profile,kind,wire.key,image,batch.pixel_budget);
+        const bool disk=trofy::initialize_store(request.profile);
+#else
+        const bool disk=false;
+#endif
+        (void)disk;
+        struct JobResult {trofy::OriginalImage image;unsigned failure=4;};
+        struct Pool {
+            const trofy::Roots* roots=nullptr;
+            unsigned profile=0;
+            const trofy::ArtWireBatch* batch=nullptr;
+            const std::string* kinds=nullptr;
+            bool disk=false;
+            std::atomic<bool>* canceled=nullptr;
+            Clock::time_point until{};
+            std::atomic<unsigned> next{0};
+            std::mutex budget_mutex;
+            std::size_t budget_left=0;
+            std::mutex jxr_mutex;
+            JobResult results[trofy::art_batch_max];
+        } pool;
+        pool.roots=&roots;pool.profile=request.profile;pool.batch=&batch;pool.kinds=kinds;
+        pool.disk=disk;pool.canceled=&canceled;
+        pool.until=Clock::now()+std::chrono::milliseconds(batch.budget_ms);
+        pool.budget_left=batch.pixel_budget;
+        auto decode_one=[&](unsigned i){
+            const auto& wire=pool.batch->requests[i];
+            const std::string& kind=pool.kinds[i];
+            trofy::OriginalImage image;
+            unsigned failure=4;
+            std::size_t item_budget=0;
+            {
+                std::lock_guard<std::mutex> lock(pool.budget_mutex);
+                item_budget=pool.budget_left;
+            }
+            if(item_budget<4){pool.results[i].failure=3;return;}
+            auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(pool.until-Clock::now()).count();
+            if(remaining>0&&trofy_payload_connected()){
+#ifdef TROFY_DISK_HELPER
+                bool cached=false;
+                // 1. Existing per-profile cover/background cache preserves uninstalled history.
+                if(pool.disk&&(kind=="cover"||kind=="background")){
+                    cached=trofy::cached_artwork(pool.profile,kind,wire.key,image,item_budget);
+                }
+                // 2. Fast stat-keyed lossless thumbnail cache under /data/playhub/thumb_cache/ (zero source read/decode on hit).
+                std::string stat_cache_hex;
+                if(!cached&&pool.disk&&(kind=="mediaThumb"||kind=="cover"||kind=="background")){
+                    auto cid=trofy::read_original_cache_id(*pool.roots,pool.profile,{kind,wire.key},*pool.canceled,static_cast<int>(remaining));
+                    if(!cid.empty()){
+                        stat_cache_hex=trofy::thumb_cache_key(kind,cid);
+                        cached=trofy::cached_thumb(stat_cache_hex,image,item_budget);
+                    }
+                }
                 if(!cached){
 #endif
-                auto source=trofy::read_original_source(roots,request.profile,{kind,wire.key},canceled,remaining);
-                // Distinguish absent/inaccessible sources from decoder rejection.
-                // Status 2 covers rejected formats/content/dimension limits;
-                // status 3 identifies a known image larger than the free budget.
-                failure=source.bytes.empty()?1:2;
-                if(source.bytes.empty()&&Clock::now()>=until)failure=4;
-                std::size_t required=0;
-                if(source.format=="jxr")(void)trofy::original_jxr(source.bytes,image,batch.pixel_budget/4,&required);
-                else if(source.format=="dds")(void)trofy::original_dds(source.bytes,image,batch.pixel_budget/4,&required);
-                else if(source.format=="custom-png"||source.format=="custom-jpg"){
-                    const unsigned max_w=kind=="background"?1280u:kind=="mediaThumb"?960u:512u;
-                    const unsigned max_h=kind=="background"?720u:kind=="mediaThumb"?540u:512u;
-                    (void)trofy::custom_raster(source.bytes,image,max_w,max_h,batch.pixel_budget/4,&required);
-                }
-                else (void)trofy::original_raster(source.bytes,image,batch.pixel_budget/4,&required);
-                if(required>batch.pixel_budget/4)failure=3;
+                remaining=std::chrono::duration_cast<std::chrono::milliseconds>(pool.until-Clock::now()).count();
+                if(remaining>0){
+                    auto source=trofy::read_original_source(*pool.roots,pool.profile,{kind,wire.key},*pool.canceled,static_cast<int>(remaining));
+                    // Status 1: missing/inaccessible source; 2: format/content rejection; 3: exceeds free pixel budget; 4: deadline/closed.
+                    failure=source.bytes.empty()?1:2;
+                    if(source.bytes.empty()&&Clock::now()>=pool.until)failure=4;
+                    std::size_t required=0;
+                    const std::size_t decode_max_pixels=(kind=="mediaThumb")?std::max(item_budget/4,trofy::original_image_pixels):item_budget/4;
+                    trofy::OriginalImage decoded;
+                    bool ok_decode=false;
+                    if(!source.bytes.empty()){
+                        if(source.format=="jxr"){
+                            if(source.bytes.size()>2*1024*1024){
+                                std::lock_guard<std::mutex> jlock(pool.jxr_mutex);
+                                ok_decode=trofy::original_jxr(source.bytes,decoded,decode_max_pixels,&required);
+                            }else{
+                                ok_decode=trofy::original_jxr(source.bytes,decoded,decode_max_pixels,&required);
+                            }
+                        }else if(source.format=="dds"){
+                            ok_decode=trofy::original_dds(source.bytes,decoded,decode_max_pixels,&required);
+                        }else if(source.format=="custom-png"||source.format=="custom-jpg"){
+                            const unsigned max_w=kind=="background"?1280u:kind=="mediaThumb"?trofy::thumb_cache_max_w:512u;
+                            const unsigned max_h=kind=="background"?720u:kind=="mediaThumb"?trofy::thumb_cache_max_h:512u;
+                            ok_decode=trofy::custom_raster(source.bytes,decoded,max_w,max_h,item_budget/4,&required);
+                        }else{
+                            ok_decode=trofy::original_raster(source.bytes,decoded,decode_max_pixels,&required);
+                        }
+                    }
+                    if(ok_decode&&!decoded.argb.empty()){
+                        // Crisp high-quality area-filtered downscale for oversized mediaThumb (e.g. 4K screenshots without native Sony thumbs).
+                        if(kind=="mediaThumb"&&(decoded.width>trofy::thumb_cache_max_w||decoded.height>trofy::thumb_cache_max_h)){
+                            trofy::OriginalImage scaled;
+                            if(trofy::downscale_image(decoded,scaled,trofy::thumb_cache_max_w,trofy::thumb_cache_max_h))decoded=std::move(scaled);
+                        }
+                        if(decoded.argb.size()<=item_budget/4){
+                            image=std::move(decoded);
+                        }else{
+                            failure=3;
+                        }
+                    }else if(required>item_budget/4){
+                        failure=3;
+                    }
 #ifdef TROFY_DISK_HELPER
-                if(disk&&!image.argb.empty()&&trofy_payload_connected()&&std::strncmp(wire.key,"custom_gallery/",15)!=0){
-                    int user=-1;if(!sceUserServiceGetForegroundUser(&user)&&static_cast<unsigned>(user)==request.profile)(void)trofy::save_artwork(request.profile,kind,wire.key,image);
+                    if(pool.disk&&!image.argb.empty()&&trofy_payload_connected()){
+                        int user=-1;
+                        if(!sceUserServiceGetForegroundUser(&user)&&static_cast<unsigned>(user)==pool.profile){
+                            if((kind=="cover"||kind=="background")&&std::strncmp(wire.key,"custom_gallery/",15)!=0){
+                                (void)trofy::save_artwork(pool.profile,kind,wire.key,image);
+                            }
+                            if((kind=="mediaThumb"||kind=="cover"||kind=="background")&&!source.cache_id.empty()){
+                                auto key_hex=stat_cache_hex.empty()?trofy::thumb_cache_key(kind,source.cache_id):stat_cache_hex;
+                                (void)trofy::save_thumb(key_hex,image);
+                            }
+                        }
+                    }
+#endif
                 }
+#ifdef TROFY_DISK_HELPER
                 }
 #endif
             }
-            batch.pixel_budget-=image.argb.size()*4;
+            if(!image.argb.empty()){
+                const std::size_t need=image.argb.size()*4;
+                std::lock_guard<std::mutex> lock(pool.budget_mutex);
+                if(need<=pool.budget_left){
+                    pool.budget_left-=need;
+                    pool.results[i].image=std::move(image);
+                    pool.results[i].failure=0;
+                }else{
+                    pool.results[i].failure=3;
+                }
+            }else{
+                pool.results[i].failure=failure;
+            }
+        };
+        // Run up to 6 concurrent decode workers (1 item runs directly inline to save thread creation overhead).
+        const unsigned workers=batch.count<=1?1u:std::min<unsigned>(batch.count,6u);
+        if(workers==1u){
+            decode_one(0);
+        }else{
+            struct Runner { Pool* pool; decltype(&decode_one) fn; };
+            Runner runner{&pool,&decode_one};
+            auto entry=[](void* arg)->void*{
+                auto* r=static_cast<Runner*>(arg);
+                for(;;){
+                    const unsigned idx=r->pool->next.fetch_add(1,std::memory_order_relaxed);
+                    if(idx>=r->pool->batch->count)break;
+                    (*r->fn)(idx);
+                }
+                return nullptr;
+            };
+            pthread_t threads[5]{};
+            unsigned spawned=0;
+            pthread_attr_t attr;
+            const bool have_attr=(pthread_attr_init(&attr)==0);
+            if(have_attr)(void)pthread_attr_setstacksize(&attr,2*1024*1024);
+            for(unsigned w=0;w+1<workers;w++){
+                if(pthread_create(&threads[spawned],have_attr?&attr:nullptr,entry,&runner)==0)spawned++;
+            }
+            if(have_attr)pthread_attr_destroy(&attr);
+            entry(&runner);
+            for(unsigned w=0;w<spawned;w++)pthread_join(threads[w],nullptr);
+        }
+        for(unsigned i=0;i<batch.count;i++){
             if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile)return 1;
-            trofy::ArtWireImage info{image.argb.empty()?failure:0u,image.width,image.height,i};
-            trofy::ReaderFrame response{{'T','F','I','3'},request.profile,request.nonce,static_cast<unsigned>(sizeof info+image.argb.size()*4),0};
-            if(!send(&response,sizeof response)||!send(&info,sizeof info)||(!image.argb.empty()&&!send(image.argb.data(),image.argb.size()*4)))return 1;
-        }return 0;
+            auto& res=pool.results[i];
+            trofy::ArtWireImage info{res.image.argb.empty()?res.failure:0u,res.image.width,res.image.height,i};
+            trofy::ReaderFrame response{{'T','F','I','3'},request.profile,request.nonce,static_cast<unsigned>(sizeof info+res.image.argb.size()*4),0};
+            if(!send(&response,sizeof response)||!send(&info,sizeof info)||(!res.image.argb.empty()&&!send(res.image.argb.data(),res.image.argb.size()*4)))return 1;
+        }
+        return 0;
     }
     trofy::PageRequest page;unsigned budget=request.amount;
     if(!memcmp(request.magic,"TFD3",4)){
@@ -214,10 +348,14 @@ int main(int argc,char** argv){
         while(remaining&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;
             auto n=read(STDIN_FILENO,q,remaining);if(n<=0)return 1;q+=n;remaining-=n;}
         if(remaining||!memchr(wire.game,0,sizeof wire.game)||!memchr(wire.cursor,0,sizeof wire.cursor)
-           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3))return 1;
-        page={wire.game,wire.kind==2?"media":"game",wire.cursor};
-        if(wire.kind==3){if(page.cursor.size()<5||page.cursor[4]!='/'||page.cursor.substr(0,4).find_first_not_of("0123456789")!=std::string::npos)return 1;
-            page.kind="trophy:"+page.cursor.substr(0,4);page.cursor.erase(0,5);}
+           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3&&wire.kind!=4))return 1;
+        if(wire.kind==4){
+            page={"","media-index",""};
+        }else{
+            page={wire.game,wire.kind==2?"media":"game",wire.cursor};
+            if(wire.kind==3){if(page.cursor.size()<5||page.cursor[4]!='/'||page.cursor.substr(0,4).find_first_not_of("0123456789")!=std::string::npos)return 1;
+                page.kind="trophy:"+page.cursor.substr(0,4);page.cursor.erase(0,5);}
+        }
         budget=wire.budget_ms;
     }
 #ifdef TROFY_DISK_HELPER
@@ -226,17 +364,19 @@ int main(int argc,char** argv){
     auto data=trofy::collect(roots,request.profile,canceled,budget,page);
 #ifdef TROFY_DISK_HELPER
     if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile||!trofy_payload_connected())return 1;
-    if(disk)data=trofy::update_catalog(request.profile,data);
-    auto snapshot=trofy::parse_catalog(trofy::public_catalog(data));
-    if(trofy::valid_catalog(snapshot)){
-        snapshot["diagnostics"].push_back(trofy::store_mode());
-        if(page.game.empty())snapshot["_store"]={{"disk",disk},{"preferences",disk?trofy::cached_preferences(request.profile):std::string{}}};
-        data=snapshot.dump();
-        if(data.size()>trofy::reader_max_bytes){
-            snapshot["trophies"]=trofy::CatalogJson::array();
-            for(auto& game:snapshot["games"])game["detailLoaded"]=false;
-            snapshot["partial"]=true;snapshot["detailsDeferred"]=true;
-            snapshot["diagnostics"].push_back("CACHE:WIRE_DETAILS_DEFERRED");data=snapshot.dump();
+    if(page.kind!="media-index"){
+        if(disk)data=trofy::update_catalog(request.profile,data);
+        auto snapshot=trofy::parse_catalog(trofy::public_catalog(data));
+        if(trofy::valid_catalog(snapshot)){
+            snapshot["diagnostics"].push_back(trofy::store_mode());
+            if(page.game.empty())snapshot["_store"]={{"disk",disk},{"preferences",disk?trofy::cached_preferences(request.profile):std::string{}}};
+            data=snapshot.dump();
+            if(data.size()>trofy::reader_max_bytes){
+                snapshot["trophies"]=trofy::CatalogJson::array();
+                for(auto& game:snapshot["games"])game["detailLoaded"]=false;
+                snapshot["partial"]=true;snapshot["detailsDeferred"]=true;
+                snapshot["diagnostics"].push_back("CACHE:WIRE_DETAILS_DEFERRED");data=snapshot.dump();
+            }
         }
     }
 #endif

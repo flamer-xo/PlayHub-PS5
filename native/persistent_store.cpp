@@ -1788,5 +1788,93 @@ bool cached_artwork(unsigned profile,const std::string& kind,const std::string& 
  if(fstat(file.value,&after)||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime){image={};return false;}return true;
 }
 bool save_artwork(unsigned profile,const std::string& kind,const std::string& title,const OriginalImage& image){if((kind!="cover"&&kind!="background")||!real_catalog_title(title)||!image.width||!image.height||image.argb.size()!=static_cast<std::size_t>(image.width)*image.height||image.argb.size()>original_image_pixels)return false;std::lock_guard<std::mutex> lock(store_mutex);unsigned header[6]{};memcpy(header,"TFA2",4);header[1]=image.width;header[2]=image.height;header[3]=image.opaque?1:0;auto revision=artwork_revision(profile,title);header[4]=revision;header[5]=revision>>32;return write_slot(profile,kind+"-"+title+".argb",header,sizeof header,image.argb.data(),image.argb.size()*4);}
+namespace {
+constexpr std::uint64_t thumb_cache_quota=512ULL*1024*1024;
+constexpr unsigned thumb_cache_max_files=2048;
+bool valid_thumb_hex(const std::string& hex){
+    if(hex.size()!=32)return false;
+    for(char c:hex)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+    return true;
+}
+int thumb_cache_dir(bool create){
+    FD root(global_root(create));if(root.value<0)return -1;
+    if(create&&mkdirat(root.value,"thumb_cache",0700)&&errno!=EEXIST)return -1;
+    return openat(root.value,"thumb_cache",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
+void evict_thumb_cache_locked(int dir_fd,std::uint64_t incoming_bytes){
+    struct Entry {std::string name;std::uint64_t size;std::int64_t sec;std::int64_t nsec;};
+    FD scan_fd(dup(dir_fd));
+    DIR* scan=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(!scan)return;
+    scan_fd.value=-1;
+    std::vector<Entry> entries;
+    std::uint64_t total=0;
+    while(auto e=readdir(scan)){
+        std::string n=e->d_name;
+        if(n=="."||n=="..")continue;
+        struct stat st{};
+        if(fstatat(dir_fd,n.c_str(),&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||st.st_nlink!=1)continue;
+        const auto sz=static_cast<std::uint64_t>(std::max<off_t>(0,st.st_size));
+        total+=sz;
+        entries.push_back({std::move(n),sz,static_cast<std::int64_t>(st.st_mtim.tv_sec),static_cast<std::int64_t>(st.st_mtim.tv_nsec)});
+    }
+    closedir(scan);
+    if(total+incoming_bytes<=thumb_cache_quota&&entries.size()<thumb_cache_max_files)return;
+    std::sort(entries.begin(),entries.end(),[](const Entry& a,const Entry& b){
+        return a.sec==b.sec?a.nsec<b.nsec:a.sec<b.sec;
+    });
+    std::size_t count=entries.size();
+    for(const auto& item:entries){
+        if(total+incoming_bytes<=thumb_cache_quota&&count<thumb_cache_max_files)break;
+        if(!unlinkat(dir_fd,item.name.c_str(),0)){total=total>item.size?total-item.size:0;if(count)count--;}
+    }
+}
+}
+bool cached_thumb(const std::string& key_hex,OriginalImage& image,std::size_t budget){
+    image={};
+    if(!valid_thumb_hex(key_hex))return false;
+    const std::string name=key_hex+".tftc";
+    FD file(-1);
+    {
+        std::lock_guard<std::mutex> lock(store_mutex);
+        FD dir(thumb_cache_dir(false));
+        if(dir.value<0)return false;
+        file.value=openat(dir.value,name.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    }
+    struct stat before{},after{};
+    unsigned header[6]{};
+    if(file.value<0||fstat(file.value,&before)||!S_ISREG(before.st_mode)||before.st_nlink!=1
+       ||read(file.value,header,sizeof header)!=sizeof header||memcmp(header,"TFTC",4)||header[1]!=1)return false;
+    const unsigned w=header[2],h=header[3];
+    const auto pixels=static_cast<std::size_t>(w)*h;
+    if(!w||!h||w>8192||h>8192||pixels>original_image_pixels||pixels>budget/4
+       ||before.st_size!=static_cast<off_t>(sizeof header+pixels*4))return false;
+    image.width=w;image.height=h;image.opaque=header[4]==1;
+    image.argb.resize(pixels);
+    auto bytes=reinterpret_cast<unsigned char*>(image.argb.data());
+    std::size_t at=0;
+    while(at<pixels*4){
+        auto n=read(file.value,bytes+at,std::min<std::size_t>(65536,pixels*4-at));
+        if(n<=0){image={};return false;}
+        at+=static_cast<std::size_t>(n);
+    }
+    if(fstat(file.value,&after)||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime){image={};return false;}
+    return true;
+}
+bool save_thumb(const std::string& key_hex,const OriginalImage& image){
+    if(!valid_thumb_hex(key_hex)||!image.width||!image.height
+       ||image.argb.size()!=static_cast<std::size_t>(image.width)*image.height
+       ||image.argb.size()>original_image_pixels)return false;
+    const std::string name=key_hex+".tftc";
+    const std::uint64_t total_bytes=24ULL+image.argb.size()*4ULL;
+    if(total_bytes>16ULL*1024*1024)return false;
+    unsigned header[6]{};
+    memcpy(header,"TFTC",4);header[1]=1;header[2]=image.width;header[3]=image.height;header[4]=image.opaque?1:0;header[5]=0;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(thumb_cache_dir(true));
+    if(dir.value<0)return false;
+    evict_thumb_cache_locked(dir.value,total_bytes);
+    return write_fd_slot(dir.value,name,header,sizeof header,image.argb.data(),image.argb.size()*4,thumb_cache_quota);
+}
 }
 #endif

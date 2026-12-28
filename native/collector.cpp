@@ -2319,6 +2319,70 @@ std::string web_console_titles(const Roots& roots,unsigned profile){
     return Json{{"titles",std::move(titles)},{"captureFolders",std::move(capture_folders)},{"partial",partial}}.dump(-1,' ',false,Json::error_handler_t::replace);
 }
 #endif
+static std::string file_cache_id(const std::string& path,const struct stat& st){
+    return path+"|"+std::to_string(st.st_size)+"|"+std::to_string(st.st_mtim.tv_sec)+"|"+std::to_string(st.st_mtim.tv_nsec);
+}
+std::string read_original_cache_id(const Roots& roots,unsigned profile,const ArtRequest& request,std::atomic<bool>& cancel,int budget_ms){
+    Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,4000))};
+    if(!same_profile(profile)||!context.alive())return {};
+    auto stat_id=[&](const std::string& path,size_t max)->std::string{
+        File file(path,max);
+        if(file.fd<0||file.original.st_size<=0)return {};
+        return file_cache_id(path,file.original);
+    };
+    if(request.kind=="mediaThumb"){
+        auto suffix=capture_format(roots,profile,request.key,context);if(suffix.empty())return {};
+        if(request.key.starts_with("custom_gallery/")){
+            auto root=custom_gallery_root(roots);
+            if(root.empty())return {};
+            return stat_id(root+"/"+request.key.substr(15),8*1024*1024ULL);
+        }
+        for(const auto& extension:{std::string("jxr"),std::string("png"),std::string("jpeg"),std::string("jpg")}){
+            auto id=stat_id(roots.media+"/thumbnails/"+request.key+"."+extension,original_source_limit);
+            if(!id.empty())return id;
+        }
+        if(!media_ext_is_video(suffix))return stat_id(roots.media+"/"+request.key,original_source_limit);
+        return {};
+    }
+    if(request.kind=="cover"||request.kind=="background"){
+        auto title=request.key.substr(0,9);
+        if(request.key!=title)return {};
+        if(identifier(title,"CUST",9)){
+#ifdef TROFY_DISK_HELPER
+            auto raw_json=load_custom_games_json();
+            auto store=Json::parse(raw_json,nullptr,false);
+            if(store.is_object()&&store.contains("games")&&store["games"].is_array()){
+                const char* field=request.kind=="background"?"backgroundFile":"coverFile";
+                for(const auto& item:store["games"]){
+                    if(!item.is_object()||text(item,"id",9)!=title)continue;
+                    auto fname=text(item,field,80);
+                    if(fname.empty()||!valid_custom_image_name(fname))return {};
+                    std::vector<unsigned char> bytes;std::string fmt,rev;
+                    if(!read_custom_media(fname,bytes,fmt,rev)||rev.empty())return {};
+                    return "custom:"+fname+"|"+rev;
+                }
+            }
+#endif
+            return {};
+        }
+        if(!identifier(title,"PPSA",9)&&!identifier(title,"CUSA",9))return {};
+        if(request.kind=="background"){
+            for(const auto& root:{roots.artwork,roots.metadata}){
+                if(root.empty())continue;
+                for(const auto& suffix:{std::string("png"),std::string("dds")}){
+                    auto id=stat_id(root+"/"+title+"/pic0."+suffix,original_source_limit);
+                    if(!id.empty())return id;
+                }
+            }
+        }
+        for(const auto& root:{roots.artwork,roots.metadata}){
+            if(root.empty())continue;
+            auto id=stat_id(root+"/"+title+"/icon0.png",original_source_limit);
+            if(!id.empty())return id;
+        }
+    }
+    return {};
+}
 ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequest& request,std::atomic<bool>& cancel,int budget_ms){
     Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,4000))};
     if(!same_profile(profile)||!context.alive())return {};
@@ -2327,7 +2391,7 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
         auto bytes=file.read(0,file.fd>=0?file.original.st_size:0,context);
         if(bytes.empty()||bytes!=file.read(0,bytes.size(),context)||!same_profile(profile))return ArtSource{};
         if(format=="png"&&(bytes.size()<8||memcmp(bytes.data(),"\x89PNG\r\n\x1a\n",8)))return ArtSource{};
-        return ArtSource{format,std::move(bytes)};
+        return ArtSource{format,std::move(bytes),file_cache_id(path,file.original)};
     };
     if(request.kind=="mediaThumb"||request.kind=="photo"){
         auto suffix=capture_format(roots,profile,request.key,context);if(suffix.empty())return {};
@@ -2336,7 +2400,7 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
             if(root.empty())return {};
             auto src=read_file(root+"/"+request.key.substr(15),suffix);
             if(src.bytes.empty())return {};
-            if(request.kind=="mediaThumb")return {suffix=="png"?"custom-png":"custom-jpg",std::move(src.bytes)};
+            if(request.kind=="mediaThumb")return {suffix=="png"?"custom-png":"custom-jpg",std::move(src.bytes),std::move(src.cache_id)};
             return src;
         }
         bool photo=!media_ext_is_video(suffix);
@@ -2522,6 +2586,220 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
     return {"png",std::move(bytes)};
 }
 std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cancel,int budget_ms,const PageRequest& page) {
+    if(page.kind=="media-index"){
+        if(!same_profile(profile))return "{}";
+        Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,2400))};
+        const bool all_profiles=include_all_profiles(roots);
+        std::set<std::string> wanted_ids;
+        std::map<std::string,std::string> norm_titles;
+        std::map<std::string,std::string> explicit_links;
+        std::map<std::string,std::string> custom_capture_map;
+        std::vector<std::string> custom_ids;
+        auto add_title=[&](const std::string& id,const std::string& title){
+            if(title.empty()||title==id)return;
+            auto nt=normalize_title_match(title);
+            if(nt.size()>=3)norm_titles.emplace(nt,id);
+        };
+        if(!roots.cache.empty()){
+            File cache(roots.cache+"/index.json",4*1024*1024);
+            auto cached=parse(cache.read(0,cache.fd<0?0:cache.original.st_size,context),4*1024*1024);
+            if(cached.is_object()&&cached.contains("games")&&cached["games"].is_array()){
+                for(const auto& g:cached["games"]){
+                    auto id=text(g,"id",9);
+                    if(!identifier(id,"PPSA",9)&&!identifier(id,"CUSA",9))continue;
+                    wanted_ids.insert(id);
+                    add_title(id,text(g,"title",120));
+                    auto link=text(g,"linkedCaptureTitleId",140);
+                    if(!link.empty())explicit_links.emplace(link,id);
+                }
+            }
+        }
+        if(!roots.metadata.empty()&&context.alive()){
+            unsigned scanned=0;bool partial=false;
+            for(const auto& id:direct_entries(roots.metadata,context,scanned,partial,1024)){
+                if(identifier(id,"PPSA",9)||identifier(id,"CUSA",9))wanted_ids.insert(id);
+            }
+        }
+#ifdef TROFY_DISK_HELPER
+        {
+            auto custom_store=Json::parse(load_custom_games_json(),nullptr,false);
+            if(custom_store.is_object()&&custom_store.contains("games")&&custom_store["games"].is_array()){
+                for(const auto& item:custom_store["games"]){
+                    if(!item.is_object())continue;
+                    auto cid=text(item,"id",9);
+                    if(!identifier(cid,"CUST",9))continue;
+                    custom_ids.push_back(cid);
+                    wanted_ids.insert(cid);
+                    add_title(cid,text(item,"title",120));
+                    auto linked_cap=text(item,"linkedCaptureTitleId",140);
+                    if(linked_cap.empty())linked_cap=text(item,"linkedTitleId",140);
+                    if(identifier(linked_cap,"PPSA",9)||identifier(linked_cap,"CUSA",9)){
+                        wanted_ids.insert(linked_cap);
+                        custom_capture_map[linked_cap]=cid;
+                    }else if(linked_cap.starts_with("_QkVidEdt/")&&safe_media_segment(linked_cap.substr(10))){
+                        explicit_links.emplace(linked_cap,cid);
+                    }
+                }
+            }
+        }
+#endif
+        Json all_memories=Json::array();
+        std::set<std::string> seen_keys;
+        if(!roots.media.empty()&&context.alive()){
+            // 1. Query av_content.db ONCE read-only for the entire library.
+            scan_av_content_db(roots,profile,all_profiles,wanted_ids,norm_titles,explicit_links,context,seen_keys,all_memories,4096);
+            // 2. Scan NPXS40087 .meta entries once per game with media folders (stat + direct listing only).
+            unsigned scanned=0;bool partial=false;
+            std::set<std::string> media_games;
+            for(const auto& category:{std::string("photo"),std::string("video")}){
+                for(const auto& app_ns:{std::string("NPXS40087"),std::string("NPXS20001")}){
+                    for(const auto& id:direct_entries(roots.media+"/"+category+"/"+app_ns,context,scanned,partial,512)){
+                        if(!context.alive())break;
+                        if(wanted_ids.contains(id))media_games.insert(id);
+                    }
+                }
+            }
+            for(const auto& id:media_games){
+                if(!context.alive()||all_memories.size()>=4096)break;
+                for(const auto& category:{std::string("photo"),std::string("video")}){
+                    auto dir=roots.media+"/"+category+"/NPXS40087/"+id;
+                    for(const auto& shard:direct_entries(dir,context,scanned,partial,1024)){
+                        if(shard.size()!=3||shard.find_first_not_of("0123456789abcdef")!=std::string::npos)continue;
+                        for(const auto& filename:direct_entries(dir+"/"+shard,context,scanned,partial,4096)){
+                            if(!context.alive()||all_memories.size()>=4096)break;
+                            if(filename.size()!=29||filename.substr(24)!=".meta"||!capture_base(filename.substr(0,24)))continue;
+                            auto base=filename.substr(0,24);
+                            auto path=dir+"/"+shard+"/"+base;
+                            if(!all_profiles&&!capture_owner(path+".dat",profile,context))continue;
+                            std::string suffix;
+                            auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
+                            struct stat media_st{};
+                            for(const auto& ext:extensions){
+                                File media(path+"."+ext,category=="photo"?64*1024*1024ULL:8*1024*1024*1024ULL);
+                                if(media.fd>=0&&media.original.st_size>0){suffix=ext;media_st=media.original;break;}
+                            }
+                            if(suffix.empty())continue;
+                            auto key=category+"/NPXS40087/"+id+"/"+shard+"/"+base+"."+suffix;
+                            if(!seen_keys.insert(key).second)continue;
+                            std::string date;
+                            File meta(path+".meta",16384);
+                            auto bytes=meta.read(0,meta.fd>=0?meta.original.st_size:0,context);
+                            if(!bytes.empty()){
+                                auto data=parse(bytes);
+                                auto meta_id=text(data,"appVerTitleId",9);
+                                if(!all_profiles&&meta_id!=id&&!(meta_id.empty()&&identifier(id,"NPXS",9))){seen_keys.erase(key);continue;}
+                                if(data.contains("segmentInfo")){
+                                    auto start=integer(data["segmentInfo"],"start",32503680000000ULL);
+                                    if(start!=UINT64_MAX)date=capture_date(start);
+                                }
+                            }
+                            if(date.empty())date=capture_date_from_stat(media_st,base+"."+suffix);
+                            all_memories.push_back({
+                                {"id",std::move(key)},{"gameId",id},{"title",category=="photo"?"Captura de tela":"Clipe de jogo"},
+                                {"kind",category=="photo"?"image":"video"},{"format",std::move(suffix)},{"hdr",false},
+                                {"date",std::move(date)},{"durationMs",0},{"trophyIds",Json::array()}
+                            });
+                        }
+                    }
+                }
+            }
+            // 3. Also scan direct NPXS20001 / _QkVidEdt / custom folders once.
+            std::vector<DirectMediaCandidate> direct_items;
+            for(const auto& id:media_games){
+                if(!context.alive()||direct_items.size()>=2048)break;
+                for(const auto& app_ns:{std::string("NPXS40087"),std::string("NPXS20001")}){
+                    for(const auto& category:{std::string("photo"),std::string("video")}){
+                        if(!context.alive()||direct_items.size()>=2048)break;
+                        std::string rel=category+"/"+app_ns+"/"+id;
+                        bool dir_partial=false;
+                        scan_direct_dir(roots.media+"/"+rel,rel,id,category,0,scanned,dir_partial,context,seen_keys,direct_items,2048,8192,false);
+                    }
+                }
+            }
+            for(const auto& category:{std::string("video"),std::string("photo")}){
+                if(!context.alive()||direct_items.size()>=2048)break;
+                std::set<std::string> top_folders={"_QkVidEdt"};
+                unsigned top_scanned=0;bool top_partial=false;
+                for(const auto& ns:direct_entries(roots.media+"/"+category,context,top_scanned,top_partial,128)){
+                    if(!safe_media_segment(ns)||ns=="NPXS40087"||ns=="NPXS20001"||ns=="thumbnails"||ns=="cache")continue;
+                    top_folders.insert(ns);
+                }
+                for(const auto& ns_name:top_folders){
+                    if(!context.alive()||direct_items.size()>=2048)break;
+                    const bool is_qk=(ns_name=="_QkVidEdt");
+                    const std::string ns_abs=roots.media+"/"+category+"/"+ns_name;
+                    unsigned ns_scanned=0;bool ns_partial=false;
+                    for(const auto& sub:direct_entries(ns_abs,context,ns_scanned,ns_partial,256)){
+                        if(!context.alive()||direct_items.size()>=2048)break;
+                        if(!safe_media_segment(sub))continue;
+                        std::string matched=match_capture_subfolder(ns_name,sub,wanted_ids,explicit_links,norm_titles);
+                        if(matched.empty())continue;
+                        std::string rel=category+"/"+ns_name+"/"+sub;
+                        bool dir_partial=false;
+                        scan_direct_dir(ns_abs+"/"+sub,rel,matched,category,0,scanned,dir_partial,context,seen_keys,direct_items,2048,8192,is_qk);
+                    }
+                }
+            }
+            for(auto& item:direct_items){
+                if(all_memories.size()>=4096)break;
+                if(!seen_keys.insert(item.key).second)continue;
+                all_memories.push_back({
+                    {"id",std::move(item.key)},{"gameId",std::move(item.game_id)},{"title",std::move(item.title)},
+                    {"kind",item.category=="photo"?"image":"video"},{"format",item.format},{"hdr",item.format=="jxr"},
+                    {"date",std::move(item.date)},{"durationMs",0},{"trophyIds",Json::array()}
+                });
+            }
+        }
+#ifdef TROFY_DISK_HELPER
+        for(const auto& cid:custom_ids){
+            if(!context.alive())break;
+            collect_custom_gallery(roots,cid,context,all_memories,36);
+        }
+#endif
+        struct GameBucket {unsigned total=0,photos=0,videos=0;std::vector<Json> items;};
+        std::map<std::string,GameBucket> buckets;
+        for(auto& mem:all_memories){
+            auto gid=text(mem,"gameId",9);
+            if(gid.empty())continue;
+            if(auto cm=custom_capture_map.find(gid);cm!=custom_capture_map.end()){
+                // Mirror linked captures under the custom game ID as well.
+                Json copy=mem;copy["gameId"]=cm->second;
+                auto& cb=buckets[cm->second];
+                cb.total++;if(text(copy,"kind",8)=="video")cb.videos++;else cb.photos++;
+                cb.items.push_back(std::move(copy));
+            }
+            auto& b=buckets[gid];
+            b.total++;if(text(mem,"kind",8)=="video")b.videos++;else b.photos++;
+            b.items.push_back(std::move(mem));
+        }
+        Json index_obj=Json::object();
+        constexpr std::size_t max_bytes=1800*1024;
+        std::size_t est_bytes=128;
+        unsigned total_items=0;
+        for(auto& [gid,b]:buckets){
+            std::sort(b.items.begin(),b.items.end(),[](const Json& a,const Json& c){
+                auto ad=a.value("date",""),cd=c.value("date","");
+                return ad==cd?a.value("id","")>c.value("id",""):ad>cd;
+            });
+            Json slice=Json::array();
+            const std::size_t keep=std::min<std::size_t>(b.items.size(),36);
+            for(std::size_t i=0;i<keep;i++){
+                const std::size_t sz=b.items[i].dump().size()+2;
+                if(est_bytes+sz>max_bytes)break;
+                est_bytes+=sz;
+                slice.push_back(std::move(b.items[i]));
+            }
+            const bool more=slice.size()<b.total;
+            total_items+=b.total;
+            index_obj[gid]={{"total",b.total},{"photos",b.photos},{"videos",b.videos},{"memories",std::move(slice)},{"mediaMore",more}};
+        }
+        Json resp={
+            {"mode","live"},{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()},
+            {"indexed",true},{"mediaIndex",std::move(index_obj)},
+            {"diagnostics",Json::array({"MEDIA_INDEX:OK:"+std::to_string(buckets.size())+":"+std::to_string(total_items)})}
+        };
+        return resp.dump();
+    }
     bool demand=!page.game.empty();
     if(demand&&identifier(page.game,"CUST",9)){
 #ifdef TROFY_DISK_HELPER

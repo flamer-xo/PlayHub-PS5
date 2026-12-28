@@ -99,7 +99,7 @@ bool run() {
         ok = er_runtime_load_source(proof_bundle, proof_bundle_length, "trofy.bundle.js");
     }
     const std::int64_t boot_started_us = hui::sys::monotonic_us();
-    constexpr std::int64_t splash_fallback_us = 9LL * 1000000LL;
+    constexpr std::int64_t splash_fallback_us = 6LL * 1000000LL;
     std::int64_t previous = boot_started_us;
     bool splash_hidden = false;
     unsigned home_frames = 0;

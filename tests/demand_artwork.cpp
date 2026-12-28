@@ -98,11 +98,11 @@ int main(){
     assert(!assets["cover:PPSA99999"].warming);
     trofy_release_artwork();
     // Slot pressure is also capacity pressure, even with almost no pixels.
-    for(unsigned i=0;i<191;i++){Asset small;small.pending=false;assets.emplace("slot-"+std::to_string(i),std::move(small));}
+    for(unsigned i=0;i<slot_limit-1;i++){Asset small;small.pending=false;assets.emplace("slot-"+std::to_string(i),std::move(small));}
     Asset at_slot_limit;at_slot_limit.request={"cover","PPSA99998"};at_slot_limit.warming=true;
     assets.emplace("cover:PPSA99998",std::move(at_slot_limit));
     before_unloaded=unloaded;before_reads=reads;next_batch=Clock::time_point{};
-    trofy_artwork_tick();assert(!started&&reads==before_reads&&unloaded==before_unloaded&&assets.size()==192);
+    trofy_artwork_tick();assert(!started&&reads==before_reads&&unloaded==before_unloaded&&assets.size()==slot_limit);
     assert(!assets["cover:PPSA99998"].warming);trofy_release_artwork();
     // Pale tinted artwork cannot drive a near-white light; monochrome artwork
     // has no hue and leaves the native blue fallback in place.

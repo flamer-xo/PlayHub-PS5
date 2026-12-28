@@ -6,8 +6,8 @@ import {ControlHint,Footer} from "./footer";
 import { Home } from "./home";
 import { useHomeArt } from "./home-art";
 import {useHomePreviews} from "./home-previews";
-import {useCollectionPage} from "./collection-pages";
-import {highlightedTrophy} from "./home-data";
+import {useCollectionPage,startMediaIndex} from "./collection-pages";
+import {highlightedTrophy,spotlightGames} from "./home-data";
 import { InterfaceBoundary } from "./interface-boundary";
 import { ConsoleHeader, CollectionMetrics, HeaderUnderline } from "./console-header";
 import { TrophyDetail } from "./trophy-detail";
@@ -52,7 +52,7 @@ import {Settings,type SettingsSection} from "./settings";
 import {PinEditorModal} from "./web-settings";
 import {MediaViewer} from "./media-viewer";
 import {visibleCollection} from "./visibility";
-import {ArtworkActivity,artworkLimitMiB,useOriginalArtState} from "./original-art";
+import {ArtworkActivity,artworkLimitMiB,prefetchArtwork,useOriginalArtState} from "./original-art";
 import type {ArtKind} from "./original-art";
 import {TrofyMark} from "./brand";
 type OpeningAsset = {kind: ArtKind; id: string};
@@ -123,12 +123,19 @@ function PlayHub() {
   const latest=snapshot.games[0];
   const live=snapshot.mode==="live";
   const trackOpening=deferredReady&&artworkLimitMiB()>=192;
-  const latestDetails=useCollectionPage("game",latest?.id??"","",live&&trackOpening&&!latest?.custom&&latest?.detailLoaded===false);
+  const homeDetailsNeeded=live&&!!latest&&!latest.custom&&latest.detailLoaded===false;
+  const latestDetails=useCollectionPage("game",latest?.id??"","",homeDetailsNeeded&&(startupDone||trackOpening));
   const initialTrophies=useTrophyWindow(trackOpening?snapshot:emptySnapshot,undefined,"all","Todas",0);
+  const homeSnapshotForReady=latestDetails.value?{...snapshot,trophies:[...latestDetails.value.trophies.filter(t=>t.gameId===latest?.id),...snapshot.trophies]}:snapshot;
+  const visibleHomeCoverIds=[...new Set([
+    ...snapshot.games.slice(0,3).map(g=>g.id),
+    ...spotlightGames(homeSnapshotForReady,3).games.map(g=>g.id),
+  ])].filter(id=>/^(PPSA|CUSA|CUST)\d{5}$/.test(id));
+  const featuredHomeTrophy=highlightedTrophy(homeSnapshotForReady);
+  const featuredHomeTrophyId=featuredHomeTrophy&&featuredHomeTrophy.earned&&featuredHomeTrophy.stateKnown!==false&&/^(PPSA|CUSA|CUST)\d{5}-\d{4}$/.test(featuredHomeTrophy.id)?featuredHomeTrophy.id:"";
   const openingAssets:OpeningAsset[]=trackOpening?(()=>{
-    const featured=highlightedTrophy({...snapshot,trophies:[...(latestDetails.value?.trophies.filter(t=>t.gameId===latest?.id)??[]),...snapshot.trophies]});
     const covers=[...snapshot.games.slice(0,8),...[...snapshot.games].sort((a,b)=>b.minutes-a.minutes).slice(0,5)];
-    const trophies=[...initialTrophies.list,...(featured?[featured]:[])].filter(t=>t.earned&&t.stateKnown!==false);
+    const trophies=[...initialTrophies.list,...(featuredHomeTrophy?[featuredHomeTrophy]:[])].filter(t=>t.earned&&t.stateKnown!==false);
     const previews=(homePreviews.firstMemories.length?homePreviews.firstMemories:snapshot.memories).filter(item=>item.gameId===latest?.id).slice(0,4);
     return [
       ...[...new Set(covers.map(g=>g.id))].filter(id=>/^(PPSA|CUSA|CUST)\d{5}$/.test(id)).map(id=>({kind:"cover" as const,id})),
@@ -138,6 +145,8 @@ function PlayHub() {
   })():[];
   useEffect(()=>subscribeStartupRefresh(value=>{localSnapshot.current=value;setSnapshot(value);}),[]);
   const homeArt = useHomeArt(snapshot.games[0]);
+  const homeRevealedRef=useRef(false);
+  const [homeReadyTick,setHomeReadyTick]=useState(0);
   useEffect(() => setHomeMomentPage(0), [snapshot.games[0]?.id]);
   useEffect(() => setLibraryPage(0), [query, gameFilter]);
   useEffect(() => {
@@ -154,14 +163,67 @@ function PlayHub() {
     });
     return () => { active = false; };
   }, []);
+  useEffect(()=>{
+    if(!startupDone||!live)return;
+    // Kick off visible Home covers and featured trophy icon immediately behind
+    // the OS splash so parallel native workers decode everything together.
+    for(const id of visibleHomeCoverIds){
+      try{
+        const cur=globalThis.__trofyArtwork?.peek?.("cover",id);
+        if(!cur)prefetchArtwork("cover",id);
+      }catch{}
+    }
+    if(featuredHomeTrophyId){
+      try{
+        const cur=globalThis.__trofyArtwork?.peek?.("trophy",featuredHomeTrophyId);
+        if(!cur)prefetchArtwork("trophy",featuredHomeTrophyId);
+      }catch{}
+    }
+  },[startupDone,live,visibleHomeCoverIds.join(","),featuredHomeTrophyId]);
   useEffect(() => {
     if (!startupDone) return;
-    // Home UI has now committed; allow native host to hide the PS5 OS splash
-    // after presenting this frame, and defer non-critical prewarming.
-    try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
-    const timer = setTimeout(() => setDeferredReady(true), 0);
-    return () => clearTimeout(timer);
-  }, [startupDone]);
+    const reveal=()=>{
+      if(homeRevealedRef.current)return;
+      homeRevealedRef.current=true;
+      // Visible Home artwork has finished (or hit safe fallback); release PS5 OS splash.
+      try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
+      setDeferredReady(true);
+      if(live)setTimeout(()=>startMediaIndex(),50);
+    };
+    if(homeRevealedRef.current)return;
+    const art=globalThis.__trofyArtwork;
+    const assetSettled=(kind:ArtKind,id:string)=>{
+      if(!art?.peek)return true;
+      try{
+        const info=art.peek(kind,id);
+        if(!info)return true;
+        return !!(info.source||info.error||info.pending===false);
+      }catch{return true;}
+    };
+    const allReady=!live||!snapshot.games.length||!art||(
+      !homeArt.pending
+      &&!homePreviews.pending
+      &&(!homeDetailsNeeded||!!latestDetails.value||!!latestDetails.error)
+      &&visibleHomeCoverIds.every(id=>assetSettled("cover",id))
+      &&(!featuredHomeTrophyId||assetSettled("trophy",featuredHomeTrophyId))
+    );
+    if(allReady){reveal();return;}
+    const pollTimer=setTimeout(()=>setHomeReadyTick(n=>n+1),32);
+    return ()=>clearTimeout(pollTimer);
+  }, [startupDone,live,snapshot.games.length,homeArt.pending,homePreviews.pending,homeDetailsNeeded,latestDetails.value,latestDetails.error,visibleHomeCoverIds.join(","),featuredHomeTrophyId,homeReadyTick]);
+  useEffect(()=>{
+    if(!startupDone||homeRevealedRef.current)return;
+    // Hard JS-side safety timeout (5.2s, safely under the 6s native splash cap)
+    // so a missing/slow file can never trap the console on the OS splash.
+    const fallback=setTimeout(()=>{
+      if(homeRevealedRef.current)return;
+      homeRevealedRef.current=true;
+      try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
+      setDeferredReady(true);
+      if(live)setTimeout(()=>startMediaIndex(),50);
+    },5200);
+    return ()=>clearTimeout(fallback);
+  },[startupDone,live]);
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
     if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
     if(next==="settings"){
