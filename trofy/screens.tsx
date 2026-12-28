@@ -1,3 +1,5 @@
+import {useSceneFade} from "./media-motion";
+import {GalleryCard} from "./gallery-card";
 import {SelectionRail,Slide,motionOffset} from "./selection";
 import {useExperience} from "./experience";
 import {generatedGameDescription} from "./i18n";
@@ -189,6 +191,7 @@ export function Trophies({
   const cardFocus=list.findIndex(t=>focusedKey==="trophy-card-"+t.id);
   const requestedFocus=useRef<string|null>(null);
   const {preferences}=useExperience();
+  useSceneFade(gameId+":"+filter+":"+index,preferences.motion);
   const gamePosition=s.games.findIndex(g=>g.id===gameId);
   const [chipWindow,setChipWindow]=useState(()=>Math.max(0,gamePosition-4));
   const chipStart=Math.min(chipWindow,Math.max(0,s.games.length-5));
@@ -298,7 +301,8 @@ export function Trophies({
           </motion.View>
         </View>
       </View>:null}
-      <View
+      <motion.View key={index} initial={{y:preferences.motion?motionOffset(22):0}} animate={{y:0}}
+        transition={{type:"tween",duration:preferences.motion?.16:0,ease:"easeOut"}}
         style={{
           marginTop: 22,
           gap: 12,
@@ -346,7 +350,7 @@ export function Trophies({
             {t.earned ? <Icon name="check" color={i===cardFocus?"#FFFFFF":p.accent} /> : null}
           </Button>
         ))}
-      </View>
+      </motion.View>
       <View
         style={{
           flexDirection: "row",
@@ -405,7 +409,7 @@ function LocalGallery({p,s,game,show,onAlbums,onDetailEntry}: ScreenProps & {gam
       <Label size={14} color={p.muted}>L2 / R2 · Páginas</Label>
     </View>
     <View style={{flexDirection:"row",flexWrap:"wrap",gap:18,marginTop:12}}>
-      {list.map(m=><MemoryTile key={m.id} memory={m} p={p} width={635} height={260} onPress={()=>show(m,list)} navigation={onDetailEntry?{nextFocusUp:"detail-Memórias",nextFocusDown:canPrevious?"detail-memory-prev":canNext?"detail-memory-next":`memory-${m.id}`}:undefined}/>)}
+      {list.map(m=><GalleryCard key={m.id} memory={m} p={p} width={624} onPress={()=>show(m,list)} navigation={onDetailEntry?{nextFocusUp:"detail-Memórias",nextFocusDown:canPrevious?"detail-memory-prev":canNext?"detail-memory-next":`memory-${m.id}`}:undefined}/>)}
     </View>
     <View style={{flexDirection:"row",gap:20,alignItems:"center",marginTop:12}}>
       <Button p={p} focusKey={onDetailEntry?"detail-memory-prev":undefined} focusable={!onDetailEntry||canPrevious} nextFocusUp={onDetailEntry?firstKey??"detail-Memórias":undefined} onPress={previous}><Icon name="left" color={p.accent}/><Label color={p.accent}>Anterior</Label></Button>
@@ -438,7 +442,7 @@ function RecentGallery({p,s,show}:ScreenProps){
   {s.mode==="live"?s.games.slice(batch*4,batch*4+4).map(g=><RecentMediaSource key={g.id} id={g.id} receive={receive}/>):null}
   <Title p={p}>Sua galeria</Title><Label color={p.muted}>Capturas e clipes recentes · ↓ Navegar · L2 / R2 Rolar</Label>
   <View style={{flexDirection:"row",flexWrap:"wrap",gap:14,marginTop:18}}>
-   {list.map((m,i)=><View key={m.id} onFocus={()=>setOffset(start+i)}><MemoryTile memory={m} onFocus={()=>setOffset(start+i)} p={p} width={422} height={160} onPress={()=>show(m,list)} navigation={{nextFocusUp:`memory-${m.id}`,nextFocusDown:`memory-${m.id}`,nextFocusLeft:`memory-${list[i%3?i-1:i].id}`,nextFocusRight:`memory-${list[i%3<2&&i+1<list.length?i+1:i].id}`}}/></View>)}
+   {list.map((m,i)=><View key={m.id} onFocus={()=>setOffset(start+i)}><GalleryCard memory={m} onFocus={()=>setOffset(start+i)} p={p} width={400} onPress={()=>show(m,list)} navigation={{nextFocusUp:`memory-${m.id}`,nextFocusDown:`memory-${m.id}`,nextFocusLeft:`memory-${list[i%3?i-1:i].id}`,nextFocusRight:`memory-${list[i%3<2&&i+1<list.length?i+1:i].id}`}}/></View>)}
   </View>
   {!rows.length?<Label color={p.muted} style={{marginTop:32}}>Nenhuma prévia disponível nesta leitura.</Label>:null}
   <View style={{flexDirection:"row",gap:20,marginTop:12}}><Button p={p} label="Capturas anteriores" onPress={()=>move(-6)}><Label color={p.accent}>Anterior</Label></Button><Button p={p} label="Mais capturas" onPress={()=>move(6)}><Label color={p.accent}>Mais capturas ↓</Label></Button></View>

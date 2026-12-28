@@ -1,6 +1,7 @@
 // PC-only native UI harness. No console, socket, payload or device APIs.
 #include "er_runtime.h"
 #include "er_scene.h"
+#include "er_js_alloc.h"
 #include "native_renderer.h"
 #include "software_backend.h"
 #include <stdio.h>
@@ -24,6 +25,27 @@ static JSValue rendered_pixel(JSContext* ctx, JSValueConst self, int argc, JSVal
     return JS_NewUint32(ctx, er_software_framebuffer()[y * width + x] & 0xFFFFFF);
 }
 
+// Wrap the bridge allocator so transients inside a frame also count.
+static const JSMallocFunctions* heap;
+static size_t live_bytes, peak_bytes;
+static void* account(void* ptr){
+    if(ptr)live_bytes+=heap->js_malloc_usable_size(ptr);
+    if(live_bytes>peak_bytes)peak_bytes=live_bytes;
+    return ptr;
+}
+static void* allocate(void* ctx,size_t size){return account(heap->js_malloc(ctx,size));}
+static void* zero(void* ctx,size_t count,size_t size){return account(heap->js_calloc(ctx,count,size));}
+static void discard(void* ctx,void* ptr){
+    if(ptr)live_bytes-=heap->js_malloc_usable_size(ptr);
+    heap->js_free(ctx,ptr);
+}
+static void* resize(void* ctx,void* ptr,size_t size){
+    size_t old=ptr?heap->js_malloc_usable_size(ptr):0;
+    void* result=heap->js_realloc(ctx,ptr,size);
+    if(result||!size)live_bytes-=old;
+    return account(result);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 3) return 2;
     FILE* input = fopen(argv[1], "rb");
@@ -45,6 +67,9 @@ int main(int argc, char** argv) {
     config.screen_height = 900;
     config.screen_scale = 1;
     config.max_stack_size = 1024 * 1024;
+    heap=er_js_default_malloc_functions();
+    JSMallocFunctions counted={zero,allocate,discard,resize,heap->js_malloc_usable_size};
+    config.malloc_functions=&counted;
     config.memory_limit = 24 * 1024 * 1024;
     // extra_intrinsics deliberately zero, exactly as the PS5 host.
     if (!er_runtime_init(&config)) { free(source); return 2; }
@@ -76,6 +101,8 @@ int main(int argc, char** argv) {
         }
     }
     er_runtime_shutdown();
+    printf("ARENA_PEAK=%zu\n",peak_bytes);
+    if(!peak_bytes||peak_bytes>=24u*1024u*1024u)status=1;
     er_software_backend_destroy();
     free(source);
     return status;

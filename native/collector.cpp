@@ -2,6 +2,9 @@
 // No console file write APIs. Normal SQLite locks are retained; WAL is refused.
 #include "collector.hpp"
 #include "artwork.hpp"
+#ifdef TROFY_READER_PAYLOAD
+#include "jxr_image.hpp"
+#endif
 #include "reader_protocol.hpp"
 #if !defined(TROFY_READER_TEST) && !defined(TROFY_READER_PAYLOAD) && defined(TROFY_LOCAL_READER)
 #include "reader_broker.hpp"
@@ -2439,7 +2442,25 @@ ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequ
         }
         bool photo=!media_ext_is_video(suffix);
         // Full-screen lightbox/viewer ALWAYS reads the untouched original capture.
-        if(request.kind=="photo")return photo?read_file(roots.media+"/"+request.key,suffix):ArtSource{};
+        if(request.kind=="photo"&&photo)return read_file(roots.media+"/"+request.key,suffix);
+#ifdef TROFY_READER_PAYLOAD
+        if(!photo&&request.kind=="photo"){
+            // Only still-image sidecars of a validated clip are eligible. A
+            // zero pixel budget probes dimensions without decoding pixels.
+            ArtSource best;
+            std::size_t largest=0;
+            for(const char* ext:{"jxr","png","jpeg","jpg"}){
+                auto candidate=read_file(roots.media+"/thumbnails/"+request.key+"."+ext,ext);
+                if(candidate.bytes.empty())continue;
+                std::size_t pixels=0;
+                OriginalImage probe;
+                if(candidate.format=="jxr")original_jxr(candidate.bytes,probe,0,&pixels);
+                else original_raster(candidate.bytes,probe,0,&pixels);
+                if(pixels>largest){largest=pixels;best=std::move(candidate);}
+            }
+            return best;
+        }
+#endif
         // Gallery card thumbnails for photos: ALWAYS decode from the crisp full-res
         // capture first (resampled to 1280x720 with Catmull-Rom) rather than tiny
         // blurry Sony system thumbnails. Fall back to thumbnails/ only if unreadable.
@@ -2772,6 +2793,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                             auto key=category+"/NPXS40087/"+id+"/"+shard+"/"+base+"."+suffix;
                             if(!seen_keys.insert(key).second)continue;
                             std::string date;
+                            uint64_t duration=0;
                             File meta(path+".meta",16384);
                             auto bytes=meta.read(0,meta.fd>=0?meta.original.st_size:0,context);
                             if(!bytes.empty()){
@@ -2781,6 +2803,8 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                                 if(data.contains("segmentInfo")){
                                     auto start=integer(data["segmentInfo"],"start",32503680000000ULL);
                                     if(start!=UINT64_MAX)date=capture_date(start);
+                                    auto end=integer(data["segmentInfo"],"end",32503680000000ULL);
+                                    if(end!=UINT64_MAX&&end>start)duration=end-start;
                                 }
                             }else if(!all_profiles){
                                 seen_keys.erase(key);continue;
@@ -2789,7 +2813,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                             all_memories.push_back({
                                 {"id",std::move(key)},{"gameId",id},{"title",category=="photo"?"Captura de tela":"Clipe de jogo"},
                                 {"kind",category=="photo"?"image":"video"},{"format",std::move(suffix)},{"hdr",false},
-                                {"date",std::move(date)},{"durationMs",0},{"trophyIds",Json::array()}
+                                {"date",std::move(date)},{"durationMs",duration},{"trophyIds",Json::array()}
                             });
                         }
                     }

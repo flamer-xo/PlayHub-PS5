@@ -1,8 +1,9 @@
-import {SelectionRail,Slide} from "./selection";
+import {Ambient,useOutgoingRow} from "./media-motion";
+import {SelectionRail,Slide,motionOffset} from "./selection";
 // Modular data-driven Library engine supporting all 10 Gaming UI layouts.
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 
-import {FocusScope,View,Svg,Circle,Path,useFocus,useNavigationEvents} from "@ps5-react/core";
+import {motion,FocusScope,View,Svg,Circle,Path,useFocus,useNavigationEvents} from "@ps5-react/core";
 
 import {ControlHint,Footer} from "./footer";
 import {ConsoleHeader} from "./console-header";
@@ -112,6 +113,8 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
    ? Math.max(0,Math.floor(pos/4)-1)*4
    : Math.max(0,Math.floor(pos/cols)-1)*cols;
  const visible=list.slice(start,start+cfg.visibleCount);
+ const gridStart=useOutgoingRow(start,cols,cfg.libraryMode==="grid"&&preferences.motion);
+ const gridStep=cfg.id==="classic"?316:cfg.rowGap;
 
  const focusCover=useRef(true);
  const feedbackSelection=useRef(selected?.id);
@@ -253,6 +256,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
   return false;
  }}>
   <Box w={1600} h={900} c={p.bg}>
+    <Ambient id={selected?.id??""} p={p} moving={preferences.motion}/>
    <ArtworkActivity active={!photo}>
    <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"}/>
    <Box x={cfg.id==="classic"?180:48} y={96} w={460}>
@@ -425,10 +429,13 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
     </>:null}
 
     {/* === GRIDS (Classic 4-col, Steam Deck 5-col, Bento 5-col, Cinema 3-col, Trophy Hunter 4-col, Collector's Wall 6-col) === */}
-    {cfg.libraryMode==="grid"?<>
-     {visible.map((entry,i)=>{
+    {cfg.libraryMode==="grid"?<motion.View initial={false}
+     animate={{y:motionOffset(-start/cols*gridStep)}}
+     transition={{type:"tween",duration:preferences.motion?.16:0,ease:"easeOut"}}
+     style={{position:"absolute",left:0,top:0,width:stageW,height:stageH+start/cols*gridStep}}>
+     {list.slice(gridStart,start+cfg.visibleCount).map((entry,i)=>{
       const game=selected&&entry.id===selected.id?selected:entry;
-      const n=start+i,col=i%cols,row=Math.floor(i/cols);
+      const n=gridStart+i,col=i%cols,row=Math.floor(n/cols);
       const isSel=n===pos;
       const hasPlat=platinum.has(game.id);
       const showText=!hideUnfocusedStats||isSel;
@@ -442,7 +449,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
        nextFocusUp={n<cols?`library-${libFilter}`:`library-cover-${n}`}
        nextFocusDown={`library-cover-${n}`}
        nextFocusLeft={col?`library-cover-${n-1}`:`library-cover-${n}`}
-       nextFocusRight={col<cols-1&&i+1<visible.length?`library-cover-${n+1}`:`library-cover-${n}`}
+       nextFocusRight={col<cols-1&&n+1<start+visible.length?`library-cover-${n+1}`:`library-cover-${n}`}
        onFocus={()=>{if(n!==pos)select(n);}} onPress={()=>{setIndex(n);open(game);}}
        accessibilityLabel={`Abrir registro de ${game.title}`}
        style={{position:"absolute",left:cardX,top:cardY,width:cardW,height:cardH,padding:0,backgroundColor:"transparent"}}>
@@ -472,14 +479,14 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
      })}
      {(()=>{
       const rel=pos-start;
-      const col=rel%cols,row=Math.floor(rel/cols);
+      const col=rel%cols,row=Math.floor(pos/cols);
       const slideX=cfg.id==="classic"?17+col*330:cfg.startX+col*Math.floor((stageW-cfg.startX*2)/cols)+3;
       const slideW=cfg.id==="classic"?222:Math.floor((stageW-cfg.startX*2)/cols)-18;
       const slideH=cfg.id==="classic"?222:cfg.artH+6;
       const slideY=cfg.id==="classic"?13+row*316:cfg.startY+row*cfg.rowGap+3;
       return <Slide rect={{x:slideX,y:slideY,width:slideW,height:slideH}} border borderWidth={4} radius={cardRadius(shape,9)} color={p.accent} visible={!!selected&&!!focusedKey?.startsWith("library-cover-")} layer={2}/>;
      })()}
-    </>:null}
+    </motion.View>:null}
    </Box>
 
    {!list.length?<Box x={244} y={300}><Empty p={p} title="Nenhum jogo neste filtro" subtitle="Volte a Todos ou faça outra busca."/></Box>:null}

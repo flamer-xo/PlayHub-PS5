@@ -18,6 +18,7 @@ export const messages = [
  ["Maiúsculas","Uppercase","Mayúsculas","Majuscules","Großbuchstaben","Maiuscole","Прописные"],
  ["Selecionar","Select","Seleccionar","Sélectionner","Auswählen","Seleziona","Выбрать"],
  ["Navegar","Browse","Navegar","Naviguer","Navigieren","Naviga","Навигация"],
+ ["Rolar","Scroll","Desplazar","Défiler","Scrollen","Scorri","Прокрутка"],
  ["Rolar lista","Scroll list","Desplazar lista","Faire défiler","Liste scrollen","Scorri lista","Прокрутить список"],
  ["Sair","Exit","Salir","Quitter","Beenden","Esci","Выход"],
  ["Automático","Automatic","Automático","Automatique","Automatisch","Automatico","Автоматически"],

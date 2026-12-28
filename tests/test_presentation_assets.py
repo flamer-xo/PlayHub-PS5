@@ -9,6 +9,10 @@ def dds():
         32,4,int.from_bytes(b'DX10','little'),0,0,0,0,0,0x1000,0,0,0,0)+struct.pack('<5I',98,3,0,1,3)+bytes(size)
 
 class PresentationAssets(unittest.TestCase):
+    def test_native_launch_matches_splash(self):
+        app=Path(__file__).resolve().parents[1]/'trofy'
+        self.assertEqual((app/'assets/trofy-launch.png').read_bytes(),(app/'sce_sys/pic0.png').read_bytes())
+
     def test_packages_menu_and_launch_dds(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

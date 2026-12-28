@@ -8,8 +8,8 @@
     "height": 900
   },
   "surface": {
-    "width": 1920,
-    "height": 1080
+    "width": 3840,
+    "height": 2160
   },
   "timeoutSeconds": 0,
   "filesystemAccess": "sandbox",

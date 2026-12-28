@@ -23,8 +23,8 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   const key = latest?.id ?? "";
   // At most two first pages, never recurse through the collection.
   // Existing bounded page/image LRUs retain results when leaving this screen.
-  const first = useCollectionPage("media", key, "", s.mode === "live" && !latest?.custom);
-  const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live" && !s.games[1]?.custom);
+  const first = useCollectionPage("media", key, "", s.mode === "live");
+  const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live");
   const visibleIds=new Set(s.games.map(g=>g.id));
   const recent = recentMemories(momentLimit, s.memories, first.value?.memories ?? [], second.value?.memories ?? []).filter(m=>visibleIds.has(m.gameId));
   const pageCount = Math.max(1, Math.ceil(recent.length / 3));
@@ -151,7 +151,7 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
       <Box x={887} y={24} w={1} h={191} c={p.line} />
       <Box x={924} y={14} w={630}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", height: 45 }}><Label size={16} bold color={p.ink} style={{ letterSpacing: 1 }}>SEUS JOGOS</Label><Button p={p} onPress={() => { playSectionTone(cue.record); go("games"); }} label="Ver todos os jogos"><Label size={15} color={p.accent}>Ver jogos</Label><Icon name="arrow" size={18} color={p.accent} /></Button></View>
-        <View style={{ flexDirection: "row", gap: 10 }}>{s.games.slice(0, 3).map((g) => <Button key={g.id} p={p} onPress={() => open(g)} label={`Ver registro: ${g.title}`} style={{ width: 202, padding: 4, flexDirection: "column", alignItems: "stretch", gap: 4 }}><Artwork game={g} width={194} height={119} radius={8} /><Label translate={false} size={16} color={p.ink} bold lines={1}>{g.title}</Label><Label translate={false} size={12} color={p.muted} lines={1}>{gameHours(g, preferences.playtimeFormat)}</Label></Button>)}</View>
+        <View style={{ flexDirection: "row", gap: 10 }}>{s.games.slice(0, 3).map((g) => <Button key={g.id} focusKey={"home-game-"+g.id} p={p} onPress={() => open(g)} label={`Ver registro: ${g.title}`} style={{ width: 202, padding: 4, flexDirection: "column", alignItems: "stretch", gap: 4 }}><Artwork game={g} width={194} height={119} radius={8} /><Label translate={false} size={16} color={p.ink} bold lines={1}>{g.title}</Label><Label translate={false} size={12} color={p.muted} lines={1}>{gameHours(g, preferences.playtimeFormat)}</Label></Button>)}</View>
       </Box>
     </Box>
   </>;

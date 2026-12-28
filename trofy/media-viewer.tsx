@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { FocusScope, View, useNavigationEvents } from "@ps5-react/core";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { FocusScope, Image, View, useNavigationEvents } from "@ps5-react/core";
 import type { Memory } from "./model";
 import { playedDate } from "./model";
 import { useCollectionPage } from "./collection-pages";
-import { prefetchArtwork } from "./original-art";
+import { useOriginalArtState, prefetchArtwork } from "./original-art";
 import { captureTitle } from "./i18n";
-import { cue, playTone, useExperience } from "./experience";
+import { playTone, useExperience } from "./experience";
 import { ControlHint } from "./footer";
-import { Box, Label, MediaBackdrop, MemoryImage } from "./ui";
+import { art } from "./art";
+import { Box, Label } from "./ui";
 
 function mergeMemories(current: Memory[], incoming: Memory[]): Memory[] {
   if (!incoming.length) return current;
@@ -45,7 +46,7 @@ export function MediaViewer({
   const page = useCollectionPage("media", gameId, cursor, shouldFetchPage);
 
   useEffect(() => {
-    if (!shouldFetchPage || !page.value) return;
+    if (!shouldFetchPage || !page.value || (page.value.mediaMore && !page.value.mediaCursor)) return;
     const memories = page.value.memories.filter(m => m.gameId === gameId);
     if (memories.length) {
       setItems(prev => mergeMemories(prev, memories));
@@ -69,111 +70,107 @@ export function MediaViewer({
       const neighbor = items[currentIdx + offset];
       if (!neighbor || neighbor.artKey) continue;
       prefetchArtwork("mediaThumb", neighbor.id);
-      if (neighbor.kind !== "video") prefetchArtwork("photo", neighbor.id);
     }
   }, [currentIdx, items]);
 
-  const step = (delta: number) => {
-    if (items.length <= 1) return;
-    const nextIdx = currentIdx + delta;
-    if (nextIdx < 0 || nextIdx >= items.length) return;
+  const [slideshow,setSlideshow]=useState(false);
+  const [playing,setPlaying]=useState(false);
+  const [paused,setPaused]=useState(false);
+  const video=active.kind==="video";
+  const mp4=video&&/\.mp4$/i.test(active.id);
+  const display=globalThis.__trofyDisplay;
+  // For clips the photo endpoint returns only a validated still sidecar.
+  const original=useOriginalArtState("photo",active.id,!active.artKey&&(!mp4||!playing));
+  const thumb=!original.source&&(original.pending||video)?globalThis.__trofyArtwork?.peek?.("mediaThumb",active.id)?.source:undefined;
+  const source=original.source??thumb??art[active.artKey as keyof typeof art];
+  const resolution=!video&&original.width&&original.height?` · ${original.width} × ${original.height}`:"";
+  const photos=items.filter(item=>item.kind!=="video");
+
+  useLayoutEffect(()=>{
+    if(!display)return;
+    display.photo(original.source?active.id:"",!fullscreen);
+  },[active.id,original.source,fullscreen]);
+  useLayoutEffect(()=>()=>display?.control("dismiss"),[]);
+  useEffect(()=>{
+    setPaused(false);
+    if(!mp4||!display?.video(active.id)){setPlaying(false);return;}
+    setPlaying(true);
+    let timer:ReturnType<typeof setTimeout>;
+    function poll(){
+      if(!display?.playing()){setPlaying(false);display?.control("stop");return;}
+      timer=setTimeout(poll,150);
+    }
+    timer=setTimeout(poll,150);
+    return ()=>{clearTimeout(timer);display.control("stop");};
+  },[active.id]);
+  useEffect(()=>{
+    if(!slideshow||video||photos.length<2)return;
+    const timer=setTimeout(()=>{
+      const next=(photos.findIndex(m=>m.id===active.id)+1)%photos.length;
+      if(preferences.motion)display?.transition(320);
+      setCurrentId(photos[next].id);
+    },5000);
+    return ()=>clearTimeout(timer);
+  },[active.id,slideshow,photos.length,preferences.motion]);
+
+  function step(delta:number){
+    const next=items[currentIdx+delta];
+    if(!next)return;
+    display?.control("dismiss");
+    setSlideshow(false);
     playTone(preferences.sound);
-    setCurrentId(items[nextIdx].id);
-  };
-
-  useNavigationEvents(event => {
-    if (event.type !== "move") return;
-    if (event.direction === "left") step(-1);
-    else if (event.direction === "right") step(1);
+    setCurrentId(next.id);
+  }
+  useNavigationEvents(event=>{
+    if(event.type!=="move"||!(event.direction==="left"||event.direction==="right"))return;
+    const left=event.direction==="left";
+    if(playing)display?.control(left?"rewind":"forward");
+    else step(left?-1:1);
   });
-
-  const totalItems = items.length;
-  const counterLabel = totalItems > 1 ? `${currentIdx + 1} / ${totalItems}${hasMore ? "+" : ""}` : "";
-
-  return (
-    <Box w={1600} h={900} style={{ zIndex: 12 }}>
-      <MediaBackdrop memory={active} />
-      <FocusScope
-        autoFocus
-        trap
-        onBack={() => {
-          if (fullscreen) {
-            playTone(cue.key);
-            setFullscreen(false);
-            return true;
-          }
-          close();
+  function toggle(){
+    if(!playing)return;
+    display?.control(paused?"resume":"pause");
+    setPaused(!paused);
+  }
+  const note=/\.webm$/i.test(active.id)
+    ?"WebM clip • Watch with audio in Play Hub Web, or record 1080p MP4 clips for direct TV playback"
+    :"Clip preview • Watch with audio in Play Hub Web";
+  return <Box w={1600} h={900} c="#000000" style={{zIndex:12}}>
+    <FocusScope autoFocus trap onBack={()=>{close();return true;}}
+      onAction={(action:string)=>{
+        if(action==="l1"||action==="r1"){step(action==="l1"?-1:1);return true;}
+        if(action==="square"){setFullscreen(v=>!v);return true;}
+        if(action==="triangle"){
+          if(!video&&photos.length>1)setSlideshow(v=>!v);
           return true;
-        }}
-        onAction={(action: string) => {
-          if (action === "l1") { step(-1); return true; }
-          if (action === "r1") { step(1); return true; }
-          if (action === "square") { playTone(cue.key); setFullscreen(v => !v); return true; }
-          return ["confirm", "l2", "r2", "triangle", "touchpad"].includes(action);
-        }}
-      >
-        <View
-          focusable
-          focusKey="media-viewer-focus"
-          nextFocusLeft="media-viewer-focus"
-          nextFocusRight="media-viewer-focus"
-          nextFocusUp="media-viewer-focus"
-          nextFocusDown="media-viewer-focus"
-          style={{ position: "absolute", left: 0, top: 0, width: 1, height: 1, opacity: 0 }}
-        />
-        {fullscreen ? (
-          <Box x={0} y={0} w={1600} h={900} c="#000000">
-            <MemoryImage memory={active} width={1600} height={900} />
-          </Box>
-        ) : (
-          <>
-            <Box x={110} y={45} w={1380}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                }}
-              >
-                <Label translate={false} size={24} color="#FFFFFF" bold>
-                  {captureTitle(active.title)}
-                </Label>
-                {counterLabel ? (
-                  <Label translate={false} size={18} bold color="#C8D4E0">
-                    {counterLabel}
-                  </Label>
-                ) : null}
-              </View>
-            </Box>
-            <Box x={110} y={112}>
-              <MemoryImage memory={active} width={1380} height={665} />
-            </Box>
-            {active.kind === "video" ? (
-              <Box x={110} y={784} w={1380}>
-                <Label size={19} color="#D0DBE6">Prévia do clipe</Label>
-              </Box>
-            ) : null}
-            <Box x={110} y={825} w={1380}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                }}
-              >
-                <Label color="#C8D4E0" size={18}>
-                  {playedDate(active.date)} · {active.artKey ? "Imagem ilustrativa" : active.kind === "video" ? "Prévia de vídeo local" : "Captura local"}
-                </Label>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 22 }}>
-                  {totalItems > 1 ? <ControlHint control="← →" label="Navegar" color="#C8D4E0" /> : null}
-                  <ControlHint control="square" label="Tela cheia" color="#C8D4E0" />
-                  <ControlHint control="○" label="Voltar" color="#C8D4E0" />
-                </View>
-              </View>
-            </Box>
-          </>
-        )}
-      </FocusScope>
-    </Box>
-  );
+        }
+        return ["l2","r2","touchpad"].includes(action);
+      }}>
+      <View focusable focusKey="media-viewer-focus" onPress={toggle}
+        nextFocusLeft="media-viewer-focus" nextFocusRight="media-viewer-focus"
+        nextFocusUp="media-viewer-focus" nextFocusDown="media-viewer-focus"
+        style={{position:"absolute",left:0,top:0,width:1,height:1,opacity:0}}/>
+      {source?<Image source={source} resizeMode="contain" style={{width:1600,height:900}}/>:
+        <Box w={1600} h={900} style={{alignItems:"center",justifyContent:"center"}}>
+          <Label size={22} color="#B7C9DD">{original.pending?"Carregando imagem":"Imagem indisponível nesta leitura"}</Label>
+        </Box>}
+      {!fullscreen?<><Box w={1600} h={90} c="#071120DD" style={{paddingLeft:80,paddingRight:80,flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
+        <Label translate={false} size={24} bold color="#FFFFFF">{captureTitle(active.title)}</Label>
+        <Label translate={false} size={18} color="#FFFFFF">{currentIdx+1} / {items.length}{hasMore?"+":""}</Label>
+      </Box>
+      <Box y={790} w={1600} h={110} c="#071120DD" style={{paddingLeft:80,paddingRight:80,justifyContent:"center",gap:10}}>
+        {video&&!playing?<Label size={17} color="#D4E7FA">{note}</Label>:null}
+        <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
+          <Label size={20} color="#FFFFFF">{playedDate(active.date)}{resolution}</Label>
+          <View style={{flexDirection:"row",alignItems:"center",gap:24}}>
+            {playing?<ControlHint control="X" label={paused?"Play":"Pause"} color="#FFFFFF"/>:null}
+            {playing||items.length>1?<ControlHint control="← →" label={playing?"-10s / +10s":"Navegar"} color="#FFFFFF"/>:null}
+            {!video&&photos.length>1?<ControlHint control="△" label={slideshow?"Stop slideshow":"Slideshow"} color="#FFFFFF"/>:null}
+            <ControlHint control="square" label="HUD" color="#FFFFFF"/>
+            <ControlHint control="○" label="Voltar" color="#FFFFFF"/>
+          </View>
+        </View>
+      </Box></>:null}
+    </FocusScope>
+  </Box>;
 }

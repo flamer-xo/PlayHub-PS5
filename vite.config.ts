@@ -8,6 +8,12 @@ export default defineConfig({
       ),
     },
   },
-  build: { outDir: "dist/web" },
+  build: {
+    outDir: "dist/web",
+    rollupOptions: { output: { manualChunks: {
+      react: ["react", "react-dom"],
+      translations: ["./trofy/locales.ts", "./trofy/locales-cjk.ts"],
+    } } },
+  },
   server: { strictPort: true },
 });
