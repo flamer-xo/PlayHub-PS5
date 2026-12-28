@@ -18,8 +18,10 @@ if (__case !== "render-error" && JSON.parse(__ps5ReactInspect()).some(n => n.foc
   __ps5ReactDispatch("confirm");
   for (let i = 0; i < 15; i++) { NativeUI.tick(16); __ps5ReactFrame(16); NativeUI.commit(); }
 }
-if (__case !== "render-error") check((__qa.homeReadyCalls ?? 0) >= 1, "Home UI notifies native host to hide OS splash");
+if (__case !== "render-error") check((__qa.homeReadyCalls ?? 0) >= 1, "Home UI notifies the native compositor");
 check(__qa.requests <= 2, "at most two metadata pages");
+if(__case==="startup-visuals")check(__qa.elapsed>=900&&__qa.elapsed<1250,"launch waits for visible originals and reveals promptly");
+if(__case==="startup-art-timeout")check(__qa.elapsed>=4950&&__qa.elapsed<5100,"hard boot deadline includes artwork");
 if (__case === "render-error") {
   check(textExists("Código: UI:RENDER"), "render error gives an explicit fallback");
   check(__qa.errors.length > 0, "intentional render fault was caught");
@@ -535,5 +537,35 @@ if(__case==="update-ui"){
  check(__qa.updateCalls===0&&__qa.updateExited===false,'Play Hub stays offline and never invokes updater');
  if(__qa.errors.length>0)console.log('UPDATE_UI_ERRORS',JSON.stringify(__qa.errors));
  check(__qa.errors.length===0,'offline settings flow has no runtime errors');
+}
+if(__case==="gallery-polish"){
+ const frames=(n=25)=>{for(let i=0;i<n;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const press=a=>{__ps5ReactDispatch(a);frames();};
+ const focus=k=>{check(__ps5ReactFocus(k),"focus "+k);frames();};
+ const inspect=()=>JSON.parse(__ps5ReactInspect());
+ check(__qa.warmed?.length===games.length,"prewarm entire library after Home");
+ focus("nav-gallery");press("confirm");
+ check(textExists("Scroll")&&!textExists("Rolar"),"English scroll footer");
+ check(textExists("0:29")&&!textExists("Game clip")&&!textExists("Screenshot"),"duration, no captions");
+ const pills=inspect().filter(n=>n.focusKey?.startsWith("gallery-filter-"));
+ check(pills.length===3&&pills.every(n=>n.x>=900&&n.x+n.width<=1520),"header pills stay in TV safe area");
+ check(inspect().filter(n=>n.focusKey?.startsWith("memory-")).every(n=>n.width===528&&n.height===297),"16:9 grid");
+ focus("gallery-album-PPSA00001");press("triangle");press("triangle");
+ check(inspect().filter(n=>n.focusKey?.startsWith("memory-")).length===2,"videos filter active");
+ press("down");
+ check(inspect().some(n=>n.focusKey==="memory-PPSA00002-1.png"),"photo-only album resets videos filter");
+ check(__qa.transitions.includes(160)&&__qa.animations.some(a=>a.duration===250),"album fade and ambient transition");
+ press("up");focus("memory-PPSA00001-1.png");press("confirm");
+ check(__qa.livePhotos.size===1&&[...__qa.nodes.values()].some(n=>n.text?.includes("3840 × 2160")),"one original with resolution");
+ press("square");check(!__qa.hud&&!textExists("Slideshow"),"borderless HUD off");
+ press("triangle");frames(298);
+ check(__qa.photo==="PPSA00001-2.png"&&__qa.transitions.includes(320)&&__qa.livePhotos.size===1,"5s photo-only cross-fade");
+ press("back");frames(320);
+ check(__qa.dismissed&&!__qa.photo&&!__qa.livePhotos.size&&__qa.transitions.filter(ms=>ms===320).length===1,"circle clears slideshow and photo");
+ focus("memory-PPSA00001-3.webm");press("confirm");
+ check(!__qa.videos.length&&[...__qa.nodes.values()].some(n=>n.text?.includes("WebM clip")),"WebM safe fallback");
+ press("back");focus("memory-PPSA00001-3.mp4");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
+ check(__qa.videos.length===1&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 controls and cleanup");
+ check(!__qa.errors.length,"polished gallery runs without errors");
 }
 console.log(JSON.stringify({ test: __case, passed: __runtime_failed === 0, dateParse: typeof Date.parse, memoryLimitMiB: 24, metadataPages: __qa.requests, splashRemoved: !textExists("Cada jogo, uma história.") }));

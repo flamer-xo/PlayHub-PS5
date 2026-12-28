@@ -7,8 +7,9 @@ export function ArtworkActivity({active,children}:{active:boolean;children:React
 }
 
 export type ArtKind = "cover" | "background" | "trophy" | "mediaThumb" | "photo";
-interface Lease { token: number; source?: string; error?: string; pending?: boolean; bytes?:number; width?:number;height?:number }
+interface Lease { accent?: number; token: number; source?: string; error?: string; pending?: boolean; bytes?:number; width?:number;height?:number }
 interface ArtworkBridge {
+  warmCovers?(ids:string[]):void;
   memory?():{heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};
   blurBackdrop?():string|null;
   blurAsset?(kind: ArtKind, key: string):string|null;
@@ -47,6 +48,7 @@ export function retryArtwork() {
   for (const changed of subscribers) changed();
 }
 const listeners = new Map<number, (value: Lease) => void>();
+export function visibleArtPending(){return listeners.size>0;}
 let timer: ReturnType<typeof setTimeout> | undefined;
 function schedule() {
   if (timer !== undefined || !listeners.size) return;

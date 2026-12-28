@@ -214,7 +214,9 @@ export function invalidateCollectionCache(gameId?: string) {
 }
 function load(kind: string, game: string, cursor: string, alive: () => boolean) {
   const key = `${kind}:${game}:${cursor}`;
-  const cached = pages.get(key) ?? (kind === "media" && cursor === "" ? getIndexedMediaPage(game) : undefined);
+  // Paint the indexed prefix immediately. Only a direct page can supply
+  // the opaque continuation cursor for a truncated index entry.
+  const cached = pages.get(key);
   if (cached) return Promise.resolve(cached);
   return pages.read(key, () => {
     const job = tail.catch(() => {}).then(() => new Promise<CollectionPage>((resolve, reject) => {
@@ -254,7 +256,7 @@ export function useCollectionPage(kind: "game" | "media" | `trophy:${string}`, g
   const cached = enabled ? (pages.get(key) ?? indexed) : undefined;
   useEffect(() => {
     if (!enabled || !/^(PPSA|CUSA|CUST)\d{5}$/.test(game) || !globalThis.__trofyCollection) return;
-    if (pages.get(key) || (kind === "media" && cursor === "" && getIndexedMediaPage(game))) return;
+    if (pages.get(key) || (indexed && !indexed.mediaMore)) return;
     let active = true;
     references.set(key,(references.get(key)??0)+1);
     load(kind, game, cursor, () => (references.get(key)??0)>0).then(

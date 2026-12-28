@@ -1,18 +1,21 @@
 """Compile and test the one-shot reader on Linux, never on the console."""
 from pathlib import Path
-import hashlib
+import hashlib, shutil
 import tempfile
 import subprocess
 import sys
 root = Path(__file__).resolve().parents[1]
 out = root / "output/reader-tests"; out.mkdir(exist_ok=True)
 llvm = Path("/usr/lib/llvm-18/bin")
+if not (llvm/"clang++").exists(): llvm=Path(shutil.which("clang++")).parent
 def run(args):
     result = subprocess.run([str(arg) for arg in args])
     if result.returncode: sys.exit(result.returncode)
 run([sys.executable,root/"scripts/prepare-image-codecs.py"])
 run([llvm/"clang++","-std=c++20","-include","initializer_list",root/"tests/system_language.cpp","-o",out/"system-language-host"])
 run([out/"system-language-host"])
+run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/media_player.cpp","-pthread","-o",out/"media-host"])
+run([out/"media-host"])
 run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/trigger_repeat.cpp","-o",out/"trigger-repeat-host"])
 run([out/"trigger-repeat-host"])
 run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/square_press.cpp","-o",out/"square-press-host"])
@@ -95,3 +98,4 @@ run([llvm/"clang++", "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-e
      root/"output/reader-sqlite-host.o", root/"output/reader-sha-host.o", *["-Wl,--wrap="+w for w in wraps],
      "-lpthread", "-lm", "-o", out/"payload-owned-host"])
 run([sys.executable,root/"tests/check_owned_store_payload.py",out/"payload-owned-host"])
+print('{"passed":true}')

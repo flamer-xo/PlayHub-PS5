@@ -114,6 +114,17 @@ int main(){
     std::fill(colors.begin(),colors.end(),0xffffffffu);
     assert(!trofy_cover_color("PPSA00001",rgb));
     trofy_release_artwork();
+    // Published covers reuse the sampled color even when queried repeatedly.
+    auto& published=assets["cover:PPSA00002"];
+    published.image.argb.assign(128,0xff0088ff);
+    published.sampled=sample_color(published,published.accent);
+    published.image.argb.assign(128,0xffffffff);
+    assert(trofy_cover_color("PPSA00002",rgb)&&rgb==published.accent&&rgb!=0);
+    published.visited=true;
+    for(int i=0;i<500;i++)library.push_back("PPSA"+std::to_string(i+10000));
+    fill_library();
+    assert(library.size()==494&&assets.size()==7&&assets.contains("cover:PPSA00002"));
+    library.clear();trofy_release_artwork();
     // New normal budget: root hero/previews, all library covers, two 4K
     // wallpapers and a 4K viewer fit together, preserving return-path images.
     assert(trofy_image_budget_for_heap(512*1024*1024)==256*1024*1024);

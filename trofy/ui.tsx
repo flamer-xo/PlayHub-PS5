@@ -1,7 +1,7 @@
 import {displayText} from "./display-text";
 import {translate as tr,captureTitle} from "./i18n";
 import {useExperience} from "./experience";
-import { useEffect, useState, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { View, Text, Image, Svg, Path, Circle } from "@ps5-react/core";
 import F from "./assets/Inter-Regular.ttf";
 import KoreanFont from "./assets/TrofyCJKkr.ttf";
@@ -589,38 +589,7 @@ export function GameBackdrop({ game, p, cachedSource }: { game: Game; p: Colors;
     <Box y={520} w={1600} h={380} c={p.isLight ? "#F4F6F8C0" : "#00000080"} />
   </Box>;
 }
-export function MediaBackdrop({ memory }: { memory: Memory }) {
-  const kind = memory.kind === "video" ? "mediaThumb" : "photo";
-  const original = useOriginalArtState(kind, memory.id, !memory.artKey);
-  const thumbSource = !memory.artKey && kind === "photo" ? (() => {
-    try { return globalThis.__trofyArtwork?.peek?.("mediaThumb", memory.id)?.source; } catch { return undefined; }
-  })() : undefined;
-  const source = original.source ?? thumbSource ?? art[memory.artKey as keyof typeof art];
-  const [blurred, setBlurred] = useState<string | undefined>(() => {
-    try {
-      return globalThis.__trofyArtwork?.blurAsset?.(kind, memory.id)
-        ?? (kind === "photo" ? globalThis.__trofyArtwork?.blurAsset?.("mediaThumb", memory.id) : null)
-        ?? undefined;
-    } catch { return undefined; }
-  });
-  useEffect(() => {
-    try {
-      const next = (original.source ? globalThis.__trofyArtwork?.blurAsset?.(kind, memory.id) : null)
-        ?? (kind === "photo" ? globalThis.__trofyArtwork?.blurAsset?.("mediaThumb", memory.id) : null)
-        ?? undefined;
-      if (next) setBlurred(next);
-    } catch {}
-  }, [kind, memory.id, original.source]);
-  useEffect(() => () => { try { globalThis.__trofyArtwork?.clearBackdrop?.(); } catch {} }, []);
-  return (
-    <Box w={1600} h={900} c="#0A0D12">
-      {blurred ? <Image source={blurred} resizeMode="stretch" style={{ position: "absolute", left: 0, top: 0, width: 1600, height: 900 }} />
-        : source && typeof window !== "undefined" ? <Image source={source} resizeMode="cover" style={{ position: "absolute", left: -40, top: -40, width: 1680, height: 980, filter: "blur(32px)" } as any} />
-        : null}
-      <Box w={1600} h={900} c="#0A0D12B8" />
-    </Box>
-  );
-}
+
 export function MemoryImage({ memory, width, height }: { memory: Memory; width: number; height: number }) {
   const kind = memory.kind === "video" ? "mediaThumb" : "photo";
   const original = useOriginalArtState(kind, memory.id, !memory.artKey);

@@ -218,7 +218,7 @@ int main(int argc,char** argv){
                 if(pool.disk&&(kind=="cover"||kind=="background")){
                     cached=trofy::cached_artwork(pool.profile,kind,wire.key,image,item_budget);
                 }
-                // 2. Fast stat-keyed lossless thumbnail cache under /data/playhub/thumb_cache/ (zero source read/decode on hit).
+                // 2. Fast stat-keyed HD thumbnail cache under /data/playhub/thumb_cache/ (zero source read/decode on hit).
                 std::string stat_cache_hex;
                 if(!cached&&pool.disk&&(kind=="mediaThumb"||kind=="cover"||kind=="background")){
                     auto cid=trofy::read_original_cache_id(*pool.roots,pool.profile,{kind,wire.key},*pool.canceled,static_cast<int>(remaining));
@@ -280,7 +280,8 @@ int main(int argc,char** argv){
                             }
                             if((kind=="mediaThumb"||kind=="cover"||kind=="background")&&!source.cache_id.empty()){
                                 auto key_hex=stat_cache_hex.empty()?trofy::thumb_cache_key(kind,source.cache_id):stat_cache_hex;
-                                (void)trofy::save_thumb(key_hex,image);
+                                if(kind=="mediaThumb")(void)trofy::save_gallery_jpeg(key_hex,image);
+                                else (void)trofy::save_thumb(key_hex,image);
                             }
                         }
                     }
@@ -315,7 +316,7 @@ int main(int argc,char** argv){
                 auto* r=static_cast<Runner*>(arg);
                 for(;;){
                     const unsigned idx=r->pool->next.fetch_add(1,std::memory_order_relaxed);
-                    if(idx>=r->pool->batch->count)break;
+                    if(idx>=r->pool->batch->count||r->pool->canceled->load()||!trofy_payload_connected())break;
                     (*r->fn)(idx);
                 }
                 return nullptr;

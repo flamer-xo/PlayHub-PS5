@@ -80,6 +80,7 @@ export const cjkMessages: Readonly<Record<string, Record<"ko" | "zh-CN" | "ja", 
     "zh-CN": "浏览",
     "ja": "移動"
   },
+  "Rolar": {"ko":"스크롤","zh-CN":"滚动","ja":"スクロール"},
   "Rolar lista": {
     "ko": "목록 스크롤",
     "zh-CN": "滚动列表",

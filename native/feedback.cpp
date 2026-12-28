@@ -59,7 +59,9 @@ void apply_music_gain(){
     mixer.set_bus_gain(hui::audio::Bus::music,1.0f);
     mixer.set_stream_gain(0,gain,0.35f);
 }
+bool clip_active=false;
 bool ensure_audio(){
+    if(clip_active)return false;
     if(!audio_tried){
         mixer.attach_stream(0,&music_ring);
         audio_tried=true;
@@ -233,6 +235,10 @@ JSValue read_preferences(JSContext* ctx,JSValueConst,int,JSValueConst*){int user
 JSValue preferences(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){int user=-1;if(argc!=1||sceUserServiceGetForegroundUser(&user)||static_cast<unsigned>(user)!=profile)return JS_FALSE;size_t length=0;auto p=JS_ToCStringLen(ctx,&length,argv[0]);if(!p)return JS_FALSE;bool ok=length<=4096&&trofy::save_preferences(profile,std::string(p,length));JS_FreeCString(ctx,p);return JS_NewBool(ctx,ok);}
 JSValue storage_ready(JSContext* ctx,JSValueConst,int,JSValueConst*){return JS_NewBool(ctx,trofy::store_ready());}
 JSValue preference_state(JSContext* ctx,JSValueConst,int,JSValueConst*){return JS_NewInt32(ctx,trofy::preferences_state());}
+}
+void trofy_clip_audio(bool active){
+    clip_active=active;
+    if(active){audio.stop();audio_ready=false;audio_tried=false;}
 }
 void trofy_feedback_start(hui::ps5::Pad* value){pad=value;}
 unsigned trofy_square_focus_generation(){return square_focus_generation;}

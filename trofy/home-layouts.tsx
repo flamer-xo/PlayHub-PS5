@@ -66,6 +66,7 @@ export function SpotlightStrip({
             key={g.id}
             p={p}
             onPress={() => open(g)}
+            focusKey={"home-spot-"+g.id}
             label={`${heading}: ${g.title}`}
             style={{
               width: cardW,

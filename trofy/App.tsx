@@ -1,3 +1,4 @@
+import {Ambient,useSceneFade} from "./media-motion";
 import {SelectionRail} from "./selection";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { View, FocusScope,useFocus,useNavigationEvents } from "@ps5-react/core";
@@ -52,7 +53,7 @@ import {Settings,type SettingsSection} from "./settings";
 import {PinEditorModal} from "./web-settings";
 import {MediaViewer} from "./media-viewer";
 import {visibleCollection} from "./visibility";
-import {ArtworkActivity,artworkLimitMiB,prefetchArtwork,useOriginalArtState} from "./original-art";
+import {ArtworkActivity,visibleArtPending,artworkLimitMiB,prefetchArtwork,useOriginalArtState} from "./original-art";
 import type {ArtKind} from "./original-art";
 import {TrofyMark} from "./brand";
 type OpeningAsset = {kind: ArtKind; id: string};
@@ -102,6 +103,8 @@ function PlayHub() {
     [query, setQuery] = useState(""),
     [keyboard, setKeyboard] = useState(false),
     [detailTab, setDetailTab] = useState("Resumo");
+  useSceneFade(page,preferences.motion&&!selected);
+  const bootStart=useRef(Date.now());
   const showHolidayNotice=startupDone&&hydrated&&rawSnapshot.mode==="live"&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
   const snapshot=visibleCollection(rawSnapshot,preferences.hiddenGames);
   const p = getThemePalette(theme, preferences.themeMode);
@@ -166,7 +169,7 @@ function PlayHub() {
   useEffect(()=>{
     if(!startupDone||!live)return;
     // Kick off visible Home covers and featured trophy icon immediately behind
-    // the OS splash so parallel native workers decode everything together.
+    // the native animation so the reader can batch them together.
     for(const id of visibleHomeCoverIds){
       try{
         const cur=globalThis.__trofyArtwork?.peek?.("cover",id);
@@ -185,10 +188,10 @@ function PlayHub() {
     const reveal=()=>{
       if(homeRevealedRef.current)return;
       homeRevealedRef.current=true;
-      // Visible Home artwork has finished (or hit safe fallback); release PS5 OS splash.
+      // The compositor owns the launch artwork until Home is painted.
       try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
       setDeferredReady(true);
-      if(live)setTimeout(()=>startMediaIndex(),50);
+
     };
     if(homeRevealedRef.current)return;
     const art=globalThis.__trofyArtwork;
@@ -196,19 +199,19 @@ function PlayHub() {
       if(!art?.peek)return true;
       try{
         const info=art.peek(kind,id);
-        if(!info)return true;
+        if(!info)return !art.prefetch;
         return !!(info.source||info.error||info.pending===false);
       }catch{return true;}
     };
     const allReady=!live||!snapshot.games.length||!art||(
-      !homeArt.pending
+      !visibleArtPending()&&!homeArt.pending
       &&!homePreviews.pending
       &&(!homeDetailsNeeded||!!latestDetails.value||!!latestDetails.error)
       &&visibleHomeCoverIds.every(id=>assetSettled("cover",id))
       &&(!featuredHomeTrophyId||assetSettled("trophy",featuredHomeTrophyId))
     );
-    if(allReady){reveal();return;}
-    const pollTimer=setTimeout(()=>setHomeReadyTick(n=>n+1),32);
+    if(allReady||Date.now()-bootStart.current>=5000){reveal();return;}
+    const pollTimer=setTimeout(()=>setHomeReadyTick(n=>n+1),16);
     return ()=>clearTimeout(pollTimer);
   }, [startupDone,live,snapshot.games.length,homeArt.pending,homePreviews.pending,homeDetailsNeeded,latestDetails.value,latestDetails.error,visibleHomeCoverIds.join(","),featuredHomeTrophyId,homeReadyTick]);
   const customMediaSig=snapshot.games
@@ -225,18 +228,14 @@ function PlayHub() {
     }
   },[live,preferences.includeAllProfiles,customMediaSig]);
   useEffect(()=>{
-    if(!startupDone||homeRevealedRef.current)return;
-    // Hard JS-side safety timeout (5.2s, safely under the 6s native splash cap)
-    // so a missing/slow file can never trap the console on the OS splash.
-    const fallback=setTimeout(()=>{
-      if(homeRevealedRef.current)return;
-      homeRevealedRef.current=true;
-      try { globalThis.__trofyReadOnly?.notifyHomeReady?.(); } catch {}
-      setDeferredReady(true);
-      if(live)setTimeout(()=>startMediaIndex(),50);
-    },5200);
-    return ()=>clearTimeout(fallback);
-  },[startupDone,live]);
+    if(!deferredReady||!live)return;
+    const covers=setTimeout(()=>globalThis.__trofyArtwork?.warmCovers?.(snapshot.games.map(g=>g.id)),16);
+    const index=setTimeout(startMediaIndex,48);
+    return ()=>{clearTimeout(covers);clearTimeout(index);};
+  },[deferredReady,live,rawSnapshot]);
+  const homeFocus=/^(?:horizon-tile|switch-tile|xmb-home|wall-home|compact-home)-(\d+)$/.exec(focusedKey??"");
+  const ambientId=focusedKey?.startsWith("home-game-")||focusedKey?.startsWith("home-spot-")?focusedKey.slice(10):
+    snapshot.games[homeFocus?Number(homeFocus[1]):0]?.id??"";
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
     if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
     if(next==="settings"){
@@ -476,6 +475,7 @@ function PlayHub() {
       >
         {openingAssets.map(asset=><OpeningImage key={asset.kind+":"+asset.id} {...asset}/>)}
         <ArtworkActivity active={!image&&!trophy}>
+        {startupDone&&page==="home"&&!selected?<Ambient id={ambientId} p={p} moving={preferences.motion}/>:null}
         {selected ? <GameBackdrop key={`backdrop-${selected.id}`} game={selected} p={p} cachedSource={selected.id === snapshot.games[0]?.id && homeArt.wallpaper ? homeArt.source : undefined} /> : null}
         <FocusScope key={`${page}:${selected?.id ?? "overview"}`} autoFocus={!carousel}>
           {!startupDone ? <Box w={1600} h={900} c={p.bg} /> : page === "diagnostics" ? content() : carousel ? <LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>
@@ -508,7 +508,7 @@ function PlayHub() {
             }}
           />
         ) : null}
-        {startupDone ? <SeasonalSnow active={!keyboard && !pinEditorOpen} /> : null}
+        {startupDone ? <SeasonalSnow active={!image && !keyboard && !pinEditorOpen} /> : null}
         {showHolidayNotice ? (
           <Box w={1600} h={900} c="#0812249E" style={{ zIndex: 14 }}>
             <FocusScope autoFocus trap onBack={() => { dismissHolidayNotice(false); return true; }} onAction={() => true}>

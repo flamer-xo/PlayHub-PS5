@@ -149,7 +149,7 @@ def main(binary):
         dat=bytearray(1024);struct.pack_into('<II',dat,0,0x13590001,2) # Owned by profile 2, NOT active profile 1
         (av_photo/(base+'.dat')).write_bytes(dat)
         (av_photo/(base+'.meta')).write_text(json.dumps({'appVerTitleId':'PPSA13427','segmentInfo':{'start':1796119200000+i*1000,'end':1796119200000+i*1000}}))
-        (av_photo/(base+'.png')).write_bytes(full_1080p if i==0 else solid_png(64,36,20,60,120))
+        (av_photo/(base+'.png')).write_bytes(full_1080p if i==0 else solid_png(3840,2160,20,60,120) if i==1 else solid_png(64,36,20,60,120))
         rel=f'photo/NPXS40087/PPSA13427/001/{base}.png'
         if first_photo_key is None:
             first_photo_key=rel
@@ -162,6 +162,12 @@ def main(binary):
         (av_video/(base+'.dat')).write_bytes(dat)
         (av_video/(base+'.meta')).write_text(json.dumps({'appVerTitleId':'PPSA13427','segmentInfo':{'start':1796122800000+i*1000,'end':1796122810000+i*1000}}))
         (av_video/(base+'.mp4')).write_bytes(b'\x00\x00\x00\x18ftypmp42')
+    clip_key=f'video/NPXS40087/PPSA13427/001/{base}.mp4'
+    preview=root/'av_contents/thumbnails'/(clip_key+'.png')
+    preview.parent.mkdir(parents=True,exist_ok=True)
+    preview.write_bytes(full_1080p)
+    assert art_info(5,clip_key)[:3]==(0,1920,1080)
+    assert art_info(4,clip_key)[:3]==(0,1280,720)
     cg_dir=own/'custom_gallery/CUST00016';cg_dir.mkdir(parents=True)
     for i in range(2):
         (cg_dir/f'extra_{i}.png').write_bytes(solid_png(128,72,90,180,90))
@@ -171,7 +177,11 @@ def main(binary):
     # mediaThumb for photo MUST decode from 1920x1080 full-res -> crisp 1280x720 (never tiny 16x9 Sony thumb).
     st_mt,mt_w,mt_h,_=art_info(4,first_photo_key)
     assert (st_mt,mt_w,mt_h)==(0,1280,720), f'mediaThumb used low-res Sony thumbnail: {(st_mt,mt_w,mt_h)}'
+    cached=[p.read_bytes() for p in v2_dir.glob('*.tftc')]
+    assert any(data[20:24]==struct.pack('<I',94) and data[24:26]==b'\xff\xd8' and data[-2:]==b'\xff\xd9' for data in cached)
+    assert art_info(4,first_photo_key)[:3]==(0,1280,720)
     # Lightbox photo MUST return untouched 1920x1080 original.
+    assert art_info(5,first_photo_key.replace('100000_', '100001_'))[:3]==(0,3840,2160)
     st_ph,ph_w,ph_h,_=art_info(5,first_photo_key)
     assert (st_ph,ph_w,ph_h)==(0,1920,1080), f'Lightbox photo was not full-res: {(st_ph,ph_w,ph_h)}'
 
@@ -183,6 +193,7 @@ def main(binary):
     assert idx_json['indexed'] is True and idx_json['partial'] is False and idx_json['allProfiles'] is True
     c16=idx_json['mediaIndex']['CUST00016']
     assert (c16['total'],c16['photos'],c16['videos'],len(c16['memories']),c16['mediaMore'])==(17,12,5,17,False), f'CUST00016 mismatch: {c16}'
+    assert all(m['durationMs']==10000 for m in c16['memories'] if m['kind']=='video')
     c17=idx_json['mediaIndex']['CUST00017']
     assert (c17['total'],c17['photos'],c17['videos'],len(c17['memories']))==(15,10,5,15), f'CUST00017 linkedTitleId mismatch: {c17}'
 

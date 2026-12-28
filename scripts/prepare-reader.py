@@ -10,6 +10,7 @@ lock = json.loads((ROOT / "scripts/reader-dependencies.json").read_text())
 target = ROOT / "vendor/trofy-reader"
 target.mkdir(parents=True, exist_ok=True)
 urls = {
+    "stb_image_write.h": lock["stbImage"]["url"].replace("stb_image.h","stb_image_write.h"),
     "stb_image.h": lock["stbImage"]["url"],
     "json.hpp": lock["json"]["url"],
     "JSON-LICENSE": "https://raw.githubusercontent.com/nlohmann/json/v3.12.0/LICENSE.MIT",

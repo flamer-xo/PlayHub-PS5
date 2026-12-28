@@ -34,6 +34,7 @@ void er_register_assets(void);
 extern const char proof_bundle[];
 extern const unsigned long proof_bundle_length;
 }
+#include "media_display.hpp"
 namespace {
 void log(const char* line) { hui::sys::log("[TROFY] %s", line); }
 bool dispatch(const char* action) {
@@ -67,6 +68,7 @@ bool run() {
     hui::ps5::Display display;
     hui::ps5::Pad pad;
     GlPresenter presenter;
+    trofy::MediaDisplay media;
     hui::InputTracker tracker;
     TrofyTriggerRepeat left_trigger,right_trigger;
     TrofySquarePress square_press;
@@ -75,6 +77,10 @@ bool run() {
     hui::PadSample samples[64];
     bool runtime = false, software = false;
     bool ok = display.open(PS5_REACT_SURFACE_WIDTH, PS5_REACT_SURFACE_HEIGHT);
+    // The first successful swap is the same artwork as the OS, without
+    // animation at t=0. The platform wrapper releases the splash shim here.
+    if(ok)ok=media.init(display.width(),display.height())&&display.swap();
+    if(ok)hui::sys::hide_splash_screen();
     if (ok) ok = presenter.init(PS5_REACT_WIDTH, PS5_REACT_HEIGHT);
     if (ok) {
         software = er_software_backend_init(PS5_REACT_WIDTH, PS5_REACT_HEIGHT);
@@ -82,7 +88,8 @@ bool run() {
     }
     if (ok) ok = pad.open();
     if (ok) trofy_feedback_start(&pad);
-    if (ok) {
+    bool loaded=false;
+    auto initialize=[&]{
         ErRuntimeConfig config{};
         config.screen_width = PS5_REACT_WIDTH; config.screen_height = PS5_REACT_HEIGHT;
         config.screen_scale = 1;
@@ -91,18 +98,35 @@ bool run() {
         config.memory_limit = 24 * 1024 * 1024;
         config.malloc_functions = js_heap_functions();
         config.install_host_globals = ps5_react_install_host_api;
-        runtime = er_runtime_init(&config);
-        ok = runtime;
-    }
-    if (ok) {
+        if(!er_runtime_init(&config))return;
+        runtime=true;
+        trofy::MediaDisplay::install(er_runtime_context());
         er_register_assets();
-        ok = er_runtime_load_source(proof_bundle, proof_bundle_length, "trofy.bundle.js");
+        loaded = er_runtime_load_source(proof_bundle, proof_bundle_length, "trofy.bundle.js");
+    };
+    // GL remains on this thread. Hand QuickJS over exactly once, after
+    // initialization joins, and reset its stack guard for the render stack.
+    if(ok){
+        struct InitJob {decltype(initialize)& load;std::atomic<bool> done{false};} job{initialize};
+        auto entry=[](void* p)->void*{
+            auto& work=*static_cast<InitJob*>(p);
+            work.load();work.done.store(true);return nullptr;
+        };
+        pthread_t loader{};
+        pthread_attr_t attr;
+        bool spawned=false;
+        if(!pthread_attr_init(&attr)){
+            spawned=!pthread_attr_setstacksize(&attr,4*1024*1024)&&!pthread_create(&loader,&attr,entry,&job);
+            pthread_attr_destroy(&attr);
+        }
+        if(spawned){
+            while(ok&&!job.done.load()){media.animateBoot();ok=display.swap();}
+            pthread_join(loader,nullptr);
+            if(runtime)JS_UpdateStackTop(JS_GetRuntime(er_runtime_context()));
+        }else initialize();
+        ok=ok&&loaded;
     }
-    const std::int64_t boot_started_us = hui::sys::monotonic_us();
-    constexpr std::int64_t splash_fallback_us = 6LL * 1000000LL;
-    std::int64_t previous = boot_started_us;
-    bool splash_hidden = false;
-    unsigned home_frames = 0;
+    std::int64_t previous=hui::sys::monotonic_us();
     GcScheduler gc(hui::sys::monotonic_us);
     while (ok) {
         const std::int64_t now = hui::sys::monotonic_us();
@@ -149,25 +173,15 @@ bool run() {
         if (*er_runtime_last_error()) { ok = false; break; }
         ok = ok && presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),display.width(),display.height());
         damage_tracker_clear();
+        if(ok)media.draw(trofy_home_ready());
         ok = ok && display.swap();
-        if (!splash_hidden && ok) {
-            if (trofy_home_ready()) {
-                if (++home_frames >= 2) { hui::sys::hide_splash_screen(); splash_hidden = true; }
-            } else if (now - boot_started_us >= splash_fallback_us) {
-                hui::sys::hide_splash_screen(); splash_hidden = true;
-            }
-        }
         (void)gc.frame(JS_GetRuntime(er_runtime_context()),now);
         embedded_renderer_tick(static_cast<std::uint32_t>(std::clamp<std::int64_t>((now-previous)/1000,0,50)));
         previous = now;
         if (ps5_react_exit_requested()) break;
-        // The graphics SDK may expose a 120 Hz surface. This UI needs at most
-        // 60 updates per second; sleep rather than busy-wait between frames.
-        const std::int64_t elapsed = hui::sys::monotonic_us() - now;
-        if (elapsed >= 0 && elapsed < 16667)
-            hui::sys::sleep_us(static_cast<std::uint32_t>(16667-elapsed));
+        // EGL swap interval 1 on the 60 Hz display is the frame clock.
     }
-    if (!splash_hidden) hui::sys::hide_splash_screen();
+    media.release();
     trofy_stop_web_launch();
     trofy::stop_collection();
     trofy_feedback_stop();

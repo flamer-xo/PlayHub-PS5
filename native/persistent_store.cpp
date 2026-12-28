@@ -26,6 +26,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
+#ifdef TROFY_DISK_HELPER
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#define STBI_WRITE_NO_STDIO
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#include "stb_image_write.h"
+#pragma clang diagnostic pop
+#endif
 #include <vector>
 // The only bypass of write barriers: fixed basenames under a verified directory
 // descriptor rooted at /data/playhub. No API exposes paths or descriptors to JS.
@@ -1876,7 +1886,23 @@ bool cached_thumb(const std::string& key_hex,OriginalImage& image,std::size_t bu
     const unsigned w=header[2],h=header[3];
     const auto pixels=static_cast<std::size_t>(w)*h;
     if(!w||!h||w>8192||h>8192||pixels>original_image_pixels||pixels>budget/4
-       ||before.st_size!=static_cast<off_t>(sizeof header+pixels*4))return false;
+       ||before.st_size<=static_cast<off_t>(sizeof header))return false;
+#ifdef TROFY_DISK_HELPER
+    if(header[5]==94){
+        if(w>thumb_cache_max_w||h>thumb_cache_max_h||before.st_size>4*1024*1024)return false;
+        std::vector<unsigned char> jpg(before.st_size-sizeof header);
+        for(std::size_t pos=0;pos<jpg.size();){
+            auto n=read(file.value,jpg.data()+pos,jpg.size()-pos);
+            if(n<=0)return false;
+            pos+=static_cast<std::size_t>(n);
+        }
+        OriginalImage decoded;
+        if(fstat(file.value,&after)||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime
+           ||!original_raster(jpg,decoded,pixels)||decoded.width!=w||decoded.height!=h)return false;
+        image=std::move(decoded);return true;
+    }
+#endif
+    if(header[5]||before.st_size!=static_cast<off_t>(sizeof header+pixels*4))return false;
     image.width=w;image.height=h;image.opaque=header[4]==1;
     image.argb.resize(pixels);
     auto bytes=reinterpret_cast<unsigned char*>(image.argb.data());
@@ -1889,6 +1915,32 @@ bool cached_thumb(const std::string& key_hex,OriginalImage& image,std::size_t bu
     if(fstat(file.value,&after)||before.st_size!=after.st_size||before.st_mtime!=after.st_mtime){image={};return false;}
     return true;
 }
+#ifdef TROFY_DISK_HELPER
+bool save_gallery_jpeg(const std::string& key_hex,const OriginalImage& image){
+    if(!valid_thumb_hex(key_hex)||!image.width||!image.height||image.width>thumb_cache_max_w
+       ||image.height>thumb_cache_max_h||image.argb.size()!=std::size_t(image.width)*image.height)return false;
+    std::vector<unsigned char> rgb;
+    rgb.reserve(image.argb.size()*3);
+    for(auto pixel:image.argb){
+        rgb.push_back(pixel>>16);rgb.push_back(pixel>>8);rgb.push_back(pixel);
+    }
+    std::vector<unsigned char> jpg;
+    auto append=[](void* ctx,void* data,int count){
+        auto& out=*static_cast<std::vector<unsigned char>*>(ctx);
+        auto bytes=static_cast<unsigned char*>(data);
+        out.insert(out.end(),bytes,bytes+count);
+    };
+    if(!stbi_write_jpg_to_func(append,&jpg,image.width,image.height,3,rgb.data(),94)
+       ||jpg.empty()||jpg.size()+24>4*1024*1024)return false;
+    unsigned header[]={0,2,image.width,image.height,1,94};
+    memcpy(header,"TFTC",4);
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(thumb_cache_dir(true));
+    if(dir.value<0)return false;
+    evict_thumb_cache_locked(dir.value,sizeof header+jpg.size());
+    return write_fd_slot(dir.value,key_hex+".tftc",header,sizeof header,jpg.data(),jpg.size(),thumb_cache_quota);
+}
+#endif
 bool save_thumb(const std::string& key_hex,const OriginalImage& image){
     if(!valid_thumb_hex(key_hex)||!image.width||!image.height
        ||image.argb.size()!=static_cast<std::size_t>(image.width)*image.height

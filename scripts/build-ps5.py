@@ -112,16 +112,8 @@ for name in ('package.json','package-lock.json'):shutil.copy2(js/name,node_tools
 node_path=lambda p:subprocess.check_output(['wslpath','-w',str(p)],text=True).strip() if windows_node else str(p)
 if not (node_tools/'node_modules/esbuild').exists():
     run([*(['cmd.exe','/c','npm.cmd'] if windows_node else ['npm']),'ci','--prefix',node_path(node_tools),'--omit=dev','--no-audit','--no-fund'],'node-dependencies',ROOT)
-shutil.copytree(js/'assets',node_tools/'assets',dirs_exist_ok=True)
-shutil.copytree(js/'src',node_tools/'src',dirs_exist_ok=True)
-shutil.copytree(framework/'tools/tailwind',node_tools/'tailwind',dirs_exist_ok=True)
-shutil.copy2(framework/'tools/wav.mjs',node_tools/'wav.mjs')
-bundler=(framework/'tools/bundle.mjs').read_text()
-bundler=bundler.replace("createRequire(resolve(here, 'package.json'))","createRequire(resolve(process.env.TROFY_NODE_TOOLS, 'package.json'))")
-bundler=bundler.replace("resolve(here, 'assets/","resolve(process.env.TROFY_NODE_TOOLS, 'assets/")
-bundler=bundler.replace("const nodeModules = resolve(here, 'node_modules');","const nodeModules = resolve(process.env.TROFY_NODE_TOOLS, 'node_modules');")
-bundler=bundler.replace("resolve(dirname(fileURLToPath(import.meta.url)), '../runtime/js/index.js')","resolve(process.env.TROFY_FRAMEWORK, 'runtime/js/index.js')")
-(node_tools/'bundle.mjs').write_text(bundler)
+from bundle_ui import prepare_bundler
+prepare_bundler(framework,node_tools)
 env.update(TROFY_NODE_TOOLS=node_path(node_tools),TROFY_FRAMEWORK=node_path(framework))
 if windows_node:env['WSLENV']=env.get('WSLENV','')+':TROFY_NODE_TOOLS:TROFY_FRAMEWORK'
 run(['node.exe' if windows_node else 'node',node_path(node_tools/'bundle.mjs'),node_path(er),node_path(ROOT/'trofy'),node_path(generated)],'bundle')
@@ -137,7 +129,7 @@ common.verify(raw,'8ee6e124993e1af26420cb455890fd002f5d6c7e78883c860ce45734e7d00
 run([tool,'self','--sign','--in',raw,'--out',runtime],'libc-self')
 common.verify(runtime,common.LOCK['runtimeShim']['sha256'])
 cross=build/'renderer'
-run([sdk/'bin/prospero-cmake','-S',framework/'native/ps5','-B',cross,f'-DER_ROOT={er}',f'-DFETCHCONTENT_SOURCE_DIR_QUICKJS={deps/"quickjsSource"}','-DCMAKE_BUILD_TYPE=Release'],'renderer-config')
+run([sdk/'bin/prospero-cmake','-S',framework/'native/ps5','-B',cross,'-DERUI_XFORM_W=672',f'-DER_ROOT={er}',f'-DFETCHCONTENT_SOURCE_DIR_QUICKJS={deps/"quickjsSource"}','-DCMAKE_BUILD_TYPE=Release'],'renderer-config')
 run(['cmake','--build',cross,'--target','er-bridge-quickjs','er-software','-j','4'],'renderer')
 
 # Prefer 512 MiB, with bounded fallback arenas. Image cache adapts to the
@@ -147,7 +139,10 @@ heap,n=re.subn(r'static const size_t hui_heap_sizes\[\] = \{.*?\};','static cons
 if n!=1:raise RuntimeError('Heap source changed; review the budget before building')
 (build/'app_heap.c').write_text(heap)
 bundle=(generated/'app.bundle.js').read_bytes()
-(build/'bundle.c').write_text('const char proof_bundle[] = {'+','.join(map(str,bundle))+',0};\nconst unsigned long proof_bundle_length = '+str(len(bundle))+';\n')
+launch=(ROOT/'trofy/assets/trofy-launch.png').read_bytes()
+if launch!=(ROOT/'trofy/sce_sys/pic0.png').read_bytes():raise RuntimeError("Native launch image must match pic0")
+(build/'bundle.c').write_text('const char proof_bundle[] = {'+','.join(map(str,bundle))+',0};\nconst unsigned long proof_bundle_length = '+str(len(bundle))+';\n'
+    +'const unsigned char launch_png[] = {'+','.join(map(str,launch))+'};\nconst unsigned long launch_png_size = '+str(len(launch))+';\n')
 shared=framework/'native/shared'
 sources=[ROOT/'native/trofy_host.cpp',ROOT/'native/read_only_api.cpp',framework/'native/ps5/time_compat.c',shared/'gl_presenter.cpp',shared/'js_heap.cpp',shared/'damage_tracker.cpp',generated/'assets.generated.c',build/'bundle.c',hui/'src/platform/ps5/display_egl.cpp',hui/'src/platform/ps5/pad.cpp',hui/'src/platform/ps5/system.cpp',hui/'src/core/input.cpp',build/'app_heap.c',ROOT/'native/runtime_shims.c',native/'app_crt.cpp',native/'app_cpp_runtime.cpp',ROOT/'native/collector.cpp',reader/'sqlite3.c',reader/'sha256.c']
 includes=[reader,hui/'src',shared,framework/'native/ps5',generated,gl/'include',er/'engine/include',er/'bridges/quickjs',er/'backends/software',er/'engine/text',deps/'quickjsSource']
@@ -350,7 +345,7 @@ for source in sources:
 if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
 receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
-receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero','pixel_cache_MiB':192,'pixel_cache_fallbacks_MiB':[128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':4,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':False,'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
+receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero','pixel_cache_MiB':256,'pixel_cache_fallbacks_MiB':[192,128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':8,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'optional runtime AvPlayer MP4','input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
 receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}

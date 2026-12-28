@@ -1,16 +1,16 @@
+import {GalleryCard} from "./gallery-card";
+import {Ambient,useSceneFade,useOutgoingRow} from "./media-motion";
 import {SelectionRail,Slide,motionOffset} from "./selection";
 import {cue,playSectionTone,playTone,useExperience,useNavigationSound} from "./experience";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
-import {FocusScope,Image,View,motion,useFocus,useNavigationEvents} from "@ps5-react/core";
+import {FocusScope,View,motion,useFocus,useNavigationEvents} from "@ps5-react/core";
 import type {ScreenProps} from "./screens";
 import type {Memory} from "./model";
-import {playedDate} from "./model";
 import {getIndexedMediaCounts,getIndexedMediaMemories,hasCollectionPage,isMediaIndexed,peekCollectionPage,startMediaIndex,useCollectionPage,useMediaIndexVersion} from "./collection-pages";
-import {cancelPrefetchArtwork,prefetchArtwork,useOriginalArtState} from "./original-art";
+import {cancelPrefetchArtwork,prefetchArtwork} from "./original-art";
 import {ConsoleHeader} from "./console-header";
-import {Artwork,Box,Button,Empty,Icon,Label} from "./ui";
-import {art} from "./art";
-import {captureTitle,translate} from "./i18n";
+import {Artwork,Box,Empty,Icon,Label} from "./ui";
+import {translate} from "./i18n";
 
 type MediaFilter="all"|"photo"|"video";
 const MEDIA_FILTERS:readonly MediaFilter[]=["all","photo","video"];
@@ -23,18 +23,6 @@ let selectedAlbum="";
 let selectedFilter:MediaFilter="all";
 const initial=():Position=>({cursors:[""],counts:[],batch:0,item:0});
 
-function Capture({memory,p,navigation,show,onFocus,focused,thumbsEnabled}:Pick<ScreenProps,"p"|"show">&{memory:Memory;navigation:Record<string,string>;onFocus:()=>void;focused:boolean;thumbsEnabled:boolean}){
- const image=useOriginalArtState("mediaThumb",memory.id,thumbsEnabled&&!memory.artKey);
- const source=image.source??art[memory.artKey as keyof typeof art];
- return <Button p={p} focusKey={`memory-${memory.id}`} label={`${memory.kind==="video"?"Abrir prévia do vídeo":"Abrir imagem"}: ${memory.title}`} onPress={()=>show(memory)} onFocus={onFocus} {...navigation} style={{width:550,height:280,padding:4,borderWidth:4,borderRadius:14,flexDirection:"column",gap:6,alignItems:"stretch",backgroundColor:focused?p.banner:"transparent"}}>
-  <View style={{width:534,height:222,borderRadius:8,overflow:"hidden",backgroundColor:p.soft}}>
-   {source?<Image source={source} resizeMode="cover" style={{width:534,height:222}}/>:<View style={{width:534,height:222,alignItems:"center",justifyContent:"center",gap:8}}><Icon name="image" color={p.muted} size={34}/><Label size={15} color={p.muted}>{image.pending||!thumbsEnabled?"Carregando prévia":"Prévia indisponível"}</Label></View>}
-   {memory.kind==="video"?<Box x={12} y={179} w={36} h={32} c="#071426DB" style={{borderRadius:7,flexDirection:"row",alignItems:"center",justifyContent:"center"}}><Icon name="play" color="#FFFFFF" size={19}/></Box>:null}
-  </View>
-  <View style={{width:534,flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:10}}><Label translate={false} size={16} color={focused?p.accent:p.ink} bold lines={1} style={{width:300}}>{captureTitle(memory.title)}</Label><Label size={14} color={p.muted} lines={1}>{playedDate(memory.date)}</Label></View>
- </Button>;
-}
-
 // Approved concept 3. Shared by PC and console; the existing header is reused.
 // One selected album page, four visible captures plus one buffer row.
 export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void}){
@@ -42,7 +30,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const {preferences}=useExperience();
  const mediaIndexVersion=useMediaIndexVersion();
  const [album,setAlbum]=useState(()=>Math.max(0,s.games.findIndex(g=>g.id===selectedAlbum)));
- const [mediaFilter,setMediaFilter]=useState<MediaFilter>(selectedFilter);
+ const [requested,setMediaFilter]=useState<MediaFilter>(selectedFilter);
  const index=Math.max(0,Math.min(album,s.games.length-1)),game=s.games[index],key=game?.id??"";
  const [settledKey,setSettledKey]=useState(key);
  const isCached=s.mode!=="live"||!key||hasCollectionPage("media",key,"");
@@ -67,21 +55,31 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   return lastRows.current.rows;
  },[key,liveRows,mediaIndexVersion]);
  const indexedCounts=s.mode==="live"&&pos.batch===0?getIndexedMediaCounts(key):undefined;
- const {totalCount,photoCount,videoCount,filteredRows}=useMemo(()=>{
+ const explicit=useRef("");
+ useSceneFade(key,preferences.motion);
+ const {totalCount,photoCount,videoCount,filteredRows,mediaFilter}=useMemo(()=>{
   let photos=0,videos=0;
   for(const m of allRows){if(m.kind==="video")videos++;else photos++;}
+  // Respect a deliberate empty filter in this album, reset it on a switch.
+  const matches=requested==="video"?(indexedCounts?.videos??videos):(indexedCounts?.photos??photos);
+  const reset=explicit.current!==key&&requested!=="all"&&!matches&&(indexedCounts?.total??allRows.length)>0
+    &&(!!indexedCounts||!response.value?.mediaMore);
+  const mediaFilter:MediaFilter=reset?"all":requested;
   const rows=mediaFilter==="all"?allRows:allRows.filter(m=>mediaFilter==="video"?m.kind==="video":m.kind!=="video");
   return {
    totalCount:indexedCounts?indexedCounts.total:allRows.length,
    photoCount:indexedCounts?indexedCounts.photos:photos,
    videoCount:indexedCounts?indexedCounts.videos:videos,
-   filteredRows:rows,
+   filteredRows:rows,mediaFilter,
   };
- },[allRows,mediaFilter,indexedCounts?.total,indexedCounts?.photos,indexedCounts?.videos]);
+ },[key,allRows,requested,response.value?.mediaMore,indexedCounts?.total,indexedCounts?.photos,indexedCounts?.videos]);
  const countsKnown=s.mode!=="live"||liveRows!==null||indexedCounts!==undefined;
  const rows=filteredRows;
  const at=Math.max(0,Math.min(pos.item,rows.length-1));
- const start=Math.max(0,Math.floor(at/2)-1)*2,list=rows.slice(start,start+6);
+ const start=Math.max(0,Math.floor(at/2)-1)*2;
+ // Keep the outgoing row alive during the tween, within the six-card cap.
+ const buffer=useOutgoingRow(start,2,preferences.motion);
+ const list=rows.slice(buffer,buffer+6);
  const [windowStart,setWindowStart]=useState(()=>Math.max(0,index-3));
  const albumStart=Math.min(Math.max(0,s.games.length-4),Math.max(index-3,Math.min(windowStart,index)));
  const renderStart=Math.max(0,albumStart-1);
@@ -108,6 +106,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
    setPosition(initial());
   }
   selectedAlbum=key;
+  if(explicit.current!==key)explicit.current="";
  },[key]);
  useEffect(()=>{
   // Cancel stale background thumbnail decodes for skipped games during fast
@@ -131,12 +130,13 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   },0);
   return ()=>clearTimeout(timer);
  },[index,key,mediaFilter,s.mode,s.games.length,mediaIndexVersion]);
- useEffect(()=>{selectedFilter=mediaFilter;},[mediaFilter]);
+ useEffect(()=>{selectedFilter=mediaFilter;if(mediaFilter!==requested)setMediaFilter(mediaFilter);},[mediaFilter,requested]);
  useEffect(()=>{if(rows.length&&pos.counts[pos.batch]!==rows.length){const counts=[...pos.counts];counts[pos.batch]=rows.length;store({...pos,counts});}},[key,pos.batch,rows.length]);
  useNavigationSound(["gallery-album-","gallery-filter-","memory-"],`${key}:${mediaFilter}:${pos.batch}:${start}`,true,true);
  function applyFilter(next:MediaFilter,fromShortcut=false){
   if(next===mediaFilter)return;
   if(fromShortcut)playTone(cue.key);
+  explicit.current=key;
   setMediaFilter(next);
   const reset=initial();
   store(reset);
@@ -191,7 +191,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
    id:`gallery-filter-${id}`,
    label,
    literal:true,
-   width:id==="all"?114:124,
+   width:168,
    activate:()=>applyFilter(id),
    navigation:{
     ...(i===0?{nextFocusLeft:albumKey}:{}),
@@ -225,10 +225,11 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   return true;
  }}>
   <Box w={1600} h={872} c={p.bg}>
+   <Ambient id={key} p={p} moving={preferences.motion}/>
    <Box x={66} y={128} w={308}><Label size={40} bold color={p.ink}>Sua galeria</Label><Label size={17} color={p.muted} lines={2} style={{width:300,marginTop:12,lineHeight:25}}>Escolha um jogo e explore seus registros.</Label></Box>
    <Box x={56} y={262} w={300} h={432} style={{overflow:"hidden"}}>
     <motion.View initial={false} animate={{y:motionOffset(-albumStart*110)}} transition={{type:"tween",duration:preferences.motion?.18:0,ease:"easeOut"}}
-      style={{position:"absolute",top:0,left:0,width:300,height:432}}>
+      style={{position:"absolute",top:0,left:0,width:300,height:(albumStart+5)*110}}>
      {game?<Slide rect={{x:0,y:index*110,width:300,height:100}} color={albumFocused?p.accent:p.banner} radius={15}/>:null}
      {albums.map((g,i)=>{
       const n=renderStart+i,id=albumId(n),visible=n>=albumStart&&n<albumStart+4,isSelected=g.id===key;
@@ -250,14 +251,26 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
    <Box x={380} y={112} w={1160} h={746} c={p.card} style={{borderRadius:22}}>
     <Box x={28} y={24} w={1104} h={64}>
      <View style={{width:1104,height:64,flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:20}}>
-      <View style={{flex:1,minWidth:0}}>
+      <View style={{width:540}}>
        <Label translate={false} size={28} bold color={p.ink} lines={1}>{game?.title??translate("Seus momentos")}</Label>
        <Label size={16} color={p.muted} style={{marginTop:4}}>Fotos e clipes</Label>
       </View>
-      <SelectionRail p={p} choices={filterChoices} selected={filterKey} height={36} gap={8} radius={10} showConfirmed distinctFocus/>
+      <Box x={568} y={12} w={520} h={36}><SelectionRail p={p} choices={filterChoices} selected={filterKey} height={36} gap={8} radius={10} showConfirmed distinctFocus/></Box>
      </View>
     </Box>
-    <Box x={22} y={102} w={1120} h={628} style={{overflow:"hidden"}}>{list.map((m,i)=><Box key={m.id} x={i%2*566} y={Math.floor(i/2)*296} w={550} h={280}><Capture memory={m} p={p} focused={focusedKey===`memory-${m.id}`} thumbsEnabled={thumbsEnabled} show={(item)=>show(item,rows)} onFocus={()=>{if(pos.item!==start+i)store({...pos,item:start+i});}} navigation={{nextFocusLeft:i%2?`memory-${list[i-1].id}`:albumKey,nextFocusRight:i%2===0&&list[i+1]?`memory-${list[i+1].id}`:`memory-${m.id}`,nextFocusUp:start===0&&i<2?filterKey:"__trofy-edge",nextFocusDown:"__trofy-edge"}}/></Box>)}</Box>
+    <Box x={22} y={86} w={1116} h={654} style={{overflow:"hidden"}}>
+     <motion.View initial={false} animate={{y:motionOffset(-start/2*322)}}
+       transition={{type:"tween",duration:preferences.motion?.16:0,ease:"easeOut"}}
+       style={{position:"absolute",top:0,left:0,width:1116,height:654+start/2*322}}>
+      {list.map((m,i)=><Box key={m.id} x={16+i%2*556} y={18+Math.floor((buffer+i)/2)*322} w={528} h={297}>
+       <GalleryCard memory={m} width={528} p={p} enabled={thumbsEnabled} onPress={()=>show(m,rows)}
+         onFocus={()=>{if(pos.item!==buffer+i)store({...pos,item:buffer+i});}}
+         navigation={{nextFocusLeft:i%2?`memory-${list[i-1].id}`:albumKey,
+           nextFocusRight:i%2===0&&list[i+1]?`memory-${list[i+1].id}`:`memory-${m.id}`,
+           nextFocusUp:start===0&&i<2?filterKey:"__trofy-edge",nextFocusDown:"__trofy-edge"}}/>
+      </Box>)}
+     </motion.View>
+    </Box>
     {game&&!rows.length?<Box x={22} y={102} w={1116} h={410} c={p.bg} style={{alignItems:"center",justifyContent:"center",gap:12,borderRadius:16}}>
      <Icon name="image" size={46} color={p.accent}/>
      <Label size={23} bold color={p.ink}>{emptyTitle}</Label>
