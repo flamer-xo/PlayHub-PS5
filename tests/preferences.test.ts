@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {normalizePreferences} from "../trofy/preferences.ts";
 import {themeIds} from "../trofy/themes.ts";
-import {uiLayoutIds} from "../trofy/ui-config.ts";
+import {uiLayoutIds, galleryGridLayoutIds, galleryGridLayouts, getGalleryGridLayout} from "../trofy/ui-config.ts";
 test("final defaults replace all experimental settings, preserving hidden games and photo model",()=>{
  const p=normalizePreferences({theme:"night",motion:false,momentLimit:12,haptic:4,light:false,sound:-1,hiddenGames:["PPSA00001","PPSA00001","../bad"],photoStyle:"cinematic"});
- assert.deepEqual(p,{theme:"blue",themeMode:"dark",uiLayout:"classic",playtimeFormat:"human",cardShape:"rounded",coverStatsMode:"always",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,includeAllProfiles:true,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
+ assert.deepEqual(p,{theme:"blue",themeMode:"dark",uiLayout:"classic",playtimeFormat:"human",cardShape:"rounded",coverStatsMode:"always",galleryGridLayout:"3x3",motion:false,momentLimit:3,haptic:0,light:false,vibration:true,soundEnabled:true,soundVolume:8,sound:3,holidayTheme:true,holidayNoticeSeen:false,includeAllProfiles:true,language:"auto",updateAutoCheck:false,hiddenGames:["PPSA00001"],photoStyle:"cinematic"});
  assert.deepEqual(normalizePreferences({...p,sound:0,haptic:2,photoStyle:"ceramic"}),{...p,photoStyle:"ceramic"});
  assert.equal(normalizePreferences({photoStyle:"diagonal"}).photoStyle,"editorial");
  assert.equal(normalizePreferences({photoStyle:"editorial"}).photoStyle,"editorial");
@@ -24,6 +24,19 @@ test("final defaults replace all experimental settings, preserving hidden games 
  assert.equal(normalizePreferences({cardShape:"bad"}).cardShape,"rounded");
  assert.equal(normalizePreferences({coverStatsMode:"focus"}).coverStatsMode,"focus");
  assert.equal(normalizePreferences({coverStatsMode:"bad"}).coverStatsMode,"always");
+ for(const g of galleryGridLayoutIds)assert.equal(normalizePreferences(JSON.parse(JSON.stringify(normalizePreferences({galleryGridLayout:g})))).galleryGridLayout,g);
+ assert.equal(normalizePreferences({galleryGridLayout:"9x9"}).galleryGridLayout,"3x3");
+ assert.equal(normalizePreferences(null).galleryGridLayout,"3x3");
+ for(const preset of galleryGridLayouts){
+  const resolved=getGalleryGridLayout(preset.id);
+  assert.equal(resolved.perView,resolved.cols*resolved.rows);
+  assert.equal(Math.round(resolved.cardW*9/16),resolved.cardH);
+  assert.equal(resolved.cardW*9/16,resolved.cardH);
+  const right=resolved.startX+resolved.cols*resolved.cardW+(resolved.cols-1)*resolved.gapX;
+  const bottom=resolved.startY+resolved.rows*resolved.cardH+(resolved.rows-1)*resolved.gapY;
+  assert.ok(right<=1116,`${preset.id} width ${right} exceeds 1116`);
+  assert.ok(bottom<=654,`${preset.id} height ${bottom} exceeds 654`);
+ }
 });
 test("controller effects default on and independently survive a save and reload",()=>{
  const stored=normalizePreferences(JSON.parse(JSON.stringify(normalizePreferences({vibration:false}))));

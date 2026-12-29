@@ -22,6 +22,122 @@ export type CardShape = (typeof cardShapes)[number];
 export const coverStatsModes = ["always", "focus"] as const;
 export type CoverStatsMode = (typeof coverStatsModes)[number];
 
+export const galleryGridLayoutIds = ["2x2", "3x3", "4x3", "4x4"] as const;
+export type GalleryGridLayout = (typeof galleryGridLayoutIds)[number];
+
+export interface GalleryGridLayoutConfig {
+  id: GalleryGridLayout;
+  label: string;
+  subtitle: string;
+  cols: number;
+  rows: number;
+  perView: number;
+  cardW: number;
+  cardH: number;
+  gapX: number;
+  gapY: number;
+  startX: number;
+  startY: number;
+  radius: number;
+  focusRingPad: number;
+  pillScale: number;
+  pageStride: number;
+  prefetchCount: number;
+}
+
+export const galleryGridLayouts: readonly GalleryGridLayoutConfig[] = [
+  {
+    id: "2x2",
+    label: "2 × 2",
+    subtitle: "Large · 4 per view",
+    cols: 2,
+    rows: 2,
+    perView: 4,
+    cardW: 528,
+    cardH: 297,
+    gapX: 28,
+    gapY: 25,
+    startX: 16,
+    startY: 18,
+    radius: 14,
+    focusRingPad: 7,
+    pillScale: 1.0,
+    pageStride: 4,
+    prefetchCount: 6,
+  },
+  {
+    id: "3x3",
+    label: "3 × 3",
+    subtitle: "Balanced · 9 per view",
+    cols: 3,
+    rows: 3,
+    perView: 9,
+    cardW: 336,
+    cardH: 189,
+    gapX: 24,
+    gapY: 20,
+    startX: 30,
+    startY: 23,
+    radius: 12,
+    focusRingPad: 5,
+    pillScale: 0.86,
+    pageStride: 9,
+    prefetchCount: 12,
+  },
+  {
+    id: "4x3",
+    label: "4 × 3",
+    subtitle: "Compact · 12 per view",
+    cols: 4,
+    rows: 3,
+    perView: 12,
+    cardW: 256,
+    cardH: 144,
+    gapX: 16,
+    gapY: 22,
+    startX: 22,
+    startY: 36,
+    radius: 10,
+    focusRingPad: 4,
+    pillScale: 0.78,
+    pageStride: 12,
+    prefetchCount: 16,
+  },
+  {
+    id: "4x4",
+    label: "4 × 4",
+    subtitle: "Wall · 16 per view",
+    cols: 4,
+    rows: 4,
+    perView: 16,
+    cardW: 256,
+    cardH: 144,
+    gapX: 16,
+    gapY: 12,
+    startX: 22,
+    startY: 18,
+    radius: 10,
+    focusRingPad: 4,
+    pillScale: 0.78,
+    pageStride: 16,
+    prefetchCount: 20,
+  },
+];
+
+export const galleryGridLayoutMap: Record<GalleryGridLayout, GalleryGridLayoutConfig> = Object.fromEntries(
+  galleryGridLayouts.map(l => [l.id, l]),
+) as Record<GalleryGridLayout, GalleryGridLayoutConfig>;
+
+export function normalizeGalleryGridLayout(value: unknown): GalleryGridLayout {
+  return typeof value === "string" && (galleryGridLayoutIds as readonly string[]).includes(value)
+    ? (value as GalleryGridLayout)
+    : "3x3";
+}
+
+export function getGalleryGridLayout(id: GalleryGridLayout): GalleryGridLayoutConfig {
+  return galleryGridLayoutMap[normalizeGalleryGridLayout(id)];
+}
+
 export type LibraryFilter = "all" | "ps5" | "ps4" | "platinum" | "in_progress";
 export type LibrarySort = "recent" | "most_played" | "highest_pct" | "alpha";
 

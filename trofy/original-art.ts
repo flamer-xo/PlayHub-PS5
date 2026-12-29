@@ -7,7 +7,7 @@ export function ArtworkActivity({active,children}:{active:boolean;children:React
 }
 
 export type ArtKind = "cover" | "background" | "trophy" | "mediaThumb" | "photo";
-interface Lease { accent?: number; token: number; source?: string; error?: string; pending?: boolean; bytes?:number; width?:number;height?:number }
+interface Lease { token: number; source?: string; error?: string; pending?: boolean; bytes?:number; width?:number;height?:number }
 interface ArtworkBridge {
   warmCovers?(ids:string[]):void;
   memory?():{heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};

@@ -5,6 +5,9 @@
 #include "persistent_store.hpp"
 #include "card_backdrop.hpp"
 #include "image_budget.hpp"
+#ifdef TROFY_HAVE_FFMPEG
+#include "video_player.hpp"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -29,6 +32,8 @@ void trofy_stop_artwork(){}
 void trofy_release_artwork(){}
 bool trofy_cover_color(const char*,unsigned&){return false;}
 const trofy::OriginalImage* trofy_active_photo(const std::string&){return nullptr;}
+const trofy::OriginalImage* trofy_cached_photo(const std::string&){return nullptr;}
+std::vector<std::string> trofy_take_ready_photos(){return {};}
 #else
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -55,8 +60,10 @@ unsigned profile=0,next_token=0;
 // Keep strictly below ERUI_IMAGE_REGISTRY_MAX (256) so baked assets, QR codes,
 // startup art and card backdrops always have guaranteed registry slots.
 constexpr std::size_t slot_limit=192;
-constexpr unsigned warming_queue_limit=36;
+constexpr unsigned warming_queue_limit=48;
 std::size_t cache_budget=trofy::original_cache_budget;
+std::size_t photo_lru_limit(){return cache_budget>=192*1024*1024?4u:cache_budget>=128*1024*1024?3u:2u;}
+std::vector<std::string> ready_photos;
 std::size_t peak_pixels=0;
 std::uint64_t frame=0,touch=0;
 std::vector<std::uint32_t> card_pixels;
@@ -171,7 +178,6 @@ bool valid(const std::string& kind,const std::string& key){
 JSValue state(JSContext* ctx,unsigned token,const Asset* asset){
     auto value=JS_NewObject(ctx);JS_SetPropertyStr(ctx,value,"token",JS_NewUint32(ctx,token));
     if(asset){
-        if(asset->accent)JS_SetPropertyStr(ctx,value,"accent",JS_NewUint32(ctx,asset->accent));
         if(!asset->source.empty())JS_SetPropertyStr(ctx,value,"source",JS_NewString(ctx,asset->source.c_str()));
         if(!asset->error.empty())JS_SetPropertyStr(ctx,value,"error",JS_NewString(ctx,asset->error.c_str()));
         JS_SetPropertyStr(ctx,value,"bytes",JS_NewUint32(ctx,asset->image.argb.size()*4));
@@ -198,6 +204,9 @@ JSValue retain(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     }
     auto& asset=found->second;recover_on_revisit(asset);asset.visited=true;asset.refs++;asset.touched=++touch;
     if(asset.warming){asset.warming=false;next_batch=Clock::time_point{};}
+    if(kind=="photo"&&asset.pending&&!asset.loading&&started&&batch_is_warming&&!page_running&&!media_index_running){
+        canceled.store(true);
+    }
     if(kind=="background")asset.background_viewed=asset.touched;
     do{++next_token;}while(!next_token||leases.contains(next_token));leases[next_token]=id;
     return state(ctx,next_token,&asset);
@@ -266,14 +275,37 @@ void fill_library(){
         assets.emplace("cover:"+key,std::move(a));library.pop_front();++count;
     }
 }
+void trim_photo_lru(){
+    const auto limit=photo_lru_limit();
+    std::vector<decltype(assets.begin())> cached_photos;
+    for(auto it=assets.begin();it!=assets.end();++it){
+        if(it->second.request.kind=="photo"&&!it->second.image.argb.empty()&&!it->second.refs&&!it->second.loading)
+            cached_photos.push_back(it);
+    }
+    if(cached_photos.size()<=limit)return;
+    std::sort(cached_photos.begin(),cached_photos.end(),[](auto a,auto b){return a->second.touched<b->second.touched;});
+    std::size_t remove_count=cached_photos.size()-limit;
+    for(std::size_t i=0;i<remove_count;i++){
+        auto it=cached_photos[i];
+        if(!it->second.source.empty())er_image_unload(it->second.source.c_str());
+        assets.erase(it);
+    }
+}
 JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(argc!=2||!same_profile())return JS_UNDEFINED;
     auto kind=js_string(ctx,argv[0]),key=js_string(ctx,argv[1]);
-    if((kind!="cover"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="background")||!valid(kind,key)||assets.size()>=slot_limit)return JS_UNDEFINED;
+    if((kind!="cover"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="background"&&kind!="photo")||!valid(kind,key)||assets.size()>=slot_limit)return JS_UNDEFINED;
     if(kind=="background"&&std::any_of(assets.begin(),assets.end(),[](const auto& item){return item.second.warming&&item.second.request.kind=="background";}))return JS_UNDEFINED;
+    if(kind=="photo"){
+        // Keep at most 2 pending speculative photo pre-decodes so rapid scrolling never queues excess 4K frames.
+        unsigned pending_photos=0;
+        for(const auto& [id,asset]:assets){(void)id;if(asset.request.kind=="photo"&&asset.warming&&asset.pending)pending_photos++;}
+        if(pending_photos>=2)return JS_UNDEFINED;
+    }
     unsigned waiting=0;for(const auto& [id,asset]:assets){(void)id;waiting+=asset.warming;}
     if(waiting>=warming_queue_limit)return JS_UNDEFINED;
-    auto id=kind+":"+key;if(assets.contains(id))return JS_UNDEFINED;
+    auto id=kind+":"+key;
+    if(auto existing=assets.find(id);existing!=assets.end()){existing->second.touched=++touch;return JS_UNDEFINED;}
     Asset asset;asset.request={kind,key};asset.warming=true;asset.touched=++touch;assets.emplace(id,std::move(asset));
     next_batch=Clock::time_point{};return JS_UNDEFINED;
 }
@@ -306,10 +338,7 @@ JSValue release(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(found!=assets.end()&&found->second.refs){auto& asset=found->second;asset.refs--;asset.retire=frame+3;asset.touched=++touch;}
     if(found!=assets.end()&&!found->second.refs&&found->second.request.kind=="photo"){
         if(found->second.loading)canceled.store(true);
-        else{
-            if(!found->second.source.empty())er_image_unload(found->second.source.c_str());
-            assets.erase(found);
-        }
+        else trim_photo_lru();
     }
     leases.erase(lease);return JS_UNDEFINED;
 }
@@ -415,6 +444,37 @@ void* work(void*){
         if(!missing.empty()){
             auto loaded=trofy::read_original_batch(profile,canceled,5500,missing,remaining);
             for(auto& reply:loaded){
+#ifdef TROFY_HAVE_FFMPEG
+                if(!canceled.load()&&same_profile()&&reply.image.argb.empty()&&reply.request.kind=="mediaThumb"
+                   &&reply.request.key.starts_with("video/")
+                   &&(reply.request.key.ends_with(".webm")||reply.request.key.ends_with(".WEBM")
+                      ||reply.request.key.ends_with(".mp4")||reply.request.key.ends_with(".MP4"))){
+                    trofy::VideoStreamClient client;
+                    if(client.open(profile,reply.request.key,canceled)){
+                        struct StreamCtx{trofy::VideoStreamClient* client;std::atomic<bool>* canceled;} sctx{&client,&canceled};
+                        trofy::CustomVideoIO io{
+                            &sctx,
+                            [](void* opaque,unsigned char* dst,int size){
+                                auto* c=static_cast<StreamCtx*>(opaque);
+                                return c->client->read(dst,size,*c->canceled);
+                            },
+                            [](void* opaque,std::int64_t off,int whence){
+                                auto* c=static_cast<StreamCtx*>(opaque);
+                                return c->client->seek(off,whence);
+                            }
+                        };
+                        trofy::OriginalImage keyframe;
+                        if(trofy::extract_video_keyframe_io(io,keyframe,trofy::thumb_cache_max_w,trofy::thumb_cache_max_h)
+                           &&!keyframe.argb.empty()&&keyframe.argb.size()*4<=remaining){
+                            remaining-=keyframe.argb.size()*4;
+                            (void)trofy::VideoStreamClient::save_video_thumb(profile,reply.request.key,keyframe.width,keyframe.height,keyframe.argb.data(),canceled);
+                            reply.image=std::move(keyframe);
+                            reply.error.clear();
+                        }
+                        client.close();
+                    }
+                }
+#endif
                 if(!canceled.load()&&same_profile()&&!reply.image.argb.empty())(void)trofy::save_artwork(profile,reply.request.kind,reply.request.key,reply.image);
                 replies.push_back(std::move(reply));
             }
@@ -472,8 +532,9 @@ void trofy_artwork_tick(){
                 // remaining shared pixel budget before allocating anything.
                 asset.source="trofy-original-"+std::to_string(++touch);
                 asset.image=std::move(reply.image);
-                if(asset.request.kind=="cover"){
-                    asset.sampled=true;sample_color(asset,asset.accent);
+                if(asset.request.kind=="photo"){
+                    ready_photos.push_back(reply.request.key);
+                    trim_photo_lru();
                 }
                 peak_pixels=std::max(peak_pixels,bytes());
                 if(!er_image_load_argb(asset.source.c_str(),asset.image.argb.data(),asset.image.width,asset.image.height,asset.image.opaque)){
@@ -497,7 +558,7 @@ void trofy_artwork_tick(){
         if(waiting.empty())return;
         auto priority=[](const Asset* a){
             if(a->refs)return a->request.kind=="photo"?-1:a->request.kind=="mediaThumb"?0:a->request.kind=="background"?1:a->request.kind=="cover"?2:3;
-            return 4;
+            return a->request.kind=="photo"?4:5;
         };
         std::stable_sort(waiting.begin(),waiting.end(),[&](auto a,auto b){
             auto pa=priority(a),pb=priority(b);
@@ -567,12 +628,23 @@ void trofy_artwork_tick(){
         requests.clear();batch_is_warming=false;
     }
 }
-void trofy_stop_artwork(){library.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();}
-void trofy_release_artwork(){library.clear();unload_card_backdrop();for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
+void trofy_stop_artwork(){library.clear();ready_photos.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();}
+void trofy_release_artwork(){library.clear();ready_photos.clear();unload_card_backdrop();for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
 const trofy::OriginalImage* trofy_active_photo(const std::string& key){
     auto it=assets.find("photo:"+key);
     if(it==assets.end()||!it->second.refs||it->second.image.argb.empty()||!same_profile())return nullptr;
     return &it->second.image;
+}
+const trofy::OriginalImage* trofy_cached_photo(const std::string& key){
+    auto it=assets.find("photo:"+key);
+    if(it==assets.end()||it->second.image.argb.empty()||!same_profile())return nullptr;
+    it->second.touched=++touch;
+    return &it->second.image;
+}
+std::vector<std::string> trofy_take_ready_photos(){
+    std::vector<std::string> out;
+    out.swap(ready_photos);
+    return out;
 }
 bool trofy_cover_color(const char* title,unsigned& rgb){
     auto found=assets.find(std::string("cover:")+title);

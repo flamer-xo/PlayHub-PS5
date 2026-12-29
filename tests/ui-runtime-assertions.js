@@ -245,34 +245,47 @@ if(__case==='gallery'){
  const hasFocus=id=>JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey===id&&n.focused);
  check(__ps5ReactFocus('nav-gallery'),'gallery reachable');__ps5ReactDispatch('confirm');frames();
  check(textExists('Sua galeria')&&textExists('Fotos e clipes'),'album layout renders directly');
- check(textExists('Todos 12')&&textExists('Fotos 11')&&textExists('Vídeos 1'),'filter sub-tabs show item counts');
+ check(textExists('Todos 14')&&textExists('Fotos 12')&&textExists('Vídeos 2'),'filter sub-tabs show atomic full-game counts (never partial slice)');
  check(textExists('Filtrar'),'footer shows Triangle filter hint');
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'first album focusable');frames();
- check(tiles().length===6,'four captures and next-row hint mounted');
+ check(tiles().length===9,'default 3x3 grid mounts 9 captures');
  __ps5ReactDispatch('down');frames();check(__ps5ReactFocus('gallery-album-PPSA00002'),'down selects next album');
  check(tiles().every(n=>n.focusKey.includes('PPSA00002')),'right panel follows selected game');
  __ps5ReactDispatch('r2');frames();check(__ps5ReactFocus('gallery-album-PPSA00003'),'R2 moves through albums from the list');
- check(__qa.requests===3,'only selected album queried beyond first two startup pages');
+ check(__qa.requests===6,'only visited albums queried across their two metadata pages (never PPSA00004)');
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'return to first album');frames();__ps5ReactDispatch('confirm');frames();
  check(tiles().some(n=>n.focusKey==='memory-PPSA00001-one'&&n.focused),'X enters first capture');
  __ps5ReactDispatch('up');frames();check(hasFocus('gallery-filter-all'),'up from top row reaches All filter pill');
  __ps5ReactDispatch('right');frames();check(hasFocus('gallery-filter-photo'),'right moves to Photos filter pill');
  __ps5ReactDispatch('confirm');frames();
- check(!tiles().some(n=>n.focusKey==='memory-PPSA00001-two'),'Photos filter hides video clip');
+ check(!tiles().some(n=>n.focusKey==='memory-PPSA00001-two'||n.focusKey==='memory-PPSA00001-next-1'),'Photos filter hides both video clips');
  __ps5ReactDispatch('triangle');frames();
- check(tiles().length===1&&tiles()[0].focusKey==='memory-PPSA00001-two','Triangle cycles to Videos filter and shows only clip');
+ check(tiles().length===2&&tiles().some(n=>n.focusKey==='memory-PPSA00001-two')&&tiles().some(n=>n.focusKey==='memory-PPSA00001-next-1'),'Triangle cycles to Videos filter and shows both clips atomically');
  __ps5ReactDispatch('triangle');frames();
- check(tiles().length===6,'Triangle cycles back to All filter with full grid');
+ check(tiles().length===9,'Triangle cycles back to All filter with full 3x3 grid');
  check(__ps5ReactFocus('memory-PPSA00001-one'),'refocus first capture after filter cycle');frames();
- __ps5ReactDispatch('right');frames();__ps5ReactDispatch('down');frames();__ps5ReactDispatch('down');frames();
- check(tiles().some(n=>n.focusKey==='memory-PPSA00001-5'&&n.focused),'D-pad scrolls to the next full row');
+ __ps5ReactDispatch('right');frames();__ps5ReactDispatch('down');frames();__ps5ReactDispatch('down');frames();__ps5ReactDispatch('down');frames();
+ check(tiles().some(n=>n.focusKey==='memory-PPSA00001-10'&&n.focused),'D-pad scrolls to the next row');
  check(!tiles().some(n=>n.focusKey==='memory-PPSA00001-one'),'old rows unmount rather than loading every capture');
- __ps5ReactDispatch('r2');frames();__ps5ReactDispatch('r2');frames();
- check(tiles().some(n=>n.focusKey==='memory-PPSA00001-next-0'&&n.focused),'R2 crosses the metadata cursor boundary');
- __ps5ReactDispatch('l2');frames();check(tiles().some(n=>n.focusKey==='memory-PPSA00001-10'&&n.focused),'L2 returns to previous capture batch');
+ __ps5ReactDispatch('r2');frames();
+ check(tiles().some(n=>n.focusKey==='memory-PPSA00001-next-1'&&n.focused),'R2 crosses into captures from the next metadata page');
+ __ps5ReactDispatch('l2');frames();check(tiles().some(n=>n.focusKey==='memory-PPSA00001-4'&&n.focused),'L2 returns to previous capture row');
  __ps5ReactDispatch('confirm');frames();__ps5ReactDispatch('back');frames();check(textExists('Sua galeria'),'closing viewer returns to same gallery');
  __ps5ReactDispatch('back');frames();check(JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey==='gallery-album-PPSA00001'&&n.focused),'circle from grid returns to albums');
  check(__qa.errors.length===0,'album gallery and cursor navigation have no errors');
+}
+if(__case==='gallery-atomic'){
+ const frames=(n=20)=>{for(let i=0;i<n;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith('memory-'));
+ check(__ps5ReactFocus('nav-gallery'),'gallery reachable');__ps5ReactDispatch('confirm');frames(10);
+ // While PPSA00001 page 2 is still in flight, NEVER show the partial page-1 slice count (10 / 9 / 1).
+ check(!textExists('Todos 10')&&!textExists('Fotos 9'),'partial page-slice count is never displayed as total');
+ // Switch to PPSA00002 while PPSA00001 page 2 is still delayed.
+ check(__ps5ReactFocus('gallery-album-PPSA00001'),'sidebar focusable');
+ __ps5ReactDispatch('down');frames(180);
+ check(textExists('Todos 3')&&textExists('Fotos 2')&&textExists('Vídeos 1'),'active game displays its own exact atomic counts');
+ check(tiles().length===3&&tiles().every(n=>n.focusKey.includes('PPSA00002')),'stale PPSA00001 response never bleeds into PPSA00002 grid');
+ check(__qa.errors.length===0,'gallery-atomic runs with zero errors');
 }
 if(__case==='gallery-empty'||__case==='catalog500'){
  const frames=()=>{for(let i=0;i<35;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
@@ -517,7 +530,7 @@ if(__case==="search-keyboard"){
  __ps5ReactDispatch('right');frames();check(hasFocus('search-key-28'),'right selects 2');
  check(__renderedPixel(387,339)===blue&&__renderedPixel(313,339)!==blue,'the plate moves to the next key and clears the old one');
  __ps5ReactDispatch('down');frames();check(hasFocus('search-key-22'),'down selects W');
- check(__qa.animations.length>before,'keyboard movement animates in native renderer');
+ check(__qa.animations.length===before,'keyboard highlight snaps deterministically without tween lag');
  check(__ps5ReactFocus('search-key-space'),'space key reachable');frames();
  check(__renderedPixel(350,622)===blue&&__renderedPixel(980,622)===blue,'the plate reaches both ends of the native spacebar');
 }
@@ -549,23 +562,41 @@ if(__case==="gallery-polish"){
  check(textExists("0:29")&&!textExists("Game clip")&&!textExists("Screenshot"),"duration, no captions");
  const pills=inspect().filter(n=>n.focusKey?.startsWith("gallery-filter-"));
  check(pills.length===3&&pills.every(n=>n.x>=900&&n.x+n.width<=1520),"header pills stay in TV safe area");
- check(inspect().filter(n=>n.focusKey?.startsWith("memory-")).every(n=>n.width===528&&n.height===297),"16:9 grid");
- focus("gallery-album-PPSA00001");press("triangle");press("triangle");
+ check(inspect().filter(n=>n.focusKey?.startsWith("memory-")).every(n=>n.width===336&&n.height===189),"default 3x3 exact 16:9 grid");
+ // Strict sidebar vs grid D-pad isolation: Down inside grid NEVER switches games.
+ focus("gallery-album-PPSA00001");press("right");
+ check(inspect().some(n=>n.focused&&n.focusKey?.startsWith("memory-PPSA00001-")),"Right enters current game grid");
+ press("down");press("down");press("down");
+ check(inspect().some(n=>n.focused&&n.focusKey?.startsWith("memory-PPSA00001-")),"Down in grid stays locked to PPSA00001 (never switches games)");
+ press("back");
+ check(inspect().some(n=>n.focused&&n.focusKey==="gallery-album-PPSA00001"),"Back returns cleanly to sidebar on same game");
+ // Smart filter reset + zero post-boot tween/ambient animations.
+ press("triangle");press("triangle");
  check(inspect().filter(n=>n.focusKey?.startsWith("memory-")).length===2,"videos filter active");
  press("down");
  check(inspect().some(n=>n.focusKey==="memory-PPSA00002-1.png"),"photo-only album resets videos filter");
- check(__qa.transitions.includes(160)&&__qa.animations.some(a=>a.duration===250),"album fade and ambient transition");
- press("up");focus("memory-PPSA00001-1.png");press("confirm");
+ check(__qa.transitions.length===0&&!__qa.animations.some(a=>a.duration===250),"zero post-boot fade transitions and zero ambient wash");
+ // Speculative 4K pre-decode + neighbor lookahead + safe-area lightbox HUD.
+ focus("gallery-album-PPSA00001");press("right");
+ focus("memory-PPSA00001-1.png");frames(10);
+ check(__qa.prefetchedPhotos.includes("PPSA00001-1.png"),"speculative 4K pre-decode on grid focus");
+ press("confirm");
  check(__qa.livePhotos.size===1&&[...__qa.nodes.values()].some(n=>n.text?.includes("3840 × 2160")),"one original with resolution");
+ check(__qa.prefetchedPhotos.includes("PPSA00001-2.png"),"neighbor N+1 pre-decoded at native 4K");
+ // L1/R1 full-screen switching without backing out.
+ press("r1");check(__qa.photo==="PPSA00001-2.png","R1 advances straight to next item");
+ press("l1");check(__qa.photo==="PPSA00001-1.png","L1 returns straight to previous item");
  press("square");check(!__qa.hud&&!textExists("Slideshow"),"borderless HUD off");
- press("triangle");frames(298);
- check(__qa.photo==="PPSA00001-2.png"&&__qa.transitions.includes(320)&&__qa.livePhotos.size===1,"5s photo-only cross-fade");
- press("back");frames(320);
- check(__qa.dismissed&&!__qa.photo&&!__qa.livePhotos.size&&__qa.transitions.filter(ms=>ms===320).length===1,"circle clears slideshow and photo");
- focus("memory-PPSA00001-3.webm");press("confirm");
- check(!__qa.videos.length&&[...__qa.nodes.values()].some(n=>n.text?.includes("WebM clip")),"WebM safe fallback");
- press("back");focus("memory-PPSA00001-3.mp4");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
- check(__qa.videos.length===1&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 controls and cleanup");
+ press("triangle");frames(320);
+ check(__qa.photo==="PPSA00001-2.png"&&__qa.transitions.length===0&&__qa.livePhotos.size===1,"5s photo-only slideshow with zero cross-fade");
+ press("back");frames(40);
+ check(__qa.dismissed&&!__qa.photo&&!__qa.livePhotos.size,"circle clears slideshow and photo");
+ // Both WebM and MP4 auto-play natively with controls & cleanup.
+ focus("memory-PPSA00001-3.webm");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
+ check(__qa.videos.includes("PPSA00001-3.webm")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","WebM native controls and cleanup");
+ __qa.commands=[];
+ focus("memory-PPSA00001-3.mp4");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
+ check(__qa.videos.includes("PPSA00001-3.mp4")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 native controls and cleanup");
  check(!__qa.errors.length,"polished gallery runs without errors");
 }
 console.log(JSON.stringify({ test: __case, passed: __runtime_failed === 0, dateParse: typeof Date.parse, memoryLimitMiB: 24, metadataPages: __qa.requests, splashRemoved: !textExists("Cada jogo, uma história.") }));

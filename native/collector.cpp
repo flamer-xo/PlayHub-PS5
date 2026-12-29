@@ -799,6 +799,18 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
     if(partial&&cursor!=after)more=true;
     snapshot["mediaCursor"]=cursor;snapshot["mediaMore"]=more;
     std::sort(snapshot["memories"].begin(),snapshot["memories"].end(),[](const Json& a,const Json& b){return a["date"]>b["date"];});
+    if(trophy_filter.empty()&&after.empty()&&snapshot["games"].size()==1){
+        if(!more&&!partial){
+            unsigned total=0,photos=0,videos=0;
+            for(const auto& item:snapshot["memories"]){total++;if(item.value("kind","")=="video")videos++;else photos++;}
+            snapshot["mediaTotal"]=total;
+            snapshot["mediaPhotos"]=photos;
+            snapshot["mediaVideos"]=videos;
+            snapshot["mediaCountsComplete"]=true;
+        }else{
+            snapshot["mediaCountsComplete"]=false;
+        }
+    }
     snapshot["diagnostics"].push_back("MEDIA:OK:"+std::to_string(snapshot["memories"].size())+":SKIP:"+std::to_string(skipped)
         +":FORMAT:"+std::to_string(format)+(all_profiles?":ALL":":OWN")+(partial?":PARTIAL":":DONE"));
     if(partial)snapshot["partial"]=true;
@@ -2371,6 +2383,11 @@ std::string read_original_cache_id(const Roots& roots,unsigned profile,const Art
             auto id=stat_id(roots.media+"/thumbnails/"+request.key+"."+extension,original_source_limit);
             if(!id.empty())return id;
         }
+        if(media_ext_is_video(suffix)){
+            const std::string full=roots.media+"/"+request.key;
+            struct stat st{};
+            if(!lstat(full.c_str(),&st)&&S_ISREG(st.st_mode)&&st.st_size>0)return file_cache_id(full,st);
+        }
         return {};
     }
     if(request.kind=="cover"||request.kind=="background"){
@@ -2922,7 +2939,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
             }
             const bool more=slice.size()<b.total;
             total_items+=b.total;
-            index_obj[gid]={{"total",b.total},{"photos",b.photos},{"videos",b.videos},{"memories",std::move(slice)},{"mediaMore",more}};
+            index_obj[gid]={{"total",b.total},{"photos",b.photos},{"videos",b.videos},{"memories",std::move(slice)},{"mediaMore",more},{"countsComplete",!index_partial}};
         }
         Json resp={
             {"mode","live"},{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()},

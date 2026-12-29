@@ -1,4 +1,3 @@
-import {useSceneFade} from "./media-motion";
 import {GalleryCard} from "./gallery-card";
 import {SelectionRail,Slide,motionOffset} from "./selection";
 import {useExperience} from "./experience";
@@ -191,7 +190,6 @@ export function Trophies({
   const cardFocus=list.findIndex(t=>focusedKey==="trophy-card-"+t.id);
   const requestedFocus=useRef<string|null>(null);
   const {preferences}=useExperience();
-  useSceneFade(gameId+":"+filter+":"+index,preferences.motion);
   const gamePosition=s.games.findIndex(g=>g.id===gameId);
   const [chipWindow,setChipWindow]=useState(()=>Math.max(0,gamePosition-4));
   const chipStart=Math.min(chipWindow,Math.max(0,s.games.length-5));
@@ -283,8 +281,7 @@ export function Trophies({
           navigation:{nextFocusRight:s.games.length?chipKey(0):allKey,nextFocusUp:filterEntry,nextFocusDown:firstCard??allKey}
         }]}/>
         <View style={{width:1100,height:40,overflow:"hidden"}}>
-          <motion.View initial={false} animate={{x:motionOffset(-chipStart*220)}}
-            transition={{type:"tween",duration:preferences.motion?.18:0,ease:"easeOut"}} style={{position:"absolute",left:0,top:0,width:1100,height:40}}>
+          <View style={{position:"absolute",left:-chipStart*220,top:0,width:1100+chipStart*220,height:40}}>
             {s.games.slice(chipRenderStart,chipStart+6).map((g,i)=><Box key={g.id} x={(chipRenderStart+i)*220} w={212} h={40} c={p.card} style={{borderRadius:9}}/>)}
             {highlightGame>=chipRenderStart&&highlightGame<chipStart+6?<Slide rect={{x:highlightGame*220,y:0,width:212,height:40}} color={p.accent} radius={9}/>:null}
             {s.games.slice(chipRenderStart,chipStart+6).map((g,i)=>{
@@ -298,11 +295,10 @@ export function Trophies({
                 <Label translate={false} size={16} bold={selected||n===highlightGame} color={n===highlightGame?"#FFFFFF":p.ink} lines={1} style={{width:192,textAlign:"center"}}>{g.title}</Label>
               </View>;
             })}
-          </motion.View>
+          </View>
         </View>
       </View>:null}
-      <motion.View key={index} initial={{y:preferences.motion?motionOffset(22):0}} animate={{y:0}}
-        transition={{type:"tween",duration:preferences.motion?.16:0,ease:"easeOut"}}
+      <View
         style={{
           marginTop: 22,
           gap: 12,
@@ -350,7 +346,7 @@ export function Trophies({
             {t.earned ? <Icon name="check" color={i===cardFocus?"#FFFFFF":p.accent} /> : null}
           </Button>
         ))}
-      </motion.View>
+      </View>
       <View
         style={{
           flexDirection: "row",

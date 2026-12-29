@@ -12,6 +12,12 @@
       "filename": "opengl.tar.gz",
       "sha256": "f93643c04c843d56143b00951df1f8042ea7706ae9f19e4e9abf158e1ead77c5",
       "upstream": "https://github.com/blackbearreloaded/ps5-opengl/releases/download/v1.0.0/ps5-opengl-sdk-1.0.0.tar.gz"
+    },
+    "ffmpeg": {
+      "filename": "ffmpeg-n7.1.1.tar.gz",
+      "sha256": "f117507dc501f2a6c11f9241d8d0c3213846cfad91764361af37befd6b6c523d",
+      "version": "7.1.1",
+      "upstream": "https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/refs/tags/n7.1.1"
     }
   }
 }

@@ -1,4 +1,3 @@
-import {Ambient,useSceneFade} from "./media-motion";
 import {SelectionRail} from "./selection";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { View, FocusScope,useFocus,useNavigationEvents } from "@ps5-react/core";
@@ -103,7 +102,6 @@ function PlayHub() {
     [query, setQuery] = useState(""),
     [keyboard, setKeyboard] = useState(false),
     [detailTab, setDetailTab] = useState("Resumo");
-  useSceneFade(page,preferences.motion&&!selected);
   const bootStart=useRef(Date.now());
   const showHolidayNotice=startupDone&&hydrated&&rawSnapshot.mode==="live"&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
   const snapshot=visibleCollection(rawSnapshot,preferences.hiddenGames);
@@ -234,8 +232,7 @@ function PlayHub() {
     return ()=>{clearTimeout(covers);clearTimeout(index);};
   },[deferredReady,live,rawSnapshot]);
   const homeFocus=/^(?:horizon-tile|switch-tile|xmb-home|wall-home|compact-home)-(\d+)$/.exec(focusedKey??"");
-  const ambientId=focusedKey?.startsWith("home-game-")||focusedKey?.startsWith("home-spot-")?focusedKey.slice(10):
-    snapshot.games[homeFocus?Number(homeFocus[1]):0]?.id??"";
+  void homeFocus;
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
     if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
     if(next==="settings"){
@@ -475,7 +472,6 @@ function PlayHub() {
       >
         {openingAssets.map(asset=><OpeningImage key={asset.kind+":"+asset.id} {...asset}/>)}
         <ArtworkActivity active={!image&&!trophy}>
-        {startupDone&&page==="home"&&!selected?<Ambient id={ambientId} p={p} moving={preferences.motion}/>:null}
         {selected ? <GameBackdrop key={`backdrop-${selected.id}`} game={selected} p={p} cachedSource={selected.id === snapshot.games[0]?.id && homeArt.wallpaper ? homeArt.source : undefined} /> : null}
         <FocusScope key={`${page}:${selected?.id ?? "overview"}`} autoFocus={!carousel}>
           {!startupDone ? <Box w={1600} h={900} c={p.bg} /> : page === "diagnostics" ? content() : carousel ? <LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>

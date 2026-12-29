@@ -95,3 +95,34 @@ ssize_t __wrap_write(int descriptor,const void* data,size_t length) {
 ssize_t __wrap_pwrite(int descriptor,const void* data,size_t length,off_t offset) {
     (void)descriptor; (void)data; (void)length; (void)offset; errno=EPERM; return -1;
 }
+#ifdef PROSPERO
+#include <pthread.h>
+#include <time.h>
+static pthread_mutex_t trofy_gmtime_mutex = PTHREAD_MUTEX_INITIALIZER;
+struct tm* gmtime_r(const time_t* timer, struct tm* output) {
+    if (!timer || !output) return NULL;
+    pthread_mutex_lock(&trofy_gmtime_mutex);
+    const struct tm* result = gmtime(timer);
+    if (result) *output = *result;
+    pthread_mutex_unlock(&trofy_gmtime_mutex);
+    return result ? output : NULL;
+}
+// FFmpeg 7.1.1 h2645_sei.c references ff_aom_uninit_film_grain_params unconditionally
+// even when AV1/AFGS1 film grain decoding is disabled.
+void ff_aom_uninit_film_grain_params(void* fg) { (void)fg; }
+// FFmpeg 7.1.1 libavutil/random_seed.c calls arc4random_buf on FreeBSD targets.
+// eboot.bin only decodes local video/audio (no crypto) and forbids importing arc4random_buf.
+__attribute__((visibility("hidden"))) void arc4random_buf(void* buf, size_t len) {
+    if (!buf || !len) return;
+    struct timespec ts = {0, 0};
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t state = ((uint64_t)ts.tv_sec * 1000000003ULL) ^ (uint64_t)ts.tv_nsec ^ (uint64_t)(uintptr_t)buf ^ 0x9E3779B97F4A7C15ULL;
+    unsigned char* out = (unsigned char*)buf;
+    for (size_t i = 0; i < len; ++i) {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        out[i] = (unsigned char)((state * 0x2545F4914F6CDD1DULL) >> 56);
+    }
+}
+#endif

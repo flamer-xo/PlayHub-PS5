@@ -163,7 +163,21 @@ globalThis.__trofyCollection = {
       pending.memories=Array.from({length:cursor?2:12},(_,i)=>({id:game+"-"+(cursor?"next-"+i:i===0?"one":i===1?"two":i),gameId:game,title:i===1?"Local clip":"Local photo",date:"2026-10-16T09:00:00Z",kind:i===1?"video":"image"}));
       pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"next";
     }
-    due = Date.now() + (__case === "slow-media" || __case === "gallery-window" ? 2500 : 0);
+    if(__case==="gallery-atomic"){
+      if(game==="PPSA00001"){
+        pending.memories=Array.from({length:cursor?5:10},(_,i)=>({id:game+"-"+(cursor?"p2-"+i:"p1-"+i),gameId:game,title:i===0?"Clip":"Photo",date:"2026-10-16T09:00:00Z",kind:i===0?"video":"image"}));
+        pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"p2";
+      }else{
+        pending.memories=[
+          {id:game+"-a",gameId:game,title:"Photo A",date:"2026-10-16T09:00:00Z",kind:"image"},
+          {id:game+"-b",gameId:game,title:"Photo B",date:"2026-10-16T09:00:00Z",kind:"image"},
+          {id:game+"-c",gameId:game,title:"Clip C",date:"2026-10-16T09:00:00Z",kind:"video"},
+        ];
+        pending.mediaMore=false;pending.mediaCursor="";
+        pending.mediaTotal=3;pending.mediaPhotos=2;pending.mediaVideos=1;pending.mediaCountsComplete=true;
+      }
+    }
+    due = Date.now() + (__case === "slow-media" || __case === "gallery-window" || (__case === "gallery-atomic" && game === "PPSA00001" && cursor === "p2") ? 2500 : 0);
     return true;
   },
   cancel(kind, game, cursor) {
@@ -188,20 +202,25 @@ if (typeof __refreshText === "function") {
 
 if(__case==="gallery-polish"){
   __ps5ReactNative.language="en";
-  __qa.transitions=[];__qa.commands=[];__qa.videos=[];__qa.livePhotos=new Set();
+  __qa.transitions=[];__qa.commands=[];__qa.videos=[];__qa.livePhotos=new Set();__qa.prefetchedPhotos=[];__qa.cachedPhotos=new Set();
   let token=0;
-  const image=(kind,key)=>({source:"pc-"+key,accent:key==="PPSA00001"?0x205daa:0xa06220,width:3840,height:2160,pending:false});
+  const image=(kind,key)=>({source:"pc-"+key,width:3840,height:2160,pending:false});
   __trofyArtwork={
     peek:image,
     warmCovers(ids){__qa.warmed=ids;},
+    prefetch(kind,key){if(kind==="photo"){__qa.prefetchedPhotos.push(key);__qa.cachedPhotos.add(key);}},
+    cancelPrefetch(){},
     retain(kind,key){token++;if(kind==="photo")__qa.livePhotos.add(token);return {...image(kind,key),token};},
     release(id){__qa.livePhotos.delete(id);},poll(){return [];}
   };
   globalThis.__trofyDisplay={
     transition(ms){__qa.transitions.push(ms);},
     photo(key,hud){__qa.photo=key;__qa.hud=hud;},
+    hasPhoto(key){return __qa.cachedPhotos.has(key);},
+    prefetchPhoto(key){__qa.cachedPhotos.add(key);},
     video(key){__qa.videos.push(key);return true;},
     playing(){return true;},
+    progress(){return {positionMs:5000,durationMs:29000,paused:false,playing:true};},
     control(action){if(action==="dismiss"){__qa.photo="";__qa.dismissed=true;}else __qa.commands.push(action);}
   };
 }

@@ -1,35 +1,22 @@
 import {translate} from "./i18n";
 import type {ReactNode} from "react";
-import {View,motion,useFocus} from "@ps5-react/core";
+import {View,useFocus} from "@ps5-react/core";
 import {Box,Label} from "./ui";
 import type {Colors} from "./ui";
-import {useExperience} from "./experience";
 
 export type SelectionRect={x:number;y:number;width:number;height:number};
-// The scene uses 1600 px, while both Motion renderers take 1280-wide offsets.
+// The scene uses 1600 px, while Motion renderers take 1280-wide offsets.
 export const motionOffset=(n:number)=>n*1280/1600;
-const timing={type:"tween",duration:.18,ease:"easeOut"} as const;
 
+// Deterministic 1:1 snap highlight: zero tweening or intermediate frames that
+// could stall halfway between rows or straddle adjacent items on the compositor.
 export function Slide({rect,radius=0,color,border,borderWidth=2,visible=true,layer=0}:{
  rect:SelectionRect;radius?:number;color:string;border?:boolean;borderWidth?:number;visible?:boolean;layer?:number;
 }){
- const {preferences}=useExperience();
  const {x,y,width,height}=rect;
- const position={x:motionOffset(x),y:motionOffset(y)};
- const surface={position:"absolute",left:0,top:0,height,backgroundColor:color,pointerEvents:"none"} as const;
- const cap=Math.min(radius,width/2,height/2);
  if(!visible)return null;
- if(!preferences.motion)return <Box x={x} y={y} w={width} h={height} style={{pointerEvents:"none",zIndex:layer,borderRadius:radius,
+ return <Box x={x} y={y} w={width} h={height} style={{pointerEvents:"none",zIndex:layer,borderRadius:radius,
   ...(border?{borderWidth,borderColor:color}:{backgroundColor:color})}}/>;
- if(border)return <motion.View initial={false} animate={position} transition={timing} style={{...surface,width,borderRadius:radius,backgroundColor:"transparent",borderWidth,borderColor:color,zIndex:layer}}/>;
- // Only the flat middle stretches. Both caps travel independently at their real size.
- const middle=Math.max(0,width-2*cap);
- return <View style={{position:"absolute",left:0,top:0,width:0,height:0,pointerEvents:"none",zIndex:layer}}>
-  {cap>0?<motion.View initial={false} animate={position} transition={timing} style={{...surface,width:2*cap,borderRadius:cap}}/>:null}
-  <motion.View initial={false} animate={{x:motionOffset(x+width/2-50),y:position.y,scaleX:middle/100}}
-   transition={timing} style={{...surface,width:100}}/>
-  {cap>0?<motion.View initial={false} animate={{x:motionOffset(x+width-2*cap),y:position.y}} transition={timing} style={{...surface,width:2*cap,borderRadius:cap}}/>:null}
- </View>;
 }
 
 type Directional={nextFocusLeft?:string;nextFocusRight?:string;nextFocusUp?:string;nextFocusDown?:string};

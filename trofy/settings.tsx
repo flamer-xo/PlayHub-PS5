@@ -12,7 +12,7 @@ import {WebSettings} from "./web-settings";
 import {LanguageFlag} from "./language-flags";
 import {getThemePalette, themeList} from "./themes";
 import {LayoutWireframe} from "./layout-wireframe";
-import {cardRadius, uiLayouts} from "./ui-config";
+import {cardRadius, galleryGridLayouts, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
 const displayVersion=appVersion.replace(/^(\d+\.\d+)\.0$/,"$1");
 const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
@@ -270,7 +270,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
    </Box>
   </Panel>}
   {section==="layout"&&<Panel w={998} h={585} p={p}>
-   <Box x={26} y={20} w={946}>
+   <Box x={26} y={18} w={946}>
     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
      <View>
       <Label translate={false} size={26} bold color={p.ink}>UI Layout</Label>
@@ -280,7 +280,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       <Label translate={false} size={13} bold color={p.accent}>{uiLayouts.find(l=>l.id===preferences.uiLayout)?.name??"Play Hub Classic"}</Label>
      </View>
     </View>
-    <View style={{position:"relative",width:946,height:278,marginTop:14}}>
+    <View style={{position:"relative",width:946,height:224,marginTop:12}}>
      {uiLayouts.map((layout,idx)=>{
       const row=Math.floor(idx/5),col=idx%5;
       const id=`settings-layout-${layout.id}`;
@@ -289,18 +289,18 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       const left=col>0?`settings-layout-${uiLayouts[idx-1].id}`:"settings-layout";
       const rightNav=col<4?`settings-layout-${uiLayouts[idx+1].id}`:id;
       const up=row>0?`settings-layout-${uiLayouts[idx-5].id}`:id;
-      const down=row===0?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":col<3?"settings-shape-rounded":"settings-coverstats-always");
-      return <Box key={layout.id} x={col*191} y={row*140} w={182} h={130}>
+      const down=row===0?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":"settings-playtime-exact");
+      return <Box key={layout.id} x={col*191} y={row*116} w={182} h={108}>
        <Button p={p} focusKey={id} label={layout.name} onPress={()=>{playTone(cue.key);update({uiLayout:layout.id});}}
         nextFocusLeft={left} nextFocusRight={rightNav} nextFocusUp={up} nextFocusDown={down}
         style={{
-         width:182,height:130,padding:8,borderRadius:cardRadius(preferences.cardShape,12),
-         flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:5,
+         width:182,height:108,padding:7,borderRadius:cardRadius(preferences.cardShape,12),
+         flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:4,
          backgroundColor:active?p.accent:chosen?p.soft:p.bg,
          borderWidth:chosen||active?2:1,
          borderColor:active?p.ink:chosen?p.accent:p.line,
         }}>
-        <LayoutWireframe id={layout.id} p={p} active={active} width={162} height={74}/>
+        <LayoutWireframe id={layout.id} p={p} active={active} width={162} height={60}/>
         <View style={{width:162,flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
          <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{layout.shortName}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
@@ -309,7 +309,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       </Box>;
      })}
     </View>
-    <View style={{height:1,backgroundColor:p.line,marginTop:10,marginBottom:12}}/>
+    <View style={{height:1,backgroundColor:p.line,marginTop:8,marginBottom:12}}/>
     <View style={{gap:10}}>
      <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
       <View style={{width:320}}>
@@ -362,10 +362,30 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
          nextFocusLeft={val==="always"?"settings-layout":"settings-coverstats-always"}
          nextFocusRight={val==="always"?"settings-coverstats-focus":key}
          nextFocusUp={val==="always"?"settings-shape-rounded":"settings-shape-sharp"}
-         nextFocusDown={key}
+         nextFocusDown={val==="always"?"settings-gallery-grid-2x2":"settings-gallery-grid-4x3"}
          style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
          <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
+        </Button>;
+       })}
+      </View>
+     </View>
+     <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
+      <View style={{width:320}}>
+       <Label translate={false} size={16} bold color={p.ink}>Gallery Grid Layout</Label>
+       <Label translate={false} size={12} color={p.muted}>Media cards per screen. Applies immediately.</Label>
+      </View>
+      <View style={{flexDirection:"row",gap:8}}>
+       {galleryGridLayouts.map((preset,gi)=>{
+        const key=`settings-gallery-grid-${preset.id}`;
+        const chosen=preferences.galleryGridLayout===preset.id,active=focusedKey===key;
+        return <Button key={preset.id} p={p} focusKey={key} label={`Gallery grid ${preset.label}`} onPress={()=>{playTone(cue.key);update({galleryGridLayout:preset.id});}}
+         nextFocusLeft={gi===0?"settings-layout":`settings-gallery-grid-${galleryGridLayouts[gi-1].id}`}
+         nextFocusRight={gi===galleryGridLayouts.length-1?key:`settings-gallery-grid-${galleryGridLayouts[gi+1].id}`}
+         nextFocusUp={gi<2?"settings-coverstats-always":"settings-coverstats-focus"}
+         nextFocusDown={key}
+         style={{height:42,width:89,paddingLeft:4,paddingRight:4,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:4}}>
+         <Label translate={false} size={13} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{preset.label}</Label>
         </Button>;
        })}
       </View>

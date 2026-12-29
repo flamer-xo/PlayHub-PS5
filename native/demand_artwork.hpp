@@ -1,7 +1,10 @@
 // GPL-3.0-or-later. Render-thread registry; one temporary reader at a time.
 #pragma once
 #include "artwork.hpp"
+#include <vector>
 const trofy::OriginalImage* trofy_active_photo(const std::string& key);
+const trofy::OriginalImage* trofy_cached_photo(const std::string& key);
+std::vector<std::string> trofy_take_ready_photos();
 extern "C" {
 #include "quickjs.h"
 }

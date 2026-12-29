@@ -6,13 +6,19 @@ namespace trofy {
 // Metadata only. Originals use a separate bounded binary stream on demand.
 constexpr std::uint32_t reader_max_bytes = 2 * 1024 * 1024;
 constexpr char reader_ready[]="TFY3";
-constexpr unsigned art_batch_max=8;
+constexpr unsigned art_batch_max=16;
 struct PageWireRequest {std::uint32_t budget_ms,kind;char game[10],cursor[102];};
 static_assert(sizeof(PageWireRequest)==120);
 struct ArtWireRequest {std::uint32_t kind;char key[160];};
 struct ArtWireBatch {std::uint32_t count,budget_ms,pixel_budget,reserved;ArtWireRequest requests[art_batch_max];};
 struct ArtWireImage {std::uint32_t status,width,height,index;};
+struct VideoStreamOpen {std::uint32_t reserved;char key[160];};
+struct VideoStreamRead {std::uint64_t offset;std::uint32_t length,op;};
+struct VideoStreamHeader {std::uint64_t size;std::uint32_t status,length;};
+struct VideoThumbSave {std::uint32_t width,height;char key[160];};
 static_assert(sizeof(ArtWireRequest)==164&&sizeof(ArtWireImage)==16);
+static_assert(sizeof(VideoStreamOpen)==164&&sizeof(VideoStreamRead)==16&&sizeof(VideoStreamHeader)==16);
+static_assert(sizeof(VideoThumbSave)==168);
 struct ReaderFrame { char magic[4]; std::uint32_t profile; std::uint64_t nonce; std::uint32_t amount; std::uint32_t reserved; };
 static_assert(sizeof(ReaderFrame)==24);
 inline bool reader_frame(const ReaderFrame& f,const char* magic,unsigned profile,std::uint64_t nonce,unsigned max) {

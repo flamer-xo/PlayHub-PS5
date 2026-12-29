@@ -1,33 +1,39 @@
 // GPL-3.0-or-later. Render-thread overlays share EGL with the software UI.
-// All textures are in GL memory. QuickJS only receives controls and IDs.
+// All textures live strictly in GL memory. QuickJS only receives controls and IDs.
 #pragma once
-#include "clip_player.hpp"
 #include "boot_timing.hpp"
 #include "demand_artwork.hpp"
 #include "platform/ps5/system.hpp"
+#include "video_player.hpp"
 #include <GL/glcorearb.h>
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 extern "C" {
 extern const unsigned char launch_png[];
 extern const unsigned long launch_png_size;
+int sceUserServiceGetForegroundUser(int*);
 }
+
 namespace trofy {
 class MediaDisplay {
-    static constexpr const char* vertex=R"(#version 410 core
+    static constexpr const char* vertex = R"(#version 410 core
 out vec2 uv;
 void main(){
     vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
     gl_Position=vec4(p*2.-1.,0.,1.);
     uv=vec2(p.x,1.-p.y);
 })";
-    static constexpr const char* fragment=R"(#version 410 core
+    static constexpr const char* fragment = R"(#version 410 core
 in vec2 uv;
 out vec4 color;
-uniform sampler2D imagePlane, chroma;
+uniform sampler2D imagePlane, uPlane, vPlane;
 uniform int mode;
-uniform float seconds,alpha;
-uniform vec2 fit,surface;
-uniform bool hud,fullRange;
+uniform float seconds, alpha;
+uniform vec2 fit, surface;
+uniform bool hud, fullRange, bt709;
 
 vec3 launch(vec3 base){
     vec2 d=(uv-0.5)*vec2(1.77778,1.);
@@ -45,8 +51,6 @@ vec3 launch(vec3 base){
     lit=mix(lit,vec3(.86,.96,1.),(1.-smoothstep(.002,.0034,edge))*(.24+.76*gleam));
     return mix(base,lit,smoothstep(0.,.14,seconds));
 }
-// Four Lanczos-2 taps per axis.
-// At 1:1 the sampler hits the original texel centre exactly.
 vec4 kernel(float f){
     vec4 x=vec4(1.+f,f,1.-f,2.-f)*3.14159265;
     x=max(x,vec4(.00001));
@@ -66,199 +70,340 @@ vec3 photo(vec2 p){
 }
 void main(){
     if(mode==0){color=vec4(launch(texture(imagePlane,uv).bgr),alpha);return;}
-    if(mode==1){color=vec4(texture(imagePlane,uv).bgr,alpha);return;}
-    if(mode==4){color=vec4(texture(imagePlane,vec2(uv.x,1.-uv.y)).rgb,alpha);return;}
-    if(hud&&(uv.y<.1||uv.y>790./900.))discard;
+    // Leave exact logical HUD safe bars (top 92px, bottom 116px on 1600x900) visible over media.
+    if(hud&&(uv.y<92./900.||uv.y>784./900.))discard;
     vec2 p=(uv-.5)/fit+.5;
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p),1.);return;}
+    // mode==5: 3-plane YUV420P GPU conversion (zero CPU scaling bottleneck).
     float y=texture(imagePlane,p).r;
-    vec2 c=texture(chroma,p).rg-vec2(128./255.);
-    if(!fullRange){y=(y-16./255.)*(255./219.);c*=255./224.;}
-    color=vec4(y+1.5748*c.y,y-.187324*c.x-.468124*c.y,y+1.8556*c.x,1.);
+    float u=texture(uPlane,p).r-128./255.;
+    float v=texture(vPlane,p).r-128./255.;
+    if(!fullRange){y=(y-16./255.)*(255./219.);u*=255./224.;v*=255./224.;}
+    if(bt709){
+        color=vec4(y+1.5748*v, y-0.187324*u-0.468124*v, y+1.8556*u, 1.);
+    }else{
+        color=vec4(y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u, 1.);
+    }
 })";
-    GLuint program=0,vao=0,launch=0,previous=0,photo=0,luma=0,chroma=0;
-    int width=0,height=0;
-    unsigned mediaW=0,mediaH=0;
-    bool hud=true,fullRange=false,slide=false;
-    std::int64_t transitionStart=0;
-    int duration=0;
-    std::string photoKey;
-    ClipPlayer player;
-    BootTiming boot;
-    static inline MediaDisplay* instance=nullptr;
-    static auto now(){return hui::sys::monotonic_us();}
-    static void drop(GLuint& texture){
-        if(texture)glDeleteTextures(1,&texture);
-        texture=0;
+
+    struct CachedTexture {
+        std::string key;
+        GLuint texture = 0;
+        unsigned width = 0;
+        unsigned height = 0;
+        std::uint64_t touched = 0;
+    };
+    static constexpr std::size_t kMaxCachedPhotos = 4;
+
+    GLuint program_ = 0, vao_ = 0, launch_ = 0;
+    GLuint y_tex_ = 0, u_tex_ = 0, v_tex_ = 0;
+    std::vector<CachedTexture> photo_cache_;
+    std::uint64_t cache_tick_ = 0;
+
+    int width_ = 0, height_ = 0;
+    unsigned mediaW_ = 0, mediaH_ = 0;
+    bool hud_ = true, fullRange_ = false, bt709_ = true;
+    std::string activePhotoKey_;
+    GLuint activePhotoTex_ = 0;
+
+    NativeVideoPlayer player_;
+    BootTiming boot_;
+    static inline MediaDisplay* instance_ = nullptr;
+
+    static auto now() { return hui::sys::monotonic_us(); }
+    static void drop(GLuint& texture) {
+        if (texture) glDeleteTextures(1, &texture);
+        texture = 0;
     }
-    static void bind(GLuint& texture){
-        if(texture){glBindTexture(GL_TEXTURE_2D,texture);return;}
-        glGenTextures(1,&texture);
-        glBindTexture(GL_TEXTURE_2D,texture);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    static void bind(GLuint& texture) {
+        if (texture) { glBindTexture(GL_TEXTURE_2D, texture); return; }
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
-    static void upload(GLuint& texture,const void* data,int w,int h,GLenum format=GL_RGBA,GLenum storage=GL_RGBA8){
+    static void upload(GLuint& texture, const void* data, int w, int h, GLenum format = GL_RGBA, GLenum storage = GL_RGBA8) {
         bind(texture);
-        // The UI presenter leaves its damage rectangle stride in unpack state.
-        if(format==GL_RGBA)glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
-        glTexImage2D(GL_TEXTURE_2D,0,storage,w,h,0,format,GL_UNSIGNED_BYTE,data);
+        if (format == GL_RGBA) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, storage, w, h, 0, format, GL_UNSIGNED_BYTE, data);
     }
-    GLint uniform(const char* name){return glGetUniformLocation(program,name);}
-    void paint(GLuint texture,int mode,float opacity,float seconds=0){
-        if(!texture||!program)return;
-        glViewport(0,0,width,height);
-        glDisable(GL_DEPTH_TEST);glDisable(GL_SCISSOR_TEST);
-        glEnable(GL_BLEND);glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        glUseProgram(program);glBindVertexArray(vao);
-        glUniform1i(uniform("imagePlane"),0);glUniform1i(uniform("chroma"),1);
-        glUniform1i(uniform("mode"),mode);glUniform1f(uniform("alpha"),opacity);
-        glUniform1f(uniform("seconds"),seconds);
-        glUniform1i(uniform("hud"),hud);glUniform1i(uniform("fullRange"),fullRange);
-        float ratio=mediaH?float(mediaW)*height/(float(mediaH)*width):1;
-        glUniform2f(uniform("surface"),width,height);
-        glUniform2f(uniform("fit"),std::min(1.f,ratio),std::min(1.f,1.f/ratio));
-        glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,chroma);
-        glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,texture);
-        glDrawArrays(GL_TRIANGLES,0,3);
+
+    CachedTexture* findCached(const std::string& key) {
+        for (auto& entry : photo_cache_) {
+            if (entry.key == key && entry.texture) {
+                entry.touched = ++cache_tick_;
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    CachedTexture* uploadToPhotoCache(const std::string& key, const trofy::OriginalImage& image) {
+        if (key.empty() || image.argb.empty() || !image.width || !image.height) return nullptr;
+        if (auto* existing = findCached(key)) return existing;
+        while (photo_cache_.size() >= kMaxCachedPhotos) {
+            auto oldest = std::min_element(photo_cache_.begin(), photo_cache_.end(),
+                [](const CachedTexture& a, const CachedTexture& b) { return a.touched < b.touched; });
+            if (oldest == photo_cache_.end()) break;
+            if (activePhotoTex_ == oldest->texture) { activePhotoTex_ = 0; activePhotoKey_.clear(); }
+            drop(oldest->texture);
+            photo_cache_.erase(oldest);
+        }
+        CachedTexture entry;
+        entry.key = key;
+        entry.width = image.width;
+        entry.height = image.height;
+        entry.touched = ++cache_tick_;
+        glActiveTexture(GL_TEXTURE0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        upload(entry.texture, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
+        photo_cache_.push_back(std::move(entry));
+        return &photo_cache_.back();
+    }
+
+    void preuploadReadyPhotos() {
+        auto keys = trofy_take_ready_photos();
+        for (const auto& key : keys) {
+            if (findCached(key)) continue;
+            if (const auto* img = trofy_cached_photo(key)) {
+                (void)uploadToPhotoCache(key, *img);
+            }
+        }
+    }
+
+    void clearPhotoCache() {
+        for (auto& entry : photo_cache_) drop(entry.texture);
+        photo_cache_.clear();
+        activePhotoTex_ = 0;
+        activePhotoKey_.clear();
+    }
+
+    GLint uniform(const char* name) { return glGetUniformLocation(program_, name); }
+
+    void paint(GLuint texture, int mode, float opacity, float seconds = 0) {
+        if (!texture || !program_) return;
+        glViewport(0, 0, width_, height_);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(program_);
+        glBindVertexArray(vao_);
+        glUniform1i(uniform("imagePlane"), 0);
+        glUniform1i(uniform("uPlane"), 1);
+        glUniform1i(uniform("vPlane"), 2);
+        glUniform1i(uniform("mode"), mode);
+        glUniform1f(uniform("alpha"), opacity);
+        glUniform1f(uniform("seconds"), seconds);
+        glUniform1i(uniform("hud"), hud_);
+        glUniform1i(uniform("fullRange"), fullRange_);
+        glUniform1i(uniform("bt709"), bt709_);
+        const float ratio = mediaH_ ? float(mediaW_) * height_ / (float(mediaH_) * width_) : 1.f;
+        glUniform2f(uniform("surface"), float(width_), float(height_));
+        glUniform2f(uniform("fit"), std::min(1.f, ratio), std::min(1.f, 1.f / ratio));
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, v_tex_);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, u_tex_);
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_BLEND);
     }
-    void paintScreen(){
-        GLuint ui=0;
-        upload(ui,er_software_framebuffer(),PS5_REACT_WIDTH,PS5_REACT_HEIGHT);
-        paint(ui,1,1);
-        drop(ui);
+
+    void showPhoto(const std::string& key, bool showHud) {
+        hud_ = showHud;
+        if (key.empty()) {
+            activePhotoKey_.clear();
+            activePhotoTex_ = 0;
+            return;
+        }
+        if (key == activePhotoKey_ && activePhotoTex_) return;
+        // Frame-1 instant 4K hit from bounded GL texture LRU cache.
+        if (auto* cached = findCached(key)) {
+            activePhotoKey_ = cached->key;
+            activePhotoTex_ = cached->texture;
+            mediaW_ = cached->width;
+            mediaH_ = cached->height;
+            return;
+        }
+        const auto* img = trofy_cached_photo(key);
+        if (!img) img = trofy_active_photo(key);
+        if (!img) return;
+        if (auto* uploaded = uploadToPhotoCache(key, *img)) {
+            activePhotoKey_ = uploaded->key;
+            activePhotoTex_ = uploaded->texture;
+            mediaW_ = uploaded->width;
+            mediaH_ = uploaded->height;
+        }
     }
-    void snapshot(int ms){
-        if(launch||!program)return;
-        slide=ms>220&&photo;
+
+    void videoFrame() {
+        YuvFrame frame;
+        if (!player_.next_frame(frame)) return;
+        const int cw = frame.width / 2, ch = frame.height / 2;
+        if (static_cast<int>(mediaW_) != frame.width || static_cast<int>(mediaH_) != frame.height) {
+            drop(y_tex_); drop(u_tex_); drop(v_tex_);
+        }
+        fullRange_ = frame.full_range;
+        bt709_ = frame.bt709;
+        mediaW_ = static_cast<unsigned>(frame.width);
+        mediaH_ = static_cast<unsigned>(frame.height);
+
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glActiveTexture(GL_TEXTURE0);
-        if(slide){
-            paintScreen();
-            // Repaint into the current back buffer, then keep only the
-            // composited frame. The viewer may release its original now.
-            paint(photo,2,1);
-            bind(previous);
-            glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,0,0,width,height,0);
-        }else upload(previous,er_software_framebuffer(),PS5_REACT_WIDTH,PS5_REACT_HEIGHT);
-        transitionStart=now();duration=std::clamp(ms,100,400)*1000;
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_y);
+        if (!y_tex_) upload(y_tex_, frame.y.data(), frame.width, frame.height, GL_RED, GL_R8);
+        else { bind(y_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GL_RED, GL_UNSIGNED_BYTE, frame.y.data()); }
+
+        glActiveTexture(GL_TEXTURE1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_uv);
+        if (!u_tex_) upload(u_tex_, frame.u.data(), cw, ch, GL_RED, GL_R8);
+        else { bind(u_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, GL_UNSIGNED_BYTE, frame.u.data()); }
+
+        glActiveTexture(GL_TEXTURE2);
+        if (!v_tex_) upload(v_tex_, frame.v.data(), cw, ch, GL_RED, GL_R8);
+        else { bind(v_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, GL_UNSIGNED_BYTE, frame.v.data()); }
+
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
-    void showPhoto(const std::string& key,bool showHud){
-        hud=showHud;
-        if(key==photoKey)return;
-        drop(photo);photoKey.clear();
-        if(key.empty())return;
-        auto image=trofy_active_photo(key);
-        if(!image)return;
-        photoKey=key;mediaW=image->width;mediaH=image->height;
-        glActiveTexture(GL_TEXTURE0);
-        upload(photo,image->argb.data(),mediaW,mediaH);
-        if(slide)transitionStart=now();
+
+    void stopVideo() {
+        player_.shutdown();
+        drop(y_tex_); drop(u_tex_); drop(v_tex_);
     }
-    void videoFrame(std::int64_t clock){
-        ClipPlayer::VideoFrame frame{};
-        if(!player.next(frame,clock))return;
-        if(mediaW!=frame.width||mediaH!=frame.height){drop(luma);drop(chroma);}
-        fullRange=frame.fullRange;mediaW=frame.width;mediaH=frame.height;
-        glActiveTexture(GL_TEXTURE0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,frame.pitch);
-        if(!luma)upload(luma,frame.data,mediaW,mediaH,GL_RED,GL_R8);
-        else{bind(luma);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mediaW,mediaH,GL_RED,GL_UNSIGNED_BYTE,frame.data);}
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,frame.pitch/2);
-        auto uv=frame.data+frame.pitch*frame.height;
-        if(!chroma)upload(chroma,uv,mediaW/2,mediaH/2,GL_RG,GL_RG8);
-        else{bind(chroma);glTexSubImage2D(GL_TEXTURE_2D,0,0,0,mediaW/2,mediaH/2,GL_RG,GL_UNSIGNED_BYTE,uv);}
-        glPixelStorei(GL_UNPACK_ROW_LENGTH,0);glPixelStorei(GL_UNPACK_ALIGNMENT,4);
+
+    static std::string argument(JSContext* ctx, JSValueConst value) {
+        std::size_t size = 0;
+        auto str = JS_ToCStringLen(ctx, &size, value);
+        std::string result = str && size < 160 ? std::string(str, size) : "";
+        JS_FreeCString(ctx, str);
+        return result;
     }
-    void stopVideo(){player.shutdown();drop(luma);drop(chroma);}
-    static std::string argument(JSContext* ctx,JSValueConst value){
-        std::size_t size=0;
-        auto str=JS_ToCStringLen(ctx,&size,value);
-        std::string result=str&&size<160?std::string(str,size):"";
-        JS_FreeCString(ctx,str);return result;
-    }
-    static JSValue call(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv,int action){
-        if(!instance)return JS_UNDEFINED;
-        auto& self=*instance;
-        if(action==4)return JS_NewBool(ctx,self.player.running());
-        if(argc<1)return JS_UNDEFINED;
-        if(action==0){
-            int ms=0;
-            if(!JS_ToInt32(ctx,&ms,argv[0]))self.snapshot(ms);
-        }else{
-            auto value=argument(ctx,argv[0]);
-            if(action==1&&argc==2){
-                self.showPhoto(value,JS_ToBool(ctx,argv[1]));
+
+    static JSValue call(JSContext* ctx, JSValueConst, int argc, JSValueConst* argv, int action) {
+        if (!instance_) return JS_UNDEFINED;
+        auto& self = *instance_;
+        if (action == 4) return JS_NewBool(ctx, self.player_.running());
+        if (action == 7) {
+            auto info = self.player_.progress();
+            auto obj = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, obj, "positionMs", JS_NewInt64(ctx, info.position_ms));
+            JS_SetPropertyStr(ctx, obj, "durationMs", JS_NewInt64(ctx, info.duration_ms));
+            JS_SetPropertyStr(ctx, obj, "paused", JS_NewBool(ctx, info.paused));
+            JS_SetPropertyStr(ctx, obj, "playing", JS_NewBool(ctx, info.playing));
+            if (!info.error.empty()) JS_SetPropertyStr(ctx, obj, "error", JS_NewString(ctx, info.error.c_str()));
+            return obj;
+        }
+        if (argc < 1) return JS_UNDEFINED;
+        // Post-boot transition() is intentionally a deterministic no-op (zero mid-shift fade).
+        if (action == 0) return JS_UNDEFINED;
+        auto value = argument(ctx, argv[0]);
+        if (action == 1 && argc == 2) {
+            self.showPhoto(value, JS_ToBool(ctx, argv[1]));
+            return JS_UNDEFINED;
+        }
+        if (action == 2) {
+            self.stopVideo();
+            self.activePhotoKey_.clear();
+            self.activePhotoTex_ = 0;
+            int user = -1;
+            const unsigned profile = (!sceUserServiceGetForegroundUser(&user) && user >= 0) ? static_cast<unsigned>(user) : 0u;
+            return JS_NewBool(ctx, self.player_.open(profile, value));
+        }
+        if (action == 3) {
+            if (value == "dismiss") {
+                self.stopVideo();
+                self.showPhoto("", false);
+            } else if (value == "stop") {
+                self.stopVideo();
+            } else {
+                self.player_.command(value);
             }
-            if(action==2){self.stopVideo();return JS_NewBool(ctx,self.player.open(value,now()));}
-            if(action==3){
-                if(value=="dismiss"){
-                    self.stopVideo();self.showPhoto("",false);drop(self.previous);self.slide=false;
-                }else if(value=="stop")self.stopVideo();
-                else self.player.command(value,now());
+            return JS_UNDEFINED;
+        }
+        if (action == 5) {
+            return JS_NewBool(ctx, self.findCached(value) != nullptr);
+        }
+        if (action == 6) {
+            if (!self.findCached(value)) {
+                if (const auto* img = trofy_cached_photo(value)) {
+                    (void)self.uploadToPhotoCache(value, *img);
+                }
             }
+            return JS_UNDEFINED;
         }
         return JS_UNDEFINED;
     }
+
 public:
-    bool init(int w,int h){
-        width=w;height=h;instance=this;
-        program=glCreateProgram();
-        for(bool isVertex:{true,false}){
-            GLuint shader=glCreateShader(isVertex?GL_VERTEX_SHADER:GL_FRAGMENT_SHADER);
-            const char* code=isVertex?vertex:fragment;
-            glShaderSource(shader,1,&code,nullptr);glCompileShader(shader);
-            glAttachShader(program,shader);glDeleteShader(shader);
+    bool init(int w, int h) {
+        width_ = w;
+        height_ = h;
+        instance_ = this;
+        program_ = glCreateProgram();
+        for (bool isVertex : {true, false}) {
+            GLuint shader = glCreateShader(isVertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
+            const char* code = isVertex ? vertex : fragment;
+            glShaderSource(shader, 1, &code, nullptr);
+            glCompileShader(shader);
+            glAttachShader(program_, shader);
+            glDeleteShader(shader);
         }
-        glLinkProgram(program);
-        GLint linked=0;glGetProgramiv(program,GL_LINK_STATUS,&linked);
-        if(!linked)return false;
-        glGenVertexArrays(1,&vao);
+        glLinkProgram(program_);
+        GLint linked = 0;
+        glGetProgramiv(program_, GL_LINK_STATUS, &linked);
+        if (!linked) return false;
+        glGenVertexArrays(1, &vao_);
         OriginalImage image;
-        if(!original_raster({launch_png,launch_png+launch_png_size},image))return false;
+        if (!original_raster({launch_png, launch_png + launch_png_size}, image)) return false;
         glActiveTexture(GL_TEXTURE0);
-        upload(launch,image.argb.data(),image.width,image.height);
-        boot.start=now();
-        paint(launch,0,1,0);
-        return glGetError()==GL_NO_ERROR;
+        upload(launch_, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
+        boot_.start = now();
+        paint(launch_, 0, 1, 0);
+        return glGetError() == GL_NO_ERROR;
     }
-    static void install(JSContext* ctx){
-        auto global=JS_GetGlobalObject(ctx);
-        auto api=JS_NewObject(ctx);
-        const char* names[]={"transition","photo","video","control","playing"};
-        for(int i=0;i<5;i++)JS_SetPropertyStr(ctx,api,names[i],JS_NewCFunctionMagic(ctx,call,names[i],i==1?2:i==4?0:1,JS_CFUNC_generic_magic,i));
-        JS_SetPropertyStr(ctx,global,"__trofyDisplay",api);JS_FreeValue(ctx,global);
+
+    static void install(JSContext* ctx) {
+        auto global = JS_GetGlobalObject(ctx);
+        auto api = JS_NewObject(ctx);
+        const char* names[] = {"transition", "photo", "video", "control", "playing", "hasPhoto", "prefetchPhoto", "progress"};
+        const int arities[] = {1, 2, 1, 1, 0, 1, 1, 0};
+        for (int i = 0; i < 8; i++)
+            JS_SetPropertyStr(ctx, api, names[i], JS_NewCFunctionMagic(ctx, call, names[i], arities[i], JS_CFUNC_generic_magic, i));
+        JS_SetPropertyStr(ctx, global, "__trofyDisplay", api);
+        JS_FreeValue(ctx, global);
     }
-    void animateBoot(){
-        paint(launch,0,1,float(now()-boot.start)/1000000);
+
+    void animateBoot() {
+        paint(launch_, 0, 1, float(now() - boot_.start) / 1000000.f);
     }
-    void draw(bool ready){
-        auto clock=now();
-        if(launch){
-            auto opacity=boot.opacity(clock,ready);
-            if(opacity>0)paint(launch,0,opacity,float(clock-boot.start)/1000000);
-            else drop(launch);
+
+    void draw(bool ready) {
+        const auto clock = now();
+        if (launch_) {
+            const auto opacity = boot_.opacity(clock, ready);
+            if (opacity > 0) paint(launch_, 0, opacity, float(clock - boot_.start) / 1000000.f);
+            else drop(launch_);
             return;
         }
-        if(player.running())videoFrame(clock);
-        if(player.running()&&luma)paint(luma,3,1);
-        else if(photo)paint(photo,2,1);
-        if(previous){
-            auto elapsed=clock-transitionStart;
-            float t=slide&&!photo&&elapsed<1200000?0:std::clamp(float(elapsed)/duration,0.f,1.f);
-            if(t<1)paint(previous,slide?4:1,1-t*t*(3-2*t));
-            else{drop(previous);slide=false;}
-        }
+        preuploadReadyPhotos();
+        if (player_.running()) videoFrame();
+        if (player_.running() && y_tex_) paint(y_tex_, 5, 1);
+        else if (activePhotoTex_) paint(activePhotoTex_, 2, 1);
     }
-    void release(){
-        stopVideo();drop(photo);drop(previous);drop(launch);
-        if(program)glDeleteProgram(program);
-        if(vao)glDeleteVertexArrays(1,&vao);
-        instance=nullptr;
+
+    void release() {
+        stopVideo();
+        clearPhotoCache();
+        drop(launch_);
+        if (program_) glDeleteProgram(program_);
+        if (vao_) glDeleteVertexArrays(1, &vao_);
+        program_ = 0;
+        vao_ = 0;
+        instance_ = nullptr;
     }
 };
 }

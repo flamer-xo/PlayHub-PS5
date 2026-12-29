@@ -37,7 +37,7 @@ prefix = (ROOT / 'tests/ui-runtime-fixtures.js').read_text(encoding='utf-8')
 footer = (ROOT / 'tests/ui-runtime-assertions.js').read_text(encoding='utf-8')
 source = bundle.read_text(encoding='utf-8')
 reports = []
-for scenario in ('media', 'slow-media', 'media-error', 'startup-timeout', 'catalog500', 'render-error', 'settings', 'web-settings', 'update-ui', 'hero-cache', 'carousel', 'session-store', 'persistent-settings', 'hide-game', 'warm-cache', 'navigation', 'feedback', 'gallery', 'trophy-controls', 'search-keyboard', 'nav-sound', 'photo-controls', 'image-reuse', 'startup-visuals', 'startup-art-timeout', 'photo-shortcut', 'photo-memory', 'photo-pending', 'gallery-empty', 'memory-diagnostics', 'locale-en', 'locale-es', 'locale-fr', 'locale-missing', 'trophy-detail', 'gallery-window', 'gallery-polish'):
+for scenario in ('media', 'slow-media', 'media-error', 'startup-timeout', 'catalog500', 'render-error', 'settings', 'web-settings', 'update-ui', 'hero-cache', 'carousel', 'session-store', 'persistent-settings', 'hide-game', 'warm-cache', 'navigation', 'feedback', 'gallery', 'gallery-atomic', 'trophy-controls', 'search-keyboard', 'nav-sound', 'photo-controls', 'image-reuse', 'startup-visuals', 'startup-art-timeout', 'photo-shortcut', 'photo-memory', 'photo-pending', 'gallery-empty', 'memory-diagnostics', 'locale-en', 'locale-es', 'locale-fr', 'locale-missing', 'trophy-detail', 'gallery-window', 'gallery-polish'):
     test = out / ('case-' + scenario + '.js')
     test.write_text('globalThis.__case=' + json.dumps(scenario) + ';\n' + prefix + '\n' + source + '\n' + footer, encoding='utf-8')
     run = subprocess.run([str(out / 'trofy-ui-runtime'), str(test)], capture_output=True, text=True, timeout=120)
