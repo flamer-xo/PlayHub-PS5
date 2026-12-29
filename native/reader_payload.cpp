@@ -178,9 +178,7 @@ int main(int argc,char** argv){
         if(!hdr.width||!hdr.height||hdr.width>trofy::thumb_cache_max_w||hdr.height>trofy::thumb_cache_max_h
            ||request.amount!=sizeof hdr+expected_bytes)return 1;
         std::string key=hdr.key;
-        if(key.empty()||key.size()>=160||!key.starts_with("video/")||key.find("..")!=std::string::npos||key.find("//")!=std::string::npos
-           ||key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")!=std::string::npos
-           ||(!key.ends_with(".webm")&&!key.ends_with(".WEBM")&&!key.ends_with(".mp4")&&!key.ends_with(".MP4")))return 1;
+        if(!trofy::valid_video_stream_key(key.data(),key.size()))return 1;
         trofy::OriginalImage image;
         image.width=hdr.width;image.height=hdr.height;image.opaque=true;
         image.argb.resize(static_cast<size_t>(hdr.width)*hdr.height);
@@ -201,6 +199,7 @@ int main(int argc,char** argv){
 #endif
     std::atomic<bool> canceled{false};
     if(!memcmp(request.magic,"TFV1",4)){
+        static_assert(sizeof(off_t)>=8,"64-bit off_t required for 2GB+ video clips");
         trofy::VideoStreamOpen open_req{};
         if(request.amount!=sizeof open_req)return 1;
         auto q=reinterpret_cast<unsigned char*>(&open_req);size_t amount=sizeof open_req;
@@ -208,14 +207,16 @@ int main(int argc,char** argv){
             auto n=read(STDIN_FILENO,q,amount);if(n<=0)return 1;q+=n;amount-=n;}
         if(amount||!memchr(open_req.key,0,sizeof open_req.key))return 1;
         std::string key=open_req.key;
-        auto reject=[&](unsigned status){trofy::VideoStreamHeader h{0,status,0};(void)send(&h,sizeof h);return 0;};
-        if(key.empty()||key.size()>=160||!key.starts_with("video/")||key.find("..")!=std::string::npos||key.find("//")!=std::string::npos
-           ||key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")!=std::string::npos)return reject(1);
-        if(!key.ends_with(".webm")&&!key.ends_with(".WEBM")&&!key.ends_with(".mp4")&&!key.ends_with(".MP4"))return reject(1);
+        auto reject=[&](unsigned status,unsigned detail){trofy::VideoStreamHeader h{0,status,detail};(void)send(&h,sizeof h);return 0;};
+        if(!trofy::valid_video_stream_key(key.data(),key.size()))return reject(1,static_cast<unsigned>(key.size()));
         const std::string full=roots.media+"/"+key;
+        errno=0;
         int fd=open(full.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if(fd<0)return reject(2,static_cast<unsigned>(errno));
         struct stat st{};
-        if(fd<0||fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size<=0){if(fd>=0)close(fd);return reject(2);}
+        errno=0;
+        if(fstat(fd,&st)||!S_ISREG(st.st_mode)){const unsigned err=static_cast<unsigned>(errno);close(fd);return reject(3,err);}
+        if(st.st_size<=0){close(fd);return reject(4,0);}
         const std::uint64_t fsize=static_cast<std::uint64_t>(st.st_size);
         trofy::VideoStreamHeader ready_hdr{fsize,0,0};
         if(!send(&ready_hdr,sizeof ready_hdr)){close(fd);return 1;}
@@ -225,14 +226,32 @@ int main(int argc,char** argv){
             if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile)break;
             trofy::VideoStreamRead cmd{};
             auto cp=reinterpret_cast<unsigned char*>(&cmd);size_t left_cmd=sizeof cmd;
-            while(left_cmd){pollfd pfd{STDIN_FILENO,POLLIN,0};int pr=poll(&pfd,1,200);if(pr<0)break;if(pr==0){if(!trofy_payload_connected())break;continue;}
-                auto n=read(STDIN_FILENO,cp,left_cmd);if(n<=0)break;cp+=n;left_cmd-=n;}
+            while(left_cmd){
+                pollfd pfd{STDIN_FILENO,POLLIN,0};
+                int pr=poll(&pfd,1,200);
+                if(pr<0){if(errno==EINTR)continue;break;}
+                if(pr==0){
+                    if(!trofy_payload_connected())break;
+                    if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile){left_cmd=1;break;}
+                    alarm(15); // Keep session alive during long pauses while client socket remains connected.
+                    continue;
+                }
+                auto n=read(STDIN_FILENO,cp,left_cmd);
+                if(n<0&&errno==EINTR)continue;
+                if(n<=0)break;
+                cp+=n;left_cmd-=n;
+            }
             if(left_cmd||cmd.op==0)break;
             if(cmd.op!=1||cmd.offset>=fsize){trofy::VideoStreamHeader eof{fsize,1,0};if(!send(&eof,sizeof eof))break;continue;}
             const std::size_t want=static_cast<std::size_t>(std::min<std::uint64_t>(std::min<std::uint32_t>(cmd.length,512*1024),fsize-cmd.offset));
-            if(lseek(fd,static_cast<off_t>(cmd.offset),SEEK_SET)<0){trofy::VideoStreamHeader err{fsize,2,0};if(!send(&err,sizeof err))break;continue;}
+            if(lseek(fd,static_cast<off_t>(cmd.offset),SEEK_SET)<0){trofy::VideoStreamHeader err{fsize,2,static_cast<unsigned>(errno)};if(!send(&err,sizeof err))break;continue;}
             std::size_t got=0;
-            while(got<want){auto n=read(fd,buf.data()+got,want-got);if(n<=0)break;got+=static_cast<std::size_t>(n);}
+            while(got<want){
+                auto n=read(fd,buf.data()+got,want-got);
+                if(n<0&&errno==EINTR)continue;
+                if(n<=0)break;
+                got+=static_cast<std::size_t>(n);
+            }
             trofy::VideoStreamHeader hdr{fsize,got?0u:1u,static_cast<std::uint32_t>(got)};
             if(!send(&hdr,sizeof hdr)||(got&&!send(buf.data(),got)))break;
         }

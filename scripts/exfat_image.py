@@ -337,7 +337,7 @@ def build_image(source: Path, output: Path) -> dict:
     allocation = sum((math.ceil(n.size/CLUSTER_BYTES)*CLUSTER_BYTES if not n.directory else
                       math.ceil((sum(entry_bytes(c.path.name) for c in n.children)+128)/CLUSTER_BYTES)*CLUSTER_BYTES)
                      for n in nodes(tree))
-    image_size = math.ceil((allocation+max(32*1024*1024, allocation//8))/(64*1024*1024))*(64*1024*1024)
+    image_size = max(128*1024*1024, math.ceil((allocation+max(64*1024*1024, allocation//4))/(64*1024*1024))*(64*1024*1024))
     title = json.loads((source/'sce_sys/param.json').read_text())['titleId']
     if len(title.encode('utf-16le')) > 22:
         raise ValueError('Title ID is too long for the image label')

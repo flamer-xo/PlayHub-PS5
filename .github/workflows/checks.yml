@@ -48,7 +48,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci --no-audit --no-fund
-      - run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18 lld-18 cmake ninja-build zlib1g-dev zstd exfatprogs
+      - run: sudo apt-get update && sudo apt-get install -y clang-18 llvm-18 lld-18 cmake ninja-build zlib1g-dev zstd exfatprogs nasm ffmpeg libavcodec-dev libavformat-dev libswresample-dev libswscale-dev libavutil-dev
       - run: python3 scripts/bootstrap-framework.py
         env:
           GH_TOKEN: ${{ github.token }}

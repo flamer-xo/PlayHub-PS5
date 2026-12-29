@@ -107,9 +107,6 @@ struct tm* gmtime_r(const time_t* timer, struct tm* output) {
     pthread_mutex_unlock(&trofy_gmtime_mutex);
     return result ? output : NULL;
 }
-// FFmpeg 7.1.1 h2645_sei.c references ff_aom_uninit_film_grain_params unconditionally
-// even when AV1/AFGS1 film grain decoding is disabled.
-void ff_aom_uninit_film_grain_params(void* fg) { (void)fg; }
 // FFmpeg 7.1.1 libavutil/random_seed.c calls arc4random_buf on FreeBSD targets.
 // eboot.bin only decodes local video/audio (no crypto) and forbids importing arc4random_buf.
 __attribute__((visibility("hidden"))) void arc4random_buf(void* buf, size_t len) {

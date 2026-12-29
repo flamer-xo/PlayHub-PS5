@@ -446,9 +446,7 @@ void* work(void*){
             for(auto& reply:loaded){
 #ifdef TROFY_HAVE_FFMPEG
                 if(!canceled.load()&&same_profile()&&reply.image.argb.empty()&&reply.request.kind=="mediaThumb"
-                   &&reply.request.key.starts_with("video/")
-                   &&(reply.request.key.ends_with(".webm")||reply.request.key.ends_with(".WEBM")
-                      ||reply.request.key.ends_with(".mp4")||reply.request.key.ends_with(".MP4"))){
+                   &&trofy::valid_video_stream_key(reply.request.key.data(),reply.request.key.size())){
                     trofy::VideoStreamClient client;
                     if(client.open(profile,reply.request.key,canceled)){
                         struct StreamCtx{trofy::VideoStreamClient* client;std::atomic<bool>* canceled;} sctx{&client,&canceled};

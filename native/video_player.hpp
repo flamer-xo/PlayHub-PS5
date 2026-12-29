@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -20,10 +21,12 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/error.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixfmt.h>
 #include <libswresample/swresample.h>
+#include <libswscale/swscale.h>
 }
 #endif
 
@@ -41,14 +44,19 @@ void trofy_clip_audio(bool active);
 
 namespace trofy {
 
+// colorspace: 0=BT.601, 1=BT.709, 2=BT.2020 NCL
+// transfer:   0=SDR (BT.709/sRGB), 1=PQ (SMPTE ST 2084), 2=HLG (ARIB STD-B67)
 struct YuvFrame {
     std::vector<unsigned char> y;
     std::vector<unsigned char> u;
     std::vector<unsigned char> v;
     int width = 0;
     int height = 0;
-    int stride_y = 0;
-    int stride_uv = 0;
+    int stride_y = 0;   // in pixels (for GL_UNPACK_ROW_LENGTH)
+    int stride_uv = 0;  // in pixels (for GL_UNPACK_ROW_LENGTH)
+    int bit_depth = 8;  // 8, 10, or 12
+    int colorspace = 1; // 0=BT.601, 1=BT.709, 2=BT.2020
+    int transfer = 0;   // 0=SDR, 1=PQ, 2=HLG
     int64_t pts_ms = 0;
     bool full_range = false;
     bool bt709 = true;
@@ -62,6 +70,19 @@ struct VideoProgress {
     std::string error;
 };
 
+struct VideoDiagnostics {
+    int64_t decoded_video_frames = 0;
+    int64_t decoded_audio_samples = 0;
+    int width = 0;
+    int height = 0;
+    int bit_depth = 0;
+    int colorspace = 0;
+    int transfer = 0;
+    std::string video_codec;
+    std::string audio_codec;
+    std::string error;
+};
+
 struct CustomVideoIO {
     void* ctx = nullptr;
     int (*read)(void* ctx, unsigned char* buf, int size) = nullptr;
@@ -69,17 +90,98 @@ struct CustomVideoIO {
 };
 
 #ifdef TROFY_HAVE_FFMPEG
-// Convert one decoded YUV420P/YUVJ420P AVFrame directly into a bounded ARGB OriginalImage
-// (bilinear/box downsample when oversized) without requiring libswscale.
+inline std::string ff_err_str(const char* stage, int code) {
+    char avbuf[128]{};
+    av_strerror(code, avbuf, sizeof avbuf);
+    return std::string(stage) + ": " + avbuf;
+}
+
+inline int detect_colorspace(const AVFrame* f, int h) {
+    if (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL ||
+        f->color_primaries == AVCOL_PRI_BT2020) return 2;
+    if (f->colorspace == AVCOL_SPC_BT709) return 1;
+    if (f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M) return 0;
+    return h >= 720 ? 1 : 0;
+}
+
+inline int detect_transfer(const AVFrame* f) {
+    if (f->color_trc == AVCOL_TRC_SMPTE2084) return 1;
+    if (f->color_trc == AVCOL_TRC_ARIB_STD_B67) return 2;
+    return 0;
+}
+
+inline float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+
+inline float pq_eotf(float v) {
+    constexpr float m1 = 2610.0f / 16384.0f;
+    constexpr float m2 = (2523.0f / 4096.0f) * 128.0f;
+    constexpr float c1 = 3424.0f / 4096.0f;
+    constexpr float c2 = (2413.0f / 4096.0f) * 32.0f;
+    constexpr float c3 = (2392.0f / 4096.0f) * 32.0f;
+    const float p = std::pow(clamp01(v), 1.0f / m2);
+    const float num = std::max(0.0f, p - c1);
+    const float den = c2 - c3 * p;
+    return den > 1e-6f ? std::pow(num / den, 1.0f / m1) * 10000.0f : 0.0f; // nits
+}
+
+inline float hlg_inv_oetf(float e) {
+    e = clamp01(e);
+    constexpr float a = 0.17883277f, b = 1.0f - 4.0f * a, c = 0.55991073f;
+    return e <= 0.5f ? (e * e) / 3.0f : (std::exp((e - c) / a) + b) / 12.0f;
+}
+
+inline float srgb_oetf(float lin) {
+    lin = clamp01(lin);
+    return lin <= 0.0031308f ? lin * 12.92f : 1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f;
+}
+
+// Convert one decoded YUV frame (8/10/12-bit planar, NV12, P010LE, or any swscale format)
+// into a bounded ARGB OriginalImage with BT.2020 PQ/HLG-to-SDR tone-mapping.
 inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned max_w, unsigned max_h) {
     out = {};
-    if (!frame || frame->width <= 0 || frame->height <= 0 || !frame->data[0] || !frame->data[1] || !frame->data[2]) return false;
+    if (!frame || frame->width <= 0 || frame->height <= 0 || !frame->data[0]) return false;
     const int sw = frame->width, sh = frame->height;
     const auto fmt = static_cast<AVPixelFormat>(frame->format);
-    if (fmt != AV_PIX_FMT_YUV420P && fmt != AV_PIX_FMT_YUVJ420P && fmt != AV_PIX_FMT_YUV420P10LE) return false;
-    const bool is_10bit = (fmt == AV_PIX_FMT_YUV420P10LE);
-    const bool full = (fmt == AV_PIX_FMT_YUVJ420P || frame->color_range == AVCOL_RANGE_JPEG);
-    const bool bt709 = (frame->colorspace == AVCOL_SPC_BT709 || (frame->colorspace == AVCOL_SPC_UNSPECIFIED && sh >= 720));
+
+    AVFrame* converted = nullptr;
+    const AVFrame* src = frame;
+    const bool direct = (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P ||
+                         fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV420P12LE ||
+                         fmt == AV_PIX_FMT_NV12 || fmt == AV_PIX_FMT_P010LE);
+    if (!direct) {
+        SwsContext* sws = sws_getContext(sw, sh, fmt, sw, sh, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (!sws) return false;
+        converted = av_frame_alloc();
+        if (!converted || av_image_alloc(converted->data, converted->linesize, sw, sh, AV_PIX_FMT_YUV420P, 32) < 0) {
+            if (converted) av_frame_free(&converted);
+            sws_freeContext(sws);
+            return false;
+        }
+        converted->width = sw;
+        converted->height = sh;
+        converted->format = AV_PIX_FMT_YUV420P;
+        converted->color_range = frame->color_range;
+        converted->colorspace = frame->colorspace;
+        converted->color_primaries = frame->color_primaries;
+        converted->color_trc = frame->color_trc;
+        sws_scale(sws, frame->data, frame->linesize, 0, sh, converted->data, converted->linesize);
+        sws_freeContext(sws);
+        src = converted;
+    }
+
+    const auto sfmt = static_cast<AVPixelFormat>(src->format);
+    const bool is_nv12 = (sfmt == AV_PIX_FMT_NV12);
+    const bool is_p010 = (sfmt == AV_PIX_FMT_P010LE);
+    const bool is_10bit = (sfmt == AV_PIX_FMT_YUV420P10LE);
+    const bool is_12bit = (sfmt == AV_PIX_FMT_YUV420P12LE);
+    const bool full = (sfmt == AV_PIX_FMT_YUVJ420P || src->color_range == AVCOL_RANGE_JPEG);
+    const int cs = detect_colorspace(src, sh);
+    const int trc = detect_transfer(src);
+    const float max_val = (is_10bit || is_p010) ? 1023.0f : (is_12bit ? 4095.0f : 255.0f);
+    const float y_off = full ? 0.0f : ((is_10bit || is_p010) ? 64.0f / 1023.0f : (is_12bit ? 256.0f / 4095.0f : 16.0f / 255.0f));
+    const float y_scale = full ? 1.0f : ((is_10bit || is_p010) ? 1023.0f / 876.0f : (is_12bit ? 4095.0f / 3504.0f : 255.0f / 219.0f));
+    const float c_off = (is_10bit || is_p010) ? 512.0f / 1023.0f : (is_12bit ? 2048.0f / 4095.0f : 128.0f / 255.0f);
+    const float c_scale = full ? 1.0f : ((is_10bit || is_p010) ? 1023.0f / 896.0f : (is_12bit ? 4095.0f / 3584.0f : 255.0f / 224.0f));
 
     unsigned dw = static_cast<unsigned>(sw), dh = static_cast<unsigned>(sh);
     if (dw > max_w) { dh = std::max(1u, static_cast<unsigned>((uint64_t(dh) * max_w + dw / 2) / dw)); dw = max_w; }
@@ -89,11 +191,35 @@ inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned m
     out.opaque = true;
     out.argb.resize(static_cast<std::size_t>(dw) * dh);
 
-    auto clamp_u8 = [](int v) -> unsigned { return static_cast<unsigned>(v < 0 ? 0 : (v > 255 ? 255 : v)); };
-    auto sample = [is_10bit](const unsigned char* plane, int stride, int x, int y) -> int {
-        if (!is_10bit) return plane[y * stride + x];
-        const auto* row = reinterpret_cast<const uint16_t*>(plane + y * stride);
-        return static_cast<int>(row[x] >> 2);
+    auto clamp_u8 = [](float v) -> unsigned {
+        int iv = static_cast<int>(clamp01(v) * 255.0f + 0.5f);
+        return static_cast<unsigned>(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+    };
+    auto sample_y = [&](int x, int y) -> float {
+        if (is_10bit || is_12bit) {
+            return static_cast<float>(reinterpret_cast<const uint16_t*>(src->data[0] + y * src->linesize[0])[x]) / max_val;
+        }
+        if (is_p010) {
+            return static_cast<float>(reinterpret_cast<const uint16_t*>(src->data[0] + y * src->linesize[0])[x] >> 6) / 1023.0f;
+        }
+        return static_cast<float>(src->data[0][y * src->linesize[0] + x]) / 255.0f;
+    };
+    auto sample_uv = [&](int x, int y, float& u, float& v) {
+        if (is_nv12) {
+            const unsigned char* p = src->data[1] + y * src->linesize[1] + x * 2;
+            u = static_cast<float>(p[0]) / 255.0f;
+            v = static_cast<float>(p[1]) / 255.0f;
+        } else if (is_p010) {
+            const auto* p = reinterpret_cast<const uint16_t*>(src->data[1] + y * src->linesize[1]) + x * 2;
+            u = static_cast<float>(p[0] >> 6) / 1023.0f;
+            v = static_cast<float>(p[1] >> 6) / 1023.0f;
+        } else if (is_10bit || is_12bit) {
+            u = static_cast<float>(reinterpret_cast<const uint16_t*>(src->data[1] + y * src->linesize[1])[x]) / max_val;
+            v = static_cast<float>(reinterpret_cast<const uint16_t*>(src->data[2] + y * src->linesize[2])[x]) / max_val;
+        } else {
+            u = static_cast<float>(src->data[1][y * src->linesize[1] + x]) / 255.0f;
+            v = static_cast<float>(src->data[2][y * src->linesize[2] + x]) / 255.0f;
+        }
     };
 
     for (unsigned y = 0; y < dh; ++y) {
@@ -103,24 +229,50 @@ inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned m
         for (unsigned x = 0; x < dw; ++x) {
             const int sx = std::min(sw - 1, static_cast<int>((uint64_t(x) * sw) / dw));
             const int sx_uv = sx >> 1;
-            int Y = sample(frame->data[0], frame->linesize[0], sx, sy);
-            int U = sample(frame->data[1], frame->linesize[1], sx_uv, sy_uv) - 128;
-            int V = sample(frame->data[2], frame->linesize[2], sx_uv, sy_uv) - 128;
-            float yf = full ? static_cast<float>(Y) : (static_cast<float>(Y - 16) * (255.0f / 219.0f));
-            float uf = full ? static_cast<float>(U) : (static_cast<float>(U) * (255.0f / 224.0f));
-            float vf = full ? static_cast<float>(V) : (static_cast<float>(V) * (255.0f / 224.0f));
-            int r, g, b;
-            if (bt709) {
-                r = static_cast<int>(yf + 1.5748f * vf + 0.5f);
-                g = static_cast<int>(yf - 0.1873f * uf - 0.4681f * vf + 0.5f);
-                b = static_cast<int>(yf + 1.8556f * uf + 0.5f);
+            float Y = (sample_y(sx, sy) - y_off) * y_scale;
+            float U = 0.0f, V = 0.0f;
+            sample_uv(sx_uv, sy_uv, U, V);
+            U = (U - c_off) * c_scale;
+            V = (V - c_off) * c_scale;
+            float r, g, b;
+            if (cs == 2) {
+                r = Y + 1.4746f * V;
+                g = Y - 0.164553f * U - 0.571353f * V;
+                b = Y + 1.8814f * U;
+            } else if (cs == 1) {
+                r = Y + 1.5748f * V;
+                g = Y - 0.187324f * U - 0.468124f * V;
+                b = Y + 1.8556f * U;
             } else {
-                r = static_cast<int>(yf + 1.4020f * vf + 0.5f);
-                g = static_cast<int>(yf - 0.3441f * uf - 0.7141f * vf + 0.5f);
-                b = static_cast<int>(yf + 1.7720f * uf + 0.5f);
+                r = Y + 1.402f * V;
+                g = Y - 0.344136f * U - 0.714136f * V;
+                b = Y + 1.772f * U;
+            }
+            if (trc == 1) {
+                // BT.2020 PQ -> linear nits -> Reinhard tone map (203 nits SDR ref) -> BT.709 -> sRGB.
+                r = pq_eotf(r) / 203.0f; g = pq_eotf(g) / 203.0f; b = pq_eotf(b) / 203.0f;
+                const float lum = std::max({r, g, b, 0.0001f});
+                const float tm = lum / (1.0f + lum) * 1.15f;
+                const float s = tm / lum;
+                r *= s; g *= s; b *= s;
+                float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
+                float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
+                float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
+                r = srgb_oetf(r7); g = srgb_oetf(g7); b = srgb_oetf(b7);
+            } else if (trc == 2) {
+                r = hlg_inv_oetf(r); g = hlg_inv_oetf(g); b = hlg_inv_oetf(b);
+                r = r / (1.0f + r * 0.6f); g = g / (1.0f + g * 0.6f); b = b / (1.0f + b * 0.6f);
+                float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
+                float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
+                float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
+                r = srgb_oetf(r7); g = srgb_oetf(g7); b = srgb_oetf(b7);
             }
             dst[x] = 0xFF000000u | (clamp_u8(r) << 16) | (clamp_u8(g) << 8) | clamp_u8(b);
         }
+    }
+    if (converted) {
+        av_freep(&converted->data[0]);
+        av_frame_free(&converted);
     }
     return true;
 }
@@ -135,7 +287,8 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
         [](void* opaque, uint8_t* buf, int size) -> int {
             auto* c = static_cast<CustomVideoIO*>(opaque);
             int n = c->read(c->ctx, buf, size);
-            return n > 0 ? n : AVERROR_EOF;
+            if (n > 0) return n;
+            return n == 0 ? AVERROR_EOF : AVERROR(EIO);
         },
         nullptr,
         io.seek ? [](void* opaque, int64_t offset, int whence) -> int64_t {
@@ -165,7 +318,6 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                     vctx->thread_count = 4;
                     vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
                     if (avcodec_open2(vctx, dec, nullptr) == 0) {
-                        // Seek briefly to ~10% of duration if possible to avoid black intro frames.
                         if (fmt->duration > 2 * AV_TIME_BASE) {
                             int64_t target = std::min<int64_t>(fmt->duration / 10, 5 * AV_TIME_BASE);
                             (void)av_seek_frame(fmt, -1, target, AVSEEK_FLAG_BACKWARD);
@@ -173,7 +325,8 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                         int reads = 0;
                         while (reads++ < 180 && av_read_frame(fmt, pkt) >= 0) {
                             if (pkt->stream_index == vidx) {
-                                if (avcodec_send_packet(vctx, pkt) == 0) {
+                                int sr = avcodec_send_packet(vctx, pkt);
+                                if (sr == 0 || sr == AVERROR(EAGAIN)) {
                                     if (avcodec_receive_frame(vctx, frame) == 0) {
                                         ok = avframe_to_argb(frame, out, max_w, max_h);
                                         av_packet_unref(pkt);
@@ -182,6 +335,12 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                                 }
                             }
                             av_packet_unref(pkt);
+                        }
+                        if (!ok) {
+                            (void)avcodec_send_packet(vctx, nullptr);
+                            if (avcodec_receive_frame(vctx, frame) == 0) {
+                                ok = avframe_to_argb(frame, out, max_w, max_h);
+                            }
                         }
                     }
                 }
@@ -198,7 +357,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
 #endif
 
 class NativeVideoPlayer {
-    static constexpr std::size_t kMaxQueuedFrames = 4;
+    static constexpr std::size_t kMaxQueuedFrames = 6;
     static constexpr std::size_t kAudioGrainFrames = 1024;
     static constexpr std::size_t kAudioRingSamples = 48000 * 2 * 2; // 2 seconds stereo S16LE
 
@@ -221,6 +380,7 @@ class NativeVideoPlayer {
 
     mutable std::mutex mutex_;
     std::string error_;
+    VideoDiagnostics diag_;
     std::vector<YuvFrame> frame_queue_;
     std::vector<int16_t> audio_ring_;
     std::size_t audio_read_ = 0;
@@ -288,6 +448,12 @@ class NativeVideoPlayer {
     void set_error(const std::string& msg) {
         std::lock_guard<std::mutex> lock(mutex_);
         error_ = msg;
+        diag_.error = msg;
+    }
+
+    void reset_diagnostics() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        diag_ = {};
     }
 
     void clear_queues() {
@@ -322,7 +488,7 @@ class NativeVideoPlayer {
     }
 
     int io_read(unsigned char* buf, int size) {
-        if (closing_.load()) return -1;
+        if (closing_.load()) return -2;
         return use_custom_io_ ? custom_io_.read(custom_io_.ctx, buf, size) : stream_.read(buf, size, closing_);
     }
 
@@ -332,46 +498,111 @@ class NativeVideoPlayer {
     }
 
 #ifdef TROFY_HAVE_FFMPEG
-    static bool copy_yuv_frame(const AVFrame* src, YuvFrame& dst, const AVRational& tb) {
-        if (!src || src->width <= 0 || src->height <= 0) return false;
-        const auto fmt = static_cast<AVPixelFormat>(src->format);
-        const bool is_10bit = (fmt == AV_PIX_FMT_YUV420P10LE);
-        if (fmt != AV_PIX_FMT_YUV420P && fmt != AV_PIX_FMT_YUVJ420P && !is_10bit) return false;
+    static bool copy_yuv_frame(const AVFrame* src, YuvFrame& dst, const AVRational& tb, SwsContext*& sws, AVFrame*& sws_frame) {
+        if (!src || src->width <= 0 || src->height <= 0 || !src->data[0]) return false;
         const int w = src->width & ~1;
         const int h = src->height & ~1;
         if (w <= 0 || h <= 0 || w > 4096 || h > 2160) return false;
         const int cw = w / 2, ch = h / 2;
+
+        const auto fmt = static_cast<AVPixelFormat>(src->format);
         dst.width = w;
         dst.height = h;
         dst.stride_y = w;
         dst.stride_uv = cw;
         dst.full_range = (fmt == AV_PIX_FMT_YUVJ420P || src->color_range == AVCOL_RANGE_JPEG);
-        dst.bt709 = (src->colorspace == AVCOL_SPC_BT709 || (src->colorspace == AVCOL_SPC_UNSPECIFIED && h >= 720));
+        dst.colorspace = detect_colorspace(src, h);
+        dst.transfer = detect_transfer(src);
+        dst.bt709 = (dst.colorspace == 1);
         dst.pts_ms = (src->best_effort_timestamp != AV_NOPTS_VALUE)
             ? static_cast<int64_t>(av_rescale_q(src->best_effort_timestamp, tb, AVRational{1, 1000}))
             : 0;
-        dst.y.resize(static_cast<std::size_t>(w) * h);
-        dst.u.resize(static_cast<std::size_t>(cw) * ch);
-        dst.v.resize(static_cast<std::size_t>(cw) * ch);
-        if (!is_10bit) {
+
+        if (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P) {
+            dst.bit_depth = 8;
+            dst.y.resize(static_cast<std::size_t>(w) * h);
+            dst.u.resize(static_cast<std::size_t>(cw) * ch);
+            dst.v.resize(static_cast<std::size_t>(cw) * ch);
             for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, src->data[0] + r * src->linesize[0], w);
             for (int r = 0; r < ch; ++r) {
                 std::memcpy(dst.u.data() + r * cw, src->data[1] + r * src->linesize[1], cw);
                 std::memcpy(dst.v.data() + r * cw, src->data[2] + r * src->linesize[2], cw);
             }
-        } else {
+            return true;
+        }
+        if (fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV420P12LE) {
+            // Preserve full 10/12-bit precision via pure memcpy to GL_R16 textures (zero CPU bit-shift).
+            dst.bit_depth = (fmt == AV_PIX_FMT_YUV420P12LE) ? 12 : 10;
+            const std::size_t y_row = static_cast<std::size_t>(w) * 2;
+            const std::size_t uv_row = static_cast<std::size_t>(cw) * 2;
+            dst.y.resize(y_row * h);
+            dst.u.resize(uv_row * ch);
+            dst.v.resize(uv_row * ch);
+            for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * y_row, src->data[0] + r * src->linesize[0], y_row);
+            for (int r = 0; r < ch; ++r) {
+                std::memcpy(dst.u.data() + r * uv_row, src->data[1] + r * src->linesize[1], uv_row);
+                std::memcpy(dst.v.data() + r * uv_row, src->data[2] + r * src->linesize[2], uv_row);
+            }
+            return true;
+        }
+        if (fmt == AV_PIX_FMT_NV12) {
+            dst.bit_depth = 8;
+            dst.y.resize(static_cast<std::size_t>(w) * h);
+            dst.u.resize(static_cast<std::size_t>(cw) * ch);
+            dst.v.resize(static_cast<std::size_t>(cw) * ch);
+            for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, src->data[0] + r * src->linesize[0], w);
+            for (int r = 0; r < ch; ++r) {
+                const unsigned char* srow = src->data[1] + r * src->linesize[1];
+                unsigned char* du = dst.u.data() + r * cw;
+                unsigned char* dv = dst.v.data() + r * cw;
+                for (int c = 0; c < cw; ++c) { du[c] = srow[c * 2]; dv[c] = srow[c * 2 + 1]; }
+            }
+            return true;
+        }
+        if (fmt == AV_PIX_FMT_P010LE) {
+            dst.bit_depth = 10;
+            dst.y.resize(static_cast<std::size_t>(w) * h * 2);
+            dst.u.resize(static_cast<std::size_t>(cw) * ch * 2);
+            dst.v.resize(static_cast<std::size_t>(cw) * ch * 2);
             for (int r = 0; r < h; ++r) {
                 const auto* srow = reinterpret_cast<const uint16_t*>(src->data[0] + r * src->linesize[0]);
-                for (int c = 0; c < w; ++c) dst.y[r * w + c] = static_cast<unsigned char>(srow[c] >> 2);
+                auto* drow = reinterpret_cast<uint16_t*>(dst.y.data()) + r * w;
+                for (int c = 0; c < w; ++c) drow[c] = static_cast<uint16_t>(srow[c] >> 6);
             }
             for (int r = 0; r < ch; ++r) {
-                const auto* su = reinterpret_cast<const uint16_t*>(src->data[1] + r * src->linesize[1]);
-                const auto* sv = reinterpret_cast<const uint16_t*>(src->data[2] + r * src->linesize[2]);
+                const auto* srow = reinterpret_cast<const uint16_t*>(src->data[1] + r * src->linesize[1]);
+                auto* du = reinterpret_cast<uint16_t*>(dst.u.data()) + r * cw;
+                auto* dv = reinterpret_cast<uint16_t*>(dst.v.data()) + r * cw;
                 for (int c = 0; c < cw; ++c) {
-                    dst.u[r * cw + c] = static_cast<unsigned char>(su[c] >> 2);
-                    dst.v[r * cw + c] = static_cast<unsigned char>(sv[c] >> 2);
+                    du[c] = static_cast<uint16_t>(srow[c * 2] >> 6);
+                    dv[c] = static_cast<uint16_t>(srow[c * 2 + 1] >> 6);
                 }
             }
+            return true;
+        }
+        // Fallback via libswscale for any other pixel format.
+        sws = sws_getCachedContext(sws, src->width, src->height, fmt, w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        if (!sws) return false;
+        if (!sws_frame || sws_frame->width != w || sws_frame->height != h) {
+            if (sws_frame) { av_freep(&sws_frame->data[0]); av_frame_free(&sws_frame); }
+            sws_frame = av_frame_alloc();
+            if (!sws_frame || av_image_alloc(sws_frame->data, sws_frame->linesize, w, h, AV_PIX_FMT_YUV420P, 32) < 0) {
+                if (sws_frame) av_frame_free(&sws_frame);
+                return false;
+            }
+            sws_frame->width = w;
+            sws_frame->height = h;
+            sws_frame->format = AV_PIX_FMT_YUV420P;
+        }
+        sws_scale(sws, src->data, src->linesize, 0, src->height, sws_frame->data, sws_frame->linesize);
+        dst.bit_depth = 8;
+        dst.y.resize(static_cast<std::size_t>(w) * h);
+        dst.u.resize(static_cast<std::size_t>(cw) * ch);
+        dst.v.resize(static_cast<std::size_t>(cw) * ch);
+        for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, sws_frame->data[0] + r * sws_frame->linesize[0], w);
+        for (int r = 0; r < ch; ++r) {
+            std::memcpy(dst.u.data() + r * cw, sws_frame->data[1] + r * sws_frame->linesize[1], cw);
+            std::memcpy(dst.v.data() + r * cw, sws_frame->data[2] + r * sws_frame->linesize[2], cw);
         }
         return true;
     }
@@ -384,31 +615,42 @@ class NativeVideoPlayer {
     void decode_loop() {
         constexpr int io_buf_size = 256 * 1024;
         auto* io_buf = static_cast<unsigned char*>(av_malloc(io_buf_size));
-        if (!io_buf) { set_error("Out of memory"); running_.store(false); return; }
+        if (!io_buf) { set_error("FFmpeg IO buffer OOM"); running_.store(false); return; }
         AVIOContext* avio = avio_alloc_context(io_buf, io_buf_size, 0, this,
             [](void* opaque, uint8_t* buf, int size) -> int {
-                int n = static_cast<NativeVideoPlayer*>(opaque)->io_read(buf, size);
-                return n > 0 ? n : AVERROR_EOF;
+                auto* self = static_cast<NativeVideoPlayer*>(opaque);
+                int n = self->io_read(buf, size);
+                if (n > 0) return n;
+                if (n == -2) return AVERROR_EXIT;
+                return n == 0 ? AVERROR_EOF : AVERROR(EIO);
             },
             nullptr,
             [](void* opaque, int64_t offset, int whence) -> int64_t {
                 return static_cast<NativeVideoPlayer*>(opaque)->io_seek(offset, whence);
             });
-        if (!avio) { av_free(io_buf); set_error("IO init failed"); running_.store(false); return; }
+        if (!avio) { av_free(io_buf); set_error("AVIOContext init failed"); running_.store(false); return; }
 
         AVFormatContext* fmt = avformat_alloc_context();
-        if (!fmt) { avio_context_free(&avio); set_error("Format init failed"); running_.store(false); return; }
+        if (!fmt) { avio_context_free(&avio); set_error("AVFormatContext alloc failed"); running_.store(false); return; }
         fmt->pb = avio;
         fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+        fmt->interrupt_callback.opaque = this;
+        fmt->interrupt_callback.callback = [](void* opaque) -> int {
+            return static_cast<NativeVideoPlayer*>(opaque)->closing_.load() ? 1 : 0;
+        };
 
         AVCodecContext* vctx = nullptr;
         AVCodecContext* actx = nullptr;
         SwrContext* swr = nullptr;
+        SwsContext* sws = nullptr;
+        AVFrame* sws_frame = nullptr;
         AVPacket* pkt = av_packet_alloc();
         AVFrame* vframe = av_frame_alloc();
         AVFrame* aframe = av_frame_alloc();
 
         auto cleanup = [&] {
+            if (sws_frame) { av_freep(&sws_frame->data[0]); av_frame_free(&sws_frame); }
+            if (sws) sws_freeContext(sws);
             if (aframe) av_frame_free(&aframe);
             if (vframe) av_frame_free(&vframe);
             if (pkt) av_packet_free(&pkt);
@@ -419,10 +661,22 @@ class NativeVideoPlayer {
             if (avio) avio_context_free(&avio);
         };
 
-        if (!pkt || !vframe || !aframe ||
-            avformat_open_input(&fmt, nullptr, nullptr, nullptr) != 0 ||
-            avformat_find_stream_info(fmt, nullptr) < 0) {
-            set_error("Unsupported or unreadable container");
+        if (!pkt || !vframe || !aframe) {
+            set_error("FFmpeg packet/frame alloc failed");
+            cleanup();
+            running_.store(false);
+            return;
+        }
+        int rc = avformat_open_input(&fmt, nullptr, nullptr, nullptr);
+        if (rc < 0) {
+            if (!closing_.load()) set_error(ff_err_str("avformat_open_input", rc));
+            cleanup();
+            running_.store(false);
+            return;
+        }
+        rc = avformat_find_stream_info(fmt, nullptr);
+        if (rc < 0) {
+            if (!closing_.load()) set_error(ff_err_str("avformat_find_stream_info", rc));
             cleanup();
             running_.store(false);
             return;
@@ -432,16 +686,22 @@ class NativeVideoPlayer {
         const int vidx = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
         const int aidx = av_find_best_stream(fmt, AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
         if (vidx < 0) {
-            set_error("No video track");
+            set_error("No video track in clip");
             cleanup();
             running_.store(false);
             return;
         }
 
-        const AVCodec* vdec = avcodec_find_decoder(fmt->streams[vidx]->codecpar->codec_id);
-        if (!vdec || !(vctx = avcodec_alloc_context3(vdec)) ||
-            avcodec_parameters_to_context(vctx, fmt->streams[vidx]->codecpar) != 0) {
-            set_error("Unsupported video codec");
+        const AVCodecParameters* vpar = fmt->streams[vidx]->codecpar;
+        const AVCodec* vdec = avcodec_find_decoder(vpar->codec_id);
+        if (!vdec) {
+            set_error(std::string("Unsupported video codec: ") + avcodec_get_name(vpar->codec_id));
+            cleanup();
+            running_.store(false);
+            return;
+        }
+        if (!(vctx = avcodec_alloc_context3(vdec)) || avcodec_parameters_to_context(vctx, vpar) != 0) {
+            set_error(std::string("Video codec context init failed: ") + vdec->name);
             cleanup();
             running_.store(false);
             return;
@@ -449,25 +709,35 @@ class NativeVideoPlayer {
         // PS5 8-core Zen 2: multi-threaded frame + slice decode.
         vctx->thread_count = 6;
         vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
-        if (avcodec_open2(vctx, vdec, nullptr) != 0) {
-            set_error("Video decoder init failed");
+        rc = avcodec_open2(vctx, vdec, nullptr);
+        if (rc < 0) {
+            set_error(ff_err_str((std::string("avcodec_open2(") + vdec->name + ")").c_str(), rc));
             cleanup();
             running_.store(false);
             return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            diag_.video_codec = vdec->name ? vdec->name : "";
         }
 
         // Audio is optional: gracefully fall back to silent video if codec/audio init fails.
         bool has_audio = false;
         if (aidx >= 0) {
-            const AVCodec* adec = avcodec_find_decoder(fmt->streams[aidx]->codecpar->codec_id);
+            const AVCodecParameters* apar = fmt->streams[aidx]->codecpar;
+            const AVCodec* adec = avcodec_find_decoder(apar->codec_id);
             if (adec && (actx = avcodec_alloc_context3(adec)) &&
-                avcodec_parameters_to_context(actx, fmt->streams[aidx]->codecpar) == 0 &&
+                avcodec_parameters_to_context(actx, apar) == 0 &&
                 avcodec_open2(actx, adec, nullptr) == 0) {
                 AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
                 if (swr_alloc_set_opts2(&swr, &out_layout, AV_SAMPLE_FMT_S16, 48000,
                                         &actx->ch_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr) == 0 &&
                     swr_init(swr) == 0) {
                     has_audio = true;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        diag_.audio_codec = adec->name ? adec->name : "";
+                    }
                     (void)init_audio();
                 }
             }
@@ -485,6 +755,62 @@ class NativeVideoPlayer {
         alignas(64) int16_t audio_grain[kAudioGrainFrames * 2];
         std::vector<int16_t> resample_buf;
 
+        auto update_clock = [&] {
+            if (audio_active_.load()) {
+                position_ms_.store(audio_base_pts_ms_.load() + (audio_played_samples_.load() * 1000) / 48000);
+            } else {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_clock).count() - paused_offset_ms;
+                position_ms_.store(base_pts_ms + std::max<int64_t>(0, elapsed));
+            }
+        };
+
+        auto drain_video = [&] {
+            while (avcodec_receive_frame(vctx, vframe) == 0 && !closing_.load()) {
+                YuvFrame yf;
+                if (copy_yuv_frame(vframe, yf, vtb, sws, sws_frame)) {
+                    if (!got_first_pts) {
+                        got_first_pts = true;
+                        base_pts_ms = yf.pts_ms;
+                        audio_base_pts_ms_.store(yf.pts_ms);
+                        start_clock = std::chrono::steady_clock::now();
+                        paused_offset_ms = 0;
+                    }
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    diag_.decoded_video_frames++;
+                    diag_.width = yf.width;
+                    diag_.height = yf.height;
+                    diag_.bit_depth = yf.bit_depth;
+                    diag_.colorspace = yf.colorspace;
+                    diag_.transfer = yf.transfer;
+                    frame_queue_.push_back(std::move(yf));
+                }
+            }
+        };
+
+        auto drain_audio = [&] {
+            if (!actx || !swr) return;
+            while (avcodec_receive_frame(actx, aframe) == 0 && !closing_.load()) {
+                if (!got_first_pts && aframe->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    audio_base_pts_ms_.store(static_cast<int64_t>(av_rescale_q(aframe->best_effort_timestamp, atb, AVRational{1, 1000})));
+                }
+                const int out_samples = swr_get_out_samples(swr, aframe->nb_samples);
+                if (out_samples > 0) {
+                    resample_buf.resize(static_cast<std::size_t>(out_samples) * 2);
+                    uint8_t* out_ptr = reinterpret_cast<uint8_t*>(resample_buf.data());
+                    const int converted = swr_convert(swr, &out_ptr, out_samples,
+                        const_cast<const uint8_t**>(aframe->data), aframe->nb_samples);
+                    if (converted > 0) {
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            diag_.decoded_audio_samples += converted;
+                        }
+                        push_audio(resample_buf.data(), static_cast<std::size_t>(converted) * 2);
+                    }
+                }
+            }
+        };
+
         while (!closing_.load()) {
             const int64_t seek_ms = seek_request_ms_.exchange(-1);
             if (seek_ms >= 0) {
@@ -492,6 +818,7 @@ class NativeVideoPlayer {
                 (void)av_seek_frame(fmt, -1, target_ts, AVSEEK_FLAG_BACKWARD);
                 avcodec_flush_buffers(vctx);
                 if (actx) avcodec_flush_buffers(actx);
+                if (swr) { swr_close(swr); (void)swr_init(swr); }
                 clear_queues();
                 eof = false;
                 base_pts_ms = seek_ms;
@@ -529,6 +856,8 @@ class NativeVideoPlayer {
 #else
             (void)audio_grain;
 #endif
+            // Always update playback clock even when the video queue is full or at EOF.
+            update_clock();
 
             std::size_t qlen = 0;
             {
@@ -552,58 +881,30 @@ class NativeVideoPlayer {
             if (av_read_frame(fmt, pkt) < 0) {
                 eof = true;
                 (void)avcodec_send_packet(vctx, nullptr);
-                while (avcodec_receive_frame(vctx, vframe) == 0 && !closing_.load()) {
-                    YuvFrame yf;
-                    if (copy_yuv_frame(vframe, yf, vtb)) {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        if (frame_queue_.size() < kMaxQueuedFrames) frame_queue_.push_back(std::move(yf));
-                    }
+                drain_video();
+                if (has_audio && actx && swr) {
+                    (void)avcodec_send_packet(actx, nullptr);
+                    drain_audio();
                 }
                 continue;
             }
 
             if (pkt->stream_index == vidx) {
-                if (avcodec_send_packet(vctx, pkt) == 0) {
-                    while (avcodec_receive_frame(vctx, vframe) == 0 && !closing_.load()) {
-                        YuvFrame yf;
-                        if (copy_yuv_frame(vframe, yf, vtb)) {
-                            if (!got_first_pts) {
-                                got_first_pts = true;
-                                base_pts_ms = yf.pts_ms;
-                                audio_base_pts_ms_.store(yf.pts_ms);
-                                start_clock = std::chrono::steady_clock::now();
-                            }
-                            std::lock_guard<std::mutex> lock(mutex_);
-                            if (frame_queue_.size() < kMaxQueuedFrames) frame_queue_.push_back(std::move(yf));
-                        }
-                    }
+                int sr = avcodec_send_packet(vctx, pkt);
+                drain_video();
+                if (sr == AVERROR(EAGAIN)) {
+                    (void)avcodec_send_packet(vctx, pkt);
+                    drain_video();
                 }
             } else if (has_audio && pkt->stream_index == aidx && actx && swr) {
-                if (avcodec_send_packet(actx, pkt) == 0) {
-                    while (avcodec_receive_frame(actx, aframe) == 0 && !closing_.load()) {
-                        if (!got_first_pts && aframe->best_effort_timestamp != AV_NOPTS_VALUE) {
-                            audio_base_pts_ms_.store(static_cast<int64_t>(av_rescale_q(aframe->best_effort_timestamp, atb, AVRational{1, 1000})));
-                        }
-                        const int out_samples = swr_get_out_samples(swr, aframe->nb_samples);
-                        if (out_samples > 0) {
-                            resample_buf.resize(static_cast<std::size_t>(out_samples) * 2);
-                            uint8_t* out_ptr = reinterpret_cast<uint8_t*>(resample_buf.data());
-                            const int converted = swr_convert(swr, &out_ptr, out_samples,
-                                const_cast<const uint8_t**>(aframe->data), aframe->nb_samples);
-                            if (converted > 0) push_audio(resample_buf.data(), static_cast<std::size_t>(converted) * 2);
-                        }
-                    }
+                int sr = avcodec_send_packet(actx, pkt);
+                drain_audio();
+                if (sr == AVERROR(EAGAIN)) {
+                    (void)avcodec_send_packet(actx, pkt);
+                    drain_audio();
                 }
             }
             av_packet_unref(pkt);
-
-            // Track clock position cleanly using audio playback when available.
-            if (audio_active_.load()) {
-                position_ms_.store(audio_base_pts_ms_.load() + (audio_played_samples_.load() * 1000) / 48000);
-            } else {
-                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_clock).count() - paused_offset_ms;
-                position_ms_.store(base_pts_ms + std::max<int64_t>(0, elapsed));
-            }
         }
 
         release_audio();
@@ -620,17 +921,13 @@ public:
         set_error("Native video decoder not linked");
         return false;
 #else
-        if (!key.starts_with("video/") || key.size() >= 160 ||
-            (!key.ends_with(".webm") && !key.ends_with(".WEBM") && !key.ends_with(".mp4") && !key.ends_with(".MP4"))) {
-            set_error("Unsupported clip format");
+        if (!valid_video_stream_key(key.data(), key.size())) {
+            set_error("Unsupported clip path or format");
             return false;
         }
         profile_ = profile;
         use_custom_io_ = false;
-        if (!stream_.open(profile_, key, closing_)) {
-            set_error("Unable to open clip stream");
-            return false;
-        }
+        // CRITICAL: Clear closing_ BEFORE stream_.open(), because shutdown() sets closing_=true!
         closing_.store(false);
         paused_.store(false);
         seek_request_ms_.store(-1);
@@ -638,7 +935,14 @@ public:
         duration_ms_.store(0);
         audio_played_samples_.store(0);
         audio_base_pts_ms_.store(0);
+        reset_diagnostics();
         set_error("");
+
+        std::string stream_err;
+        if (!stream_.open(profile_, key, closing_, &stream_err)) {
+            set_error(stream_err.empty() ? "Unable to open clip stream" : stream_err);
+            return false;
+        }
         running_.store(true);
         pthread_attr_t attr;
         int rc = pthread_attr_init(&attr);
@@ -665,7 +969,7 @@ public:
         set_error("Native video decoder not linked");
         return false;
 #else
-        if (!io.read) return false;
+        if (!io.read) { set_error("Missing custom video IO callback"); return false; }
         custom_io_ = io;
         use_custom_io_ = true;
         closing_.store(false);
@@ -675,6 +979,7 @@ public:
         duration_ms_.store(0);
         audio_played_samples_.store(0);
         audio_base_pts_ms_.store(0);
+        reset_diagnostics();
         set_error("");
         running_.store(true);
         pthread_attr_t attr;
@@ -698,10 +1003,14 @@ public:
     bool paused() const { return paused_.load(); }
 
     bool next_frame(YuvFrame& out) {
-        if (!running_.load() || paused_.load()) return false;
+        if (paused_.load()) return false;
         std::lock_guard<std::mutex> lock(mutex_);
         if (frame_queue_.empty()) return false;
         const int64_t clock_ms = position_ms_.load();
+        // Frame-drop catchup: discard stale frames when more than 60ms behind playback clock.
+        while (frame_queue_.size() > 1 && frame_queue_.front().pts_ms + 60 < clock_ms && frame_queue_[1].pts_ms <= clock_ms + 20) {
+            frame_queue_.erase(frame_queue_.begin());
+        }
         if (frame_queue_.front().pts_ms > clock_ms + 30 && frame_queue_.size() < kMaxQueuedFrames) return false;
         out = std::move(frame_queue_.front());
         frame_queue_.erase(frame_queue_.begin());
@@ -724,6 +1033,14 @@ public:
         }
     }
 
+    void seek_ms(int64_t target_ms) {
+        if (!running_.load()) return;
+        const int64_t dur = duration_ms_.load();
+        int64_t clamped = std::max<int64_t>(0, target_ms);
+        if (dur > 0) clamped = std::min(clamped, dur);
+        seek_request_ms_.store(clamped);
+    }
+
     VideoProgress progress() const {
         VideoProgress p;
         p.position_ms = position_ms_.load();
@@ -733,6 +1050,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         p.error = error_;
         return p;
+    }
+
+    VideoDiagnostics diagnostics() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return diag_;
     }
 
     void shutdown() {

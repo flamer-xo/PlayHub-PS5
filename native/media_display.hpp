@@ -30,7 +30,7 @@ void main(){
 in vec2 uv;
 out vec4 color;
 uniform sampler2D imagePlane, uPlane, vPlane;
-uniform int mode;
+uniform int mode, bitDepth, colorSpace, transfer;
 uniform float seconds, alpha;
 uniform vec2 fit, surface;
 uniform bool hud, fullRange, bt709;
@@ -68,6 +68,32 @@ vec3 photo(vec2 p){
         rgb+=texture(imagePlane,(origin+vec2(i,j))/size).bgr*a[i]*b[j];
     return rgb;
 }
+vec3 pqEotf(vec3 v){
+    const float m1=2610./16384., m2=(2523./4096.)*128.;
+    const float c1=3424./4096., c2=(2413./4096.)*32., c3=(2392./4096.)*32.;
+    vec3 p=pow(max(clamp(v,0.,1.),vec3(1e-6)),vec3(1./m2));
+    vec3 num=max(p-vec3(c1),vec3(0.));
+    vec3 den=max(vec3(c2)-vec3(c3)*p,vec3(1e-6));
+    return pow(max(num/den,vec3(1e-6)),vec3(1./m1))*10000.*step(vec3(1e-6),num);
+}
+vec3 hlgInvOetf(vec3 e){
+    e=clamp(e,0.,1.);
+    const float a=.17883277, b=1.-4.*a, c=.55991073;
+    vec3 lo=(e*e)/3.;
+    vec3 hi=(exp((e-vec3(c))/a)+vec3(b))/12.;
+    return mix(lo,hi,step(vec3(.5),e));
+}
+vec3 srgbOetf(vec3 lin){
+    lin=clamp(lin,0.,1.);
+    return mix(lin*12.92,1.055*pow(max(lin,vec3(1e-6)),vec3(1./2.4))-0.055,step(vec3(.0031308),lin));
+}
+vec3 bt2020ToBt709(vec3 c){
+    return vec3(
+        1.6605*c.r-0.5876*c.g-0.0728*c.b,
+        -0.1246*c.r+1.1329*c.g-0.0083*c.b,
+        -0.0182*c.r-0.1006*c.g+1.1187*c.b
+    );
+}
 void main(){
     if(mode==0){color=vec4(launch(texture(imagePlane,uv).bgr),alpha);return;}
     // Leave exact logical HUD safe bars (top 92px, bottom 116px on 1600x900) visible over media.
@@ -75,16 +101,45 @@ void main(){
     vec2 p=(uv-.5)/fit+.5;
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p),1.);return;}
-    // mode==5: 3-plane YUV420P GPU conversion (zero CPU scaling bottleneck).
-    float y=texture(imagePlane,p).r;
-    float u=texture(uPlane,p).r-128./255.;
-    float v=texture(vPlane,p).r-128./255.;
-    if(!fullRange){y=(y-16./255.)*(255./219.);u*=255./224.;v*=255./224.;}
-    if(bt709){
-        color=vec4(y+1.5748*v, y-0.187324*u-0.468124*v, y+1.8556*u, 1.);
+    // mode==5: 3-plane YUV420P 8/10/12-bit GPU conversion + BT.601/709/2020 + PQ/HLG HDR tone-mapping.
+    float normScale=(bitDepth==10)?(65535./1023.):((bitDepth==12)?(65535./4095.):1.);
+    float y=texture(imagePlane,p).r*normScale;
+    float u=texture(uPlane,p).r*normScale;
+    float v=texture(vPlane,p).r*normScale;
+    if(bitDepth==10){
+        if(!fullRange){y=(y-64./1023.)*(1023./876.);u=(u-512./1023.)*(1023./896.);v=(v-512./1023.)*(1023./896.);}
+        else{u-=512./1023.;v-=512./1023.;}
+    }else if(bitDepth==12){
+        if(!fullRange){y=(y-256./4095.)*(4095./3504.);u=(u-2048./4095.)*(4095./3584.);v=(v-2048./4095.)*(4095./3584.);}
+        else{u-=2048./4095.;v-=2048./4095.;}
     }else{
-        color=vec4(y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u, 1.);
+        if(!fullRange){y=(y-16./255.)*(255./219.);u=(u-128./255.)*(255./224.);v=(v-128./255.)*(255./224.);}
+        else{u-=128./255.;v-=128./255.;}
     }
+    vec3 rgb;
+    if(colorSpace==2){
+        rgb=vec3(y+1.4746*v, y-0.164553*u-0.571353*v, y+1.8814*u);
+    }else if(colorSpace==1||bt709){
+        rgb=vec3(y+1.5748*v, y-0.187324*u-0.468124*v, y+1.8556*u);
+    }else{
+        rgb=vec3(y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u);
+    }
+    if(transfer==1){
+        // BT.2020 PQ (ST 2084) -> Reinhard SDR tone-map (203 nits ref) -> BT.709 -> sRGB.
+        vec3 lin=pqEotf(rgb)/203.;
+        float lum=max(max(lin.r,lin.g),max(lin.b,0.0001));
+        float tm=(lum/(1.+lum))*1.15;
+        rgb=srgbOetf(bt2020ToBt709(lin*(tm/lum)));
+    }else if(transfer==2){
+        // HLG (ARIB STD-B67) -> tone-map -> BT.709 -> sRGB.
+        vec3 lin=hlgInvOetf(rgb);
+        lin=lin/(1.+lin*0.6);
+        rgb=srgbOetf(bt2020ToBt709(lin));
+    }else if(colorSpace==2){
+        vec3 lin=pow(max(clamp(rgb,0.,1.),vec3(1e-6)),vec3(2.2));
+        rgb=srgbOetf(bt2020ToBt709(lin));
+    }
+    color=vec4(clamp(rgb,0.,1.),1.);
 })";
 
     struct CachedTexture {
@@ -103,6 +158,7 @@ void main(){
 
     int width_ = 0, height_ = 0;
     unsigned mediaW_ = 0, mediaH_ = 0;
+    int bitDepth_ = 8, colorSpace_ = 1, transfer_ = 0;
     bool hud_ = true, fullRange_ = false, bt709_ = true;
     std::string activePhotoKey_;
     GLuint activePhotoTex_ = 0;
@@ -125,10 +181,10 @@ void main(){
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
-    static void upload(GLuint& texture, const void* data, int w, int h, GLenum format = GL_RGBA, GLenum storage = GL_RGBA8) {
+    static void upload(GLuint& texture, const void* data, int w, int h, GLenum format = GL_RGBA, GLenum storage = GL_RGBA8, GLenum type = GL_UNSIGNED_BYTE) {
         bind(texture);
         if (format == GL_RGBA) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glTexImage2D(GL_TEXTURE_2D, 0, storage, w, h, 0, format, GL_UNSIGNED_BYTE, data);
+        glTexImage2D(GL_TEXTURE_2D, 0, storage, w, h, 0, format, type, data);
     }
 
     CachedTexture* findCached(const std::string& key) {
@@ -197,6 +253,9 @@ void main(){
         glUniform1i(uniform("uPlane"), 1);
         glUniform1i(uniform("vPlane"), 2);
         glUniform1i(uniform("mode"), mode);
+        glUniform1i(uniform("bitDepth"), bitDepth_);
+        glUniform1i(uniform("colorSpace"), colorSpace_);
+        glUniform1i(uniform("transfer"), transfer_);
         glUniform1f(uniform("alpha"), opacity);
         glUniform1f(uniform("seconds"), seconds);
         glUniform1i(uniform("hud"), hud_);
@@ -243,28 +302,35 @@ void main(){
         YuvFrame frame;
         if (!player_.next_frame(frame)) return;
         const int cw = frame.width / 2, ch = frame.height / 2;
-        if (static_cast<int>(mediaW_) != frame.width || static_cast<int>(mediaH_) != frame.height) {
+        const bool hi_bit = (frame.bit_depth > 8);
+        const bool prev_hi_bit = (bitDepth_ > 8);
+        if (static_cast<int>(mediaW_) != frame.width || static_cast<int>(mediaH_) != frame.height || hi_bit != prev_hi_bit) {
             drop(y_tex_); drop(u_tex_); drop(v_tex_);
         }
         fullRange_ = frame.full_range;
         bt709_ = frame.bt709;
+        bitDepth_ = frame.bit_depth;
+        colorSpace_ = frame.colorspace;
+        transfer_ = frame.transfer;
         mediaW_ = static_cast<unsigned>(frame.width);
         mediaH_ = static_cast<unsigned>(frame.height);
 
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        const GLenum storage = hi_bit ? GL_R16 : GL_R8;
+        const GLenum type = hi_bit ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, hi_bit ? 2 : 1);
         glActiveTexture(GL_TEXTURE0);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_y);
-        if (!y_tex_) upload(y_tex_, frame.y.data(), frame.width, frame.height, GL_RED, GL_R8);
-        else { bind(y_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GL_RED, GL_UNSIGNED_BYTE, frame.y.data()); }
+        if (!y_tex_) upload(y_tex_, frame.y.data(), frame.width, frame.height, GL_RED, storage, type);
+        else { bind(y_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GL_RED, type, frame.y.data()); }
 
         glActiveTexture(GL_TEXTURE1);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_uv);
-        if (!u_tex_) upload(u_tex_, frame.u.data(), cw, ch, GL_RED, GL_R8);
-        else { bind(u_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, GL_UNSIGNED_BYTE, frame.u.data()); }
+        if (!u_tex_) upload(u_tex_, frame.u.data(), cw, ch, GL_RED, storage, type);
+        else { bind(u_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, type, frame.u.data()); }
 
         glActiveTexture(GL_TEXTURE2);
-        if (!v_tex_) upload(v_tex_, frame.v.data(), cw, ch, GL_RED, GL_R8);
-        else { bind(v_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, GL_UNSIGNED_BYTE, frame.v.data()); }
+        if (!v_tex_) upload(v_tex_, frame.v.data(), cw, ch, GL_RED, storage, type);
+        else { bind(v_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, type, frame.v.data()); }
 
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -273,12 +339,15 @@ void main(){
     void stopVideo() {
         player_.shutdown();
         drop(y_tex_); drop(u_tex_); drop(v_tex_);
+        bitDepth_ = 8;
+        colorSpace_ = 1;
+        transfer_ = 0;
     }
 
     static std::string argument(JSContext* ctx, JSValueConst value) {
         std::size_t size = 0;
         auto str = JS_ToCStringLen(ctx, &size, value);
-        std::string result = str && size < 160 ? std::string(str, size) : "";
+        std::string result = str && size < 248 ? std::string(str, size) : "";
         JS_FreeCString(ctx, str);
         return result;
     }

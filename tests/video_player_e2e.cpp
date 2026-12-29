@@ -1,0 +1,368 @@
+// End-to-end host verification for NativeVideoPlayer, VideoStreamClient, key validation,
+// 8-bit VP9+Opus WebM, 10-bit VP9 Profile 2 BT.2020 PQ+Opus WebM, H.264+AAC MP4, and HEVC+AAC MP4.
+// Uses POSIX open/fstat/lseek/read (64-bit off_t) behind the exact same TFV1 VideoStreamClient API.
+#define TROFY_HOST_VIDEO_TEST 1
+#define TROFY_LOCAL_READER 1
+
+#include "../native/video_player.hpp"
+
+#include <atomic>
+#include <cassert>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <map>
+#include <string>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+static_assert(sizeof(off_t) >= 8, "64-bit off_t required");
+
+// --- Mock PS5 loopback loader (TFV1) backed by real POSIX 64-bit file I/O ---
+namespace {
+std::string g_media_root;
+int g_fake_errno = 0;
+int g_next_sock = 100;
+std::atomic<int> g_open_sockets{0};
+std::atomic<int> g_open_pools{0};
+std::atomic<int> g_net_refs{0};
+
+struct MockConn {
+    int fd = -1;
+    std::uint64_t fsize = 0;
+    std::string tx_buf;
+    std::string rx_buf;
+    std::size_t rx_off = 0;
+    bool got_elf = false;
+    bool got_frame = false;
+    bool stream_open = false;
+    trofy::ReaderFrame frame{};
+    void reset_file() {
+        if (fd >= 0) { ::close(fd); fd = -1; }
+        fsize = 0;
+        stream_open = false;
+    }
+};
+
+std::mutex g_mock_mu;
+std::map<int, MockConn> g_conns;
+} // namespace
+
+extern "C" {
+const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
+const unsigned long trofy_reader_elf_size = 64;
+
+int sceKernelUsleep(unsigned usec) { return ::usleep(usec); }
+int sceNetInit(void) { g_net_refs++; return 0; }
+int sceNetTerm(void) { g_net_refs--; return 0; }
+int sceNetPoolCreate(const char*, int, int) { g_open_pools++; return 1; }
+int sceNetPoolDestroy(int) { g_open_pools--; return 0; }
+int sceNetSocket(const char*, int family, int type, int proto) {
+    assert(family == 2 && type == 1 && proto == 6);
+    std::lock_guard<std::mutex> lock(g_mock_mu);
+    const int s = g_next_sock++;
+    g_conns[s] = MockConn{};
+    g_open_sockets++;
+    return s;
+}
+int sceNetSocketClose(int s) {
+    std::lock_guard<std::mutex> lock(g_mock_mu);
+    auto it = g_conns.find(s);
+    if (it != g_conns.end()) {
+        it->second.reset_file();
+        g_conns.erase(it);
+        g_open_sockets--;
+    }
+    return 0;
+}
+int sceNetSetsockopt(int, int, int, const void*, std::uint32_t) { return 0; }
+int* sceNetErrnoLoc(void) { return &g_fake_errno; }
+int sceNetConnect(int, const void* addr, std::uint32_t sz) {
+    const auto* p = static_cast<const unsigned char*>(addr);
+    assert(sz == 16 && p[0] == 16 && p[1] == 2 && p[4] == 127 && p[5] == 0 && p[6] == 0 && p[7] == 1);
+    return 0;
+}
+int sceNetSend(int s, const void* data, std::size_t size, int) {
+    std::lock_guard<std::mutex> lock(g_mock_mu);
+    auto it = g_conns.find(s);
+    if (it == g_conns.end()) return -1;
+    auto& c = it->second;
+    c.tx_buf.append(static_cast<const char*>(data), size);
+
+    if (!c.got_elf && c.tx_buf.size() >= trofy_reader_elf_size) {
+        c.tx_buf.erase(0, trofy_reader_elf_size);
+        c.got_elf = true;
+        c.rx_buf.append(trofy::reader_ready, 4);
+    } else if (c.got_elf && !c.got_frame && c.tx_buf.size() >= sizeof(trofy::ReaderFrame)) {
+        std::memcpy(&c.frame, c.tx_buf.data(), sizeof(trofy::ReaderFrame));
+        c.tx_buf.erase(0, sizeof(trofy::ReaderFrame));
+        c.got_frame = true;
+    }
+    if (c.got_frame && !c.stream_open && c.tx_buf.size() >= sizeof(trofy::VideoStreamOpen)) {
+        trofy::VideoStreamOpen req{};
+        std::memcpy(&req, c.tx_buf.data(), sizeof(req));
+        c.tx_buf.erase(0, sizeof(req));
+        std::string key(req.key);
+        trofy::VideoStreamHeader hdr{};
+        if (!trofy::valid_video_stream_key(key.data(), key.size())) {
+            hdr = {0, 1u, static_cast<std::uint32_t>(key.size())};
+        } else {
+            const std::string full = g_media_root + "/" + key;
+            errno = 0;
+            int fd = ::open(full.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (fd < 0) {
+                hdr = {0, 2u, static_cast<std::uint32_t>(errno)};
+            } else {
+                struct stat st{};
+                errno = 0;
+                if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+                    hdr = {0, 3u, static_cast<std::uint32_t>(errno)};
+                    ::close(fd);
+                } else if (st.st_size <= 0) {
+                    hdr = {0, 4u, 0u};
+                    ::close(fd);
+                } else {
+                    c.fd = fd;
+                    c.fsize = static_cast<std::uint64_t>(st.st_size);
+                    c.stream_open = true;
+                    hdr = {c.fsize, 0u, 0u};
+                }
+            }
+        }
+        c.rx_buf.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+    }
+    while (c.stream_open && c.tx_buf.size() >= sizeof(trofy::VideoStreamRead)) {
+        trofy::VideoStreamRead cmd{};
+        std::memcpy(&cmd, c.tx_buf.data(), sizeof(cmd));
+        c.tx_buf.erase(0, sizeof(cmd));
+        if (cmd.op == 0) {
+            c.reset_file();
+            break;
+        }
+        if (cmd.op != 1 || cmd.offset >= c.fsize) {
+            trofy::VideoStreamHeader eof{c.fsize, 1u, 0u};
+            c.rx_buf.append(reinterpret_cast<const char*>(&eof), sizeof(eof));
+            continue;
+        }
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(std::min<std::uint32_t>(cmd.length, 512 * 1024), c.fsize - cmd.offset));
+        if (::lseek(c.fd, static_cast<off_t>(cmd.offset), SEEK_SET) < 0) {
+            trofy::VideoStreamHeader err{c.fsize, 2u, static_cast<std::uint32_t>(errno)};
+            c.rx_buf.append(reinterpret_cast<const char*>(&err), sizeof(err));
+            continue;
+        }
+        std::vector<unsigned char> chunk(want);
+        std::size_t got = 0;
+        while (got < want) {
+            const ssize_t n = ::read(c.fd, chunk.data() + got, want - got);
+            if (n <= 0) break;
+            got += static_cast<std::size_t>(n);
+        }
+        trofy::VideoStreamHeader hdr{c.fsize, got ? 0u : 1u, static_cast<std::uint32_t>(got)};
+        c.rx_buf.append(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+        if (got) c.rx_buf.append(reinterpret_cast<const char*>(chunk.data()), got);
+    }
+    return static_cast<int>(size);
+}
+int sceNetRecv(int s, void* out, std::size_t size, int) {
+    std::lock_guard<std::mutex> lock(g_mock_mu);
+    auto it = g_conns.find(s);
+    if (it == g_conns.end()) return -1;
+    auto& c = it->second;
+    if (c.rx_off >= c.rx_buf.size()) {
+        g_fake_errno = EAGAIN;
+        return -1;
+    }
+    const std::size_t avail = c.rx_buf.size() - c.rx_off;
+    const std::size_t n = std::min(size, avail);
+    std::memcpy(out, c.rx_buf.data() + c.rx_off, n);
+    c.rx_off += n;
+    if (c.rx_off == c.rx_buf.size()) {
+        c.rx_buf.clear();
+        c.rx_off = 0;
+    }
+    return static_cast<int>(n);
+}
+} // extern "C"
+
+static void test_key_validation() {
+    auto ok = [](const char* s) { return trofy::valid_video_stream_key(s, std::strlen(s)); };
+    assert(ok("video/NPXS40087/PPSA01234/000/20261229_120000_00000001.webm"));
+    assert(ok("video/_QkVidEdt/Cyberpunk 2077 (PS5)/My Clip (HDR).webm"));
+    assert(ok("video/_ContExpt/Gran Turismo 7/Replay_01.MP4"));
+    // Verify long key (>160, <=240) succeeds.
+    std::string long_key = "video/_QkVidEdt/" + std::string(100, 'a') + "/" + std::string(100, 'b') + ".webm";
+    assert(long_key.size() == 222);
+    assert(trofy::valid_video_stream_key(long_key.data(), long_key.size()));
+    // Reject traversal, wrong root, bad extensions, control chars, >240 bytes.
+    assert(!ok("video/../secret.mp4"));
+    assert(!ok("video//a/b.webm"));
+    assert(!ok("video/a/.hidden.mp4"));
+    assert(!ok("photo/a/b.png"));
+    assert(!ok("video/a/b.txt"));
+    assert(!ok("video/a\\b.webm"));
+    std::string too_long = "video/_QkVidEdt/" + std::string(115, 'a') + "/" + std::string(115, 'b') + ".webm";
+    assert(too_long.size() > 240);
+    assert(!trofy::valid_video_stream_key(too_long.data(), too_long.size()));
+    std::puts("PASS: valid_video_stream_key accepts _QkVidEdt, _ContExpt, spaces, long keys, and rejects traversal");
+}
+
+static void test_clip(const std::string& label, const std::string& key, int expected_bits, int expected_cs, int expected_trc, bool expect_audio) {
+    trofy::NativeVideoPlayer player;
+    // Call shutdown() first to reproduce the original closing_=true regression!
+    player.shutdown();
+    const bool opened = player.open(1, key);
+    if (!opened) {
+        std::fprintf(stderr, "FAIL [%s]: open() failed: %s\n", label.c_str(), player.progress().error.c_str());
+        std::abort();
+    }
+    assert(player.progress().error.empty());
+
+    // Wait for real decoded video frames + audio samples.
+    bool got_frame = false;
+    trofy::YuvFrame first_frame;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (std::chrono::steady_clock::now() < deadline) {
+        auto diag = player.diagnostics();
+        auto prog = player.progress();
+        if (!prog.error.empty()) {
+            std::fprintf(stderr, "FAIL [%s]: decode error: %s\n", label.c_str(), prog.error.c_str());
+            std::abort();
+        }
+        if (!got_frame && player.next_frame(first_frame)) {
+            got_frame = true;
+        }
+        if (got_frame && diag.decoded_video_frames >= 2 && (!expect_audio || diag.decoded_audio_samples > 0)) break;
+        if (!prog.playing) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    auto diag = player.diagnostics();
+    auto prog = player.progress();
+    if (!got_frame || diag.decoded_video_frames < 1) {
+        std::fprintf(stderr, "FAIL [%s]: decoded_video_frames=%lld error=%s\n",
+                     label.c_str(), static_cast<long long>(diag.decoded_video_frames), prog.error.c_str());
+        std::abort();
+    }
+    if (expect_audio && diag.decoded_audio_samples <= 0) {
+        std::fprintf(stderr, "FAIL [%s]: decoded_audio_samples=%lld audio_codec=%s\n",
+                     label.c_str(), static_cast<long long>(diag.decoded_audio_samples), diag.audio_codec.c_str());
+        std::abort();
+    }
+    assert(first_frame.width > 0 && first_frame.height > 0);
+    assert(first_frame.bit_depth == expected_bits);
+    const std::size_t bpp = expected_bits > 8 ? 2u : 1u;
+    assert(first_frame.y.size() == static_cast<std::size_t>(first_frame.width) * first_frame.height * bpp);
+    assert(first_frame.u.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
+    assert(first_frame.v.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
+    if (expected_cs >= 0) assert(first_frame.colorspace == expected_cs);
+    if (expected_trc >= 0) assert(first_frame.transfer == expected_trc);
+
+    // Ensure non-empty luminance pixels.
+    bool non_zero = false;
+    for (unsigned char b : first_frame.y) { if (b != 0) { non_zero = true; break; } }
+    assert(non_zero);
+
+    // Verify pause / resume / seek cleanly without crashing or erroring.
+    if (player.running()) {
+        player.command("pause");
+        assert(player.paused());
+        player.command("resume");
+        assert(!player.paused());
+        player.seek_ms(1000);
+        const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        bool post_seek = false;
+        while (std::chrono::steady_clock::now() < seek_deadline && player.running()) {
+            trofy::YuvFrame sf;
+            if (player.next_frame(sf)) { post_seek = true; break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        assert(post_seek || !player.running());
+    }
+    assert(player.progress().error.empty());
+
+    // Deterministic stop & zero leaks.
+    player.command("stop");
+    assert(!player.running());
+
+    // Verify extract_video_keyframe_io produces a real non-empty thumbnail too.
+    trofy::VideoStreamClient sc;
+    std::atomic<bool> cancel{false};
+    std::string sc_err;
+    assert(sc.open(1, key, cancel, &sc_err));
+    struct Ctx { trofy::VideoStreamClient* c; std::atomic<bool>* cancel; } ctx{&sc, &cancel};
+    trofy::CustomVideoIO io{
+        &ctx,
+        [](void* op, unsigned char* buf, int sz) {
+            auto* p = static_cast<Ctx*>(op);
+            return p->c->read(buf, sz, *p->cancel);
+        },
+        [](void* op, int64_t off, int whence) {
+            auto* p = static_cast<Ctx*>(op);
+            return p->c->seek(off, whence);
+        }
+    };
+    trofy::OriginalImage thumb;
+    assert(trofy::extract_video_keyframe_io(io, thumb, 640, 360));
+    assert(thumb.width > 0 && thumb.height > 0 && !thumb.argb.empty());
+    sc.close();
+
+    std::printf("PASS [%s]: %dx%d %dbit cs=%d trc=%d vcodec=%s acodec=%s vframes=%lld asamples=%lld thumb=%ux%u\n",
+                label.c_str(), first_frame.width, first_frame.height, first_frame.bit_depth,
+                first_frame.colorspace, first_frame.transfer,
+                diag.video_codec.c_str(), diag.audio_codec.c_str(),
+                static_cast<long long>(diag.decoded_video_frames),
+                static_cast<long long>(diag.decoded_audio_samples),
+                thumb.width, thumb.height);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 5) {
+        std::fprintf(stderr, "Usage: %s <media_root> <vp9_8bit_key> <vp9_10bit_hdr_key> <h264_aac_key> [hevc_aac_key]\n", argv[0]);
+        return 2;
+    }
+    g_media_root = argv[1];
+    test_key_validation();
+
+    // Missing file must return a specific errno diagnostic instead of a vague message.
+    {
+        trofy::NativeVideoPlayer missing;
+        assert(!missing.open(1, "video/NPXS40087/PPSA00001/000/does_not_exist.webm"));
+        const std::string err = missing.progress().error;
+        assert(err.find("open() errno=") != std::string::npos);
+        assert(err.find("Unable to open clip stream") == std::string::npos);
+        std::printf("PASS [missing-diagnostic]: %s\n", err.c_str());
+    }
+
+    test_clip("VP9-8bit-Opus-WebM", argv[2], 8, -1, 0, true);
+    test_clip("VP9-10bit-PQ-Opus-WebM", argv[3], 10, 2, 1, true);
+    test_clip("H264-AAC-MP4", argv[4], 8, -1, 0, true);
+    if (argc >= 6 && argv[5][0]) {
+        test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
+    }
+
+    // Rapid switching stress test across all clips.
+    {
+        trofy::NativeVideoPlayer rapid;
+        for (int round = 0; round < 3; ++round) {
+            assert(rapid.open(1, argv[2]));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            assert(rapid.open(1, argv[3]));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            assert(rapid.open(1, argv[4]));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            rapid.shutdown();
+            assert(!rapid.running());
+        }
+        std::puts("PASS: rapid clip switching teardown cleanly");
+    }
+
+    assert(g_open_sockets.load() == 0);
+    assert(g_open_pools.load() == 0);
+    assert(g_net_refs.load() == 0);
+    std::puts("PASS: zero socket/pool/net leaks");
+    return 0;
+}

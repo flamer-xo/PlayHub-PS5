@@ -149,12 +149,12 @@ includes=[reader,hui/'src',shared,framework/'native/ps5',generated,gl/'include',
 sources.extend([ROOT/'native/artwork.cpp',ROOT/'native/startup_artwork.cpp',ROOT/'native/demand_artwork.cpp'])
 sources.extend([ROOT/'native/persistent_store.cpp',ROOT/'native/feedback.cpp',ROOT/'native/holiday_music_data.c',hui/'src/audio/mixer.cpp',hui/'src/platform/ps5/audio_out.cpp'])
 sources.append(ROOT/'native/json_number.c')
-# Minimal checksum-pinned static FFmpeg (no nasm/yasm required: pure Clang 18 C build).
+# Checksum-pinned static FFmpeg 7.1.1 with VP9/VP8/H.264/HEVC + Opus/AAC/Vorbis + swresample + swscale.
 ffmpeg_lock=json.loads((ROOT/'scripts/build-inputs-lock.json').read_text(encoding='utf-8'))['assets']['ffmpeg']
 ffmpeg_cache=ROOT/'output/build-inputs'/ffmpeg_lock['filename']
 ffmpeg_src=ROOT/'vendor/trofy-ffmpeg'
 ffmpeg_build=ROOT/'output/ffmpeg-ps5-build'
-ffmpeg_libs=[ffmpeg_build/p for p in ('libavformat/libavformat.a','libavcodec/libavcodec.a','libswresample/libswresample.a','libavutil/libavutil.a')]
+ffmpeg_libs=[ffmpeg_build/p for p in ('libavformat/libavformat.a','libavcodec/libavcodec.a','libswresample/libswresample.a','libswscale/libswscale.a','libavutil/libavutil.a')]
 if not ffmpeg_cache.exists():
     ffmpeg_cache.parent.mkdir(parents=True,exist_ok=True)
     common.fetch(ffmpeg_lock['upstream'],ffmpeg_cache,ffmpeg_lock['sha256'])
@@ -174,7 +174,9 @@ if not (ffmpeg_src/'configure').is_file():
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_bytes(archive.extractfile(member).read())
                 if member.mode&0o111:dest.chmod(dest.stat().st_mode|0o111)
-ffmpeg_stamp=ffmpeg_lock['sha256']+':n7.1.1-ps5-minimal-v1'
+nasm_bin=shutil.which('nasm')
+ffmpeg_asm_flags=['--enable-x86asm','--enable-pic','--disable-inline-asm'] if nasm_bin else ['--disable-asm','--disable-x86asm','--disable-inline-asm']
+ffmpeg_stamp=ffmpeg_lock['sha256']+':n7.1.1-ps5-v2-hevc-swscale-'+('nasm' if nasm_bin else 'c')
 ffmpeg_stamp_file=ffmpeg_build/'stamp.txt'
 if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_stamp and all(lib.is_file() for lib in ffmpeg_libs)):
     ffmpeg_build.mkdir(parents=True,exist_ok=True)
@@ -194,16 +196,17 @@ if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_st
         f'--cc={llvm}/clang',f'--ld={sdk}/bin/prospero-clang',
         f'--ar={llvm}/llvm-ar',f'--ranlib={llvm}/llvm-ranlib',f'--nm={llvm}/llvm-nm',f'--strip={llvm}/llvm-strip',
         f'--extra-cflags={ps5_ff_cflags}',f'--extra-ldflags=-L{sdk}/target/lib',
-        '--disable-everything','--disable-asm','--disable-x86asm','--disable-inline-asm',
+        '--disable-everything',*ffmpeg_asm_flags,
         '--disable-programs','--disable-doc','--disable-network','--disable-autodetect',
-        '--disable-avdevice','--disable-avfilter','--disable-postproc','--disable-swscale',
+        '--disable-avdevice','--disable-avfilter','--disable-postproc',
         '--disable-zlib','--disable-bzlib','--disable-lzma','--disable-iconv',
         '--disable-debug','--disable-shared','--enable-static','--enable-pthreads',
         '--disable-symver','--disable-stripping',
+        '--enable-protocol=file',
         '--enable-demuxer=matroska,mov',
-        '--enable-decoder=vp9,vp8,h264,opus,aac,vorbis',
-        '--enable-parser=vp9,vp8,h264,opus,aac,vorbis',
-        '--enable-swresample',
+        '--enable-decoder=vp9,vp8,h264,hevc,opus,aac,vorbis',
+        '--enable-parser=vp9,vp8,h264,hevc,opus,aac,vorbis',
+        '--enable-swresample','--enable-swscale',
     ],'ffmpeg-config')
     run_ff(['make','-j',str(os.cpu_count() or 4)],'ffmpeg-build')
     ffmpeg_stamp_file.write_text(ffmpeg_stamp)
@@ -409,7 +412,7 @@ for source in sources:
 if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
 receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
-receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero; 4-slot GL 4K photo LRU','pixel_cache_MiB':256,'pixel_cache_fallbacks_MiB':[192,128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg VP9/VP8/H.264 + Opus/AAC/Vorbis (TFV1 read-only stream + libSceAudioOut)','input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
+receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero; 4-slot GL 4K photo LRU','pixel_cache_MiB':256,'pixel_cache_fallbacks_MiB':[192,128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
 receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}
