@@ -6,10 +6,14 @@ export function ArtworkActivity({active,children}:{active:boolean;children:React
   return createElement(ArtworkActive.Provider,{value:active&&parent},children);
 }
 
-export type ArtKind = "cover" | "background" | "trophy" | "mediaThumb" | "photo";
+export type ArtKind = "cover" | "background" | "trophy" | "mediaThumb" | "photo" | "avatar";
 interface Lease { token: number; source?: string; error?: string; pending?: boolean; bytes?:number; width?:number;height?:number }
+interface ProfileAvatarInfo { source?: string; rev?: string; width?: number; height?: number }
 interface ArtworkBridge {
   warmCovers?(ids:string[]):void;
+  hasCover?(id:string):boolean;
+  avatar?():ProfileAvatarInfo|null;
+  refreshAvatar?():void;
   memory?():{heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};
   blurBackdrop?():string|null;
   blurAsset?(kind: ArtKind, key: string):string|null;
@@ -96,7 +100,12 @@ export function useOriginalArtState(kind: ArtKind, key: string, enabled = true):
     };
   }, [kind, key, enabled, version]);
   let cached:Lease|null|undefined;
-  if(enabled&&key)try{cached=globalThis.__trofyArtwork?.peek?.(kind,key);}catch{}
+  if(key&&(enabled||kind==="cover"))try{
+    if(kind!=="cover"||globalThis.__trofyArtwork?.hasCover?.(key)!==false){
+      cached=globalThis.__trofyArtwork?.peek?.(kind,key);
+    }
+  }catch{}
+  if (kind==="cover" && cached?.source) return cached;
   if (!enabled || !key) return { pending: false };
   if (cached?.source) return cached;
   if (state.key === identity) return state;

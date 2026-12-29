@@ -2358,6 +2358,58 @@ std::string web_console_titles(const Roots& roots,unsigned profile){
 static std::string file_cache_id(const std::string& path,const struct stat& st){
     return path+"|"+std::to_string(st.st_size)+"|"+std::to_string(st.st_mtim.tv_sec)+"|"+std::to_string(st.st_mtim.tv_nsec);
 }
+int open_video_stream(const Roots& roots,unsigned profile,const std::string& key,std::uint64_t& out_size,int& out_open_errno,int& out_raw_errno,std::string& out_resolved_path){
+    out_size=0;out_open_errno=0;out_raw_errno=0;out_resolved_path.clear();
+    if(!same_profile(profile)||!valid_video_stream_key(key.data(),key.size())||roots.media.empty()){
+        out_open_errno=EINVAL;
+        return -1;
+    }
+    const std::string full=roots.media+"/"+key;
+    out_resolved_path=full;
+    if(full.size()>512||full.find("/../")!=std::string::npos||full.find("/./")!=std::string::npos||full.find("//")!=std::string::npos){
+        out_open_errno=EINVAL;
+        return -1;
+    }
+    // Tier 1: exact same proven read-only open primitive used by 4K screenshots & web capture streaming.
+    errno=0;
+    int fd=checked_open(full,0);
+    if(fd<0){
+        out_open_errno=errno?errno:EIO;
+        // Tier 2: pure OrbisOS O_RDONLY (0) fallback with pre/post lstat/fstat validation (zero Linux-only flags).
+        struct stat pre{};
+        if(lstat(full.c_str(),&pre)==0&&S_ISREG(pre.st_mode)&&pre.st_size>0){
+            errno=0;
+            fd=raw_open(full.c_str(),0);
+            if(fd<0){
+                out_raw_errno=errno?errno:EIO;
+                return -1;
+            }
+            struct stat post{};
+            if(fstat(fd,&post)||!S_ISREG(post.st_mode)||post.st_dev!=pre.st_dev||post.st_ino!=pre.st_ino||post.st_size<=0){
+                out_raw_errno=errno?errno:EINVAL;
+                close(fd);
+                return -1;
+            }
+            out_size=static_cast<std::uint64_t>(post.st_size);
+            return fd;
+        }
+        out_raw_errno=errno?errno:ENOENT;
+        return -1;
+    }
+    struct stat st{};
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)){
+        out_open_errno=errno?errno:EISDIR;
+        close(fd);
+        return -1;
+    }
+    if(st.st_size<=0){
+        out_open_errno=ENODATA;
+        close(fd);
+        return -1;
+    }
+    out_size=static_cast<std::uint64_t>(st.st_size);
+    return fd;
+}
 std::string read_original_cache_id(const Roots& roots,unsigned profile,const ArtRequest& request,std::atomic<bool>& cancel,int budget_ms){
     Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,4000))};
     if(!same_profile(profile)||!context.alive())return {};

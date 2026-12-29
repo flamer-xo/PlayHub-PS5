@@ -14,12 +14,15 @@ import {PhotoMode} from "./photo-mode";
 import {cue,playTone,playSectionTone,playPhotoBlup,pulsePad,useExperience,useNavigationSound} from "./experience";
 import {
   cardRadius,
+  getLibraryLayout,
   getUiLayout,
   libraryFilterOrder,
   librarySortOrder,
   type LibraryFilter,
   type LibrarySort,
 } from "./ui-config";
+import { computeLibraryWindow, resolveLibraryMove } from "./library-layout-math";
+import { LibraryShowcaseLayout } from "./library-layouts";
 import type {ScreenProps} from "./screens";
 import {useCollectionPage} from "./collection-pages";
 import {ArtworkActivity,prefetchArtwork,useOriginalArtState} from "./original-art";
@@ -45,6 +48,9 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  const {focus,focusedKey}=useFocus();
  const {preferences,update}=useExperience();
  const cfg=getUiLayout(preferences.uiLayout);
+ const libLayoutId=preferences.libraryLayout;
+ const useShowcase=libLayoutId!=="classic_grid";
+ const libCfg=getLibraryLayout(libLayoutId);
  const playFmt=preferences.playtimeFormat;
  const shape=preferences.cardShape;
  const hideUnfocusedStats=preferences.coverStatsMode==="focus"||cfg.statsOnFocusByDefault===true;
@@ -60,7 +66,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
   else if(!filter&&libFilter==="platinum")setLibFilter("all");
  },[filter]);
 
- useNavigationSound(["library-all","library-ps5","library-ps4","library-platinum","library-in_progress","library-sort","library-search","library-clear-search","action-"],`${libFilter}:${sortMode}:${!!actions}:${cfg.id}`,!photo,true);
+ useNavigationSound(["library-all","library-ps5","library-ps4","library-platinum","library-in_progress","library-sort","library-search","library-clear-search","action-"],`${libFilter}:${sortMode}:${!!actions}:${cfg.id}:${libLayoutId}`,!photo,true);
  const photoVisible=!!photo;
  useLayoutEffect(()=>{
   if(!photoVisible)return;
@@ -103,15 +109,18 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  useOriginalArtState("background",selected?.id??"",holdProgress!==null&&!photo&&!actions&&(!selected?.custom||selected.hasBackground!==false));
 
  // Strict windowing/pagination for every layout (safe for catalog500 / 24 MiB cap).
- const isRail=cfg.libraryMode==="rail";
- const isVertical=cfg.libraryMode==="list"||cfg.libraryMode==="split";
- const cols=isVertical?1:isRail?cfg.visibleCount:cfg.cols;
- const start=isRail||isVertical
-  ? Math.max(0,Math.min(pos-Math.floor(cfg.visibleCount/2),Math.max(0,list.length-cfg.visibleCount)))
-  : cfg.id==="classic"
-   ? Math.max(0,Math.floor(pos/4)-1)*4
-   : Math.max(0,Math.floor(pos/cols)-1)*cols;
- const visible=list.slice(start,start+cfg.visibleCount);
+ const isRail=!useShowcase&&cfg.libraryMode==="rail";
+ const isVertical=!useShowcase&&(cfg.libraryMode==="list"||cfg.libraryMode==="split");
+ const cols=useShowcase?libCfg.cols:isVertical?1:isRail?cfg.visibleCount:cfg.cols;
+ const showcaseWin=useShowcase?computeLibraryWindow(libLayoutId,pos,list.length):null;
+ const start=showcaseWin
+  ? showcaseWin.start
+  : isRail||isVertical
+   ? Math.max(0,Math.min(pos-Math.floor(cfg.visibleCount/2),Math.max(0,list.length-cfg.visibleCount)))
+   : cfg.id==="classic"
+    ? Math.max(0,Math.floor(pos/4)-1)*4
+    : Math.max(0,Math.floor(pos/cols)-1)*cols;
+ const visible=showcaseWin?list.slice(showcaseWin.start,showcaseWin.end):list.slice(start,start+cfg.visibleCount);
  const gridStart=start;
  const gridStep=cfg.id==="classic"?316:cfg.rowGap;
 
@@ -183,6 +192,15 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  // Continue D-pad movement smoothly across paged windows matching the layout's exact geometry.
  useNavigationEvents(event=>{
   if(actions||photo||(event.type!=="blocked"&&event.type!=="move")||!focusedKey?.startsWith("library-cover-"))return;
+  if(useShowcase){
+   const dir=event.direction;
+   if(dir==="left"||dir==="right"||dir==="up"||dir==="down"){
+    const next=resolveLibraryMove(libLayoutId,pos,list.length,dir);
+    if(next===null){if(dir==="up")focus(`library-${libFilter}`);}
+    else if(next!==pos)move(next);
+   }
+   return;
+  }
   if(isRail){
    if(event.direction==="right"&&pos+1<list.length)move(pos+1);
    else if(event.direction==="left"&&pos>0)move(pos-1);
@@ -200,10 +218,10 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  const rCover=cardRadius(shape,6);
 
  // Classic layout keeps the exact approved container origin/size (166, 182, 1264x672).
- const stageX=cfg.id==="classic"?166:48;
- const stageY=cfg.id==="classic"?182:186;
- const stageW=cfg.id==="classic"?1264:1504;
- const stageH=cfg.id==="classic"?672:664;
+ const stageX=!useShowcase&&cfg.id==="classic"?166:48;
+ const stageY=!useShowcase&&cfg.id==="classic"?182:186;
+ const stageW=!useShowcase&&cfg.id==="classic"?1264:1504;
+ const stageH=!useShowcase&&cfg.id==="classic"?672:664;
 
  // In classic layout keep the exact 1044..1494 feel for core filters, while fitting PS5/PS4/In Progress/Sort cleanly.
  const filterChoices=libraryFilterOrder.map((opt,i)=>({
@@ -230,8 +248,18 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
   if(a==="square-hold"&&selected&&focusedKey?.startsWith("library-cover-")){setHoldProgress(null);if(preferences.haptic>=0)pulsePad(0);openPhoto(selected);return true;}
   if(a==="square"&&selected&&focusedKey?.startsWith("library-cover-")){if(preferences.sound>=0)playSectionTone(cue.record);setActions(selected);return true;}
   if(a==="triangle"){search();return true;}
-  if(a==="l2"||a==="r2"){move(pos+(a==="r2"?cfg.pageStride:-cfg.pageStride));return true;}
+  if(a==="l2"||a==="r2"){
+   const stride=useShowcase?libCfg.pageStride:cfg.pageStride;
+   move(pos+(a==="r2"?stride:-stride));
+   return true;
+  }
   if(focusedKey?.startsWith("library-cover-")){
+   if(useShowcase&&(a==="left"||a==="right"||a==="up"||a==="down")){
+    const next=resolveLibraryMove(libLayoutId,pos,list.length,a);
+    if(next===null)focus(`library-${libFilter}`);
+    else if(next!==pos)move(next);
+    return true;
+   }
    if(isRail){
     if(a==="right"){if(pos+1<list.length)move(pos+1);return true;}
     if(a==="left"){if(pos>0)move(pos-1);return true;}
@@ -257,13 +285,13 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
   <Box w={1600} h={900} c={p.bg}>
    <ArtworkActivity active={!photo}>
    <ConsoleHeader p={p} s={s} page="games" home={false} go={go} search={search} library libraryTarget={list.length?`library-cover-${pos}`:"library-all"}/>
-   <Box x={cfg.id==="classic"?180:48} y={96} w={460}>
+   <Box x={!useShowcase&&cfg.id==="classic"?180:48} y={96} w={460}>
     <Label size={36} bold color={p.ink}>Sua biblioteca</Label>
     <Label size={16} color={p.muted} style={{marginTop:4}}>
-     {list.length} jogos{query?` · “${query}”`:""}
+     {list.length} jogos{query?` · “${query}”`:""}{useShowcase?` · ${libCfg.name}`:""}
     </Label>
    </Box>
-   <Box x={cfg.id==="classic"?668:564} y={120} w={cfg.id==="classic"?830:988}>
+   <Box x={!useShowcase&&cfg.id==="classic"?668:564} y={120} w={!useShowcase&&cfg.id==="classic"?830:988}>
     <View style={{flexDirection:"row",gap:10,alignItems:"center",justifyContent:"flex-end"}}>
      <SelectionRail p={p} distinctFocus radius={cardRadius(shape,24)} height={44} gap={8} selected={`library-${libFilter}`} choices={filterChoices}/>
      <Button p={p} focusKey="library-sort" label={`Sort: ${sortLabel}`}
@@ -286,6 +314,28 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
    </Box>
 
    <Box x={stageX} y={stageY} w={stageW} h={stageH} style={{overflow:"hidden"}}>
+    {libLayoutId!=="classic_grid"?(
+     <LibraryShowcaseLayout
+      layoutId={libLayoutId}
+      p={p}
+      list={list}
+      visible={visible}
+      start={start}
+      pos={pos}
+      selected={selected}
+      platinum={platinum}
+      trophies={s.trophies}
+      shape={shape}
+      playFmt={playFmt}
+      libFilter={libFilter}
+      focusedKey={focusedKey}
+      holdProgress={holdProgress}
+      stageW={stageW}
+      stageH={stageH}
+      select={select}
+      open={open}
+     />
+    ):<>
     {/* === XMB SPLIT-VIEW (Left List + Live Right Showcase Panel) === */}
     {cfg.libraryMode==="split"?<>
      <View style={{width:576,height:stageH,position:"relative"}}>
@@ -482,6 +532,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
       return <Slide rect={{x:slideX,y:slideY,width:slideW,height:slideH}} border borderWidth={4} radius={cardRadius(shape,9)} color={p.accent} visible={!!selected&&!!focusedKey?.startsWith("library-cover-")} layer={2}/>;
      })()}
     </View>:null}
+    </>}
    </Box>
 
    {!list.length?<Box x={244} y={300}><Empty p={p} title="Nenhum jogo neste filtro" subtitle="Volte a Todos ou faça outra busca."/></Box>:null}

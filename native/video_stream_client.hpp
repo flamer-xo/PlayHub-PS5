@@ -93,24 +93,37 @@ class VideoStreamClient {
         return key.substr(dot);
     }
 
+    static std::string tail55(const std::string& path) {
+        if (path.size() <= 55) return path;
+        return "..." + path.substr(path.size() - 52);
+    }
+
     static std::string format_header_err(const VideoStreamHeader& hdr, const std::string& key) {
-        char buf[160]{};
+        char buf[220]{};
         const auto ext = describe_ext(key);
+        const std::string tail = tail55("/user/av_contents/" + key);
         switch (hdr.status) {
             case 1:
-                std::snprintf(buf, sizeof buf, "TFV1 rejected path/ext (%s, len=%zu)", ext.c_str(), key.size());
+                std::snprintf(buf, sizeof buf, "TFV1 rejected path/ext (%s, len=%zu) path=%s", ext.c_str(), key.size(), tail.c_str());
                 break;
-            case 2:
-                std::snprintf(buf, sizeof buf, "open() errno=%u (%s)", hdr.length, ext.c_str());
+            case 2: {
+                const unsigned open_err = hdr.length & 0xffu;
+                const unsigned raw_err = (hdr.length >> 8) & 0xffu;
+                if (raw_err) {
+                    std::snprintf(buf, sizeof buf, "open=%u raw=%u path=%s", open_err, raw_err, tail.c_str());
+                } else {
+                    std::snprintf(buf, sizeof buf, "open=%u (%s) path=%s", open_err, ext.c_str(), tail.c_str());
+                }
                 break;
+            }
             case 3:
-                std::snprintf(buf, sizeof buf, "fstat()/non-regular errno=%u (%s)", hdr.length, ext.c_str());
+                std::snprintf(buf, sizeof buf, "fstat=%u (%s) path=%s", hdr.length, ext.c_str(), tail.c_str());
                 break;
             case 4:
-                std::snprintf(buf, sizeof buf, "empty clip file (%s)", ext.c_str());
+                std::snprintf(buf, sizeof buf, "empty clip (%s) path=%s", ext.c_str(), tail.c_str());
                 break;
             default:
-                std::snprintf(buf, sizeof buf, "TFV1 open status=%u detail=%u (%s)", hdr.status, hdr.length, ext.c_str());
+                std::snprintf(buf, sizeof buf, "TFV1 status=%u detail=%u (%s) path=%s", hdr.status, hdr.length, ext.c_str(), tail.c_str());
                 break;
         }
         return buf;
@@ -386,4 +399,110 @@ public:
 #endif
     }
 };
+
+// Pure, 64-bit seekable HTTP Range reader usable as a buffered AVIOContext
+// fallback whenever direct filesystem open returns EPERM.
+class HttpRangeStream {
+public:
+    using FetchFn = bool (*)(void* ctx, std::uint64_t start, std::uint64_t end,
+                             std::uint64_t& out_total, int& out_status,
+                             std::string& out_body);
+private:
+    void* ctx_ = nullptr;
+    FetchFn fetch_ = nullptr;
+    std::uint64_t total_size_ = 0;
+    std::uint64_t cursor_ = 0;
+    std::uint64_t buf_start_ = 0;
+    std::string buf_;
+    int last_status_ = 0;
+    bool open_ = false;
+    static constexpr std::uint64_t kChunkBytes = 256 * 1024;
+public:
+    static bool parse_content_range_total(const std::string& header, std::uint64_t& out_total) {
+        const auto slash = header.rfind('/');
+        if (slash == std::string::npos || slash + 1 >= header.size()) return false;
+        const std::string tail = header.substr(slash + 1);
+        if (tail == "*") return false;
+        std::uint64_t val = 0;
+        for (char c : tail) {
+            if (c < '0' || c > '9') break;
+            if (val > (UINT64_MAX - 9) / 10) return false;
+            val = val * 10 + static_cast<std::uint64_t>(c - '0');
+        }
+        if (val == 0) return false;
+        out_total = val;
+        return true;
+    }
+    bool open(void* ctx, FetchFn fn, int* out_http_status = nullptr) {
+        close();
+        if (!fn) return false;
+        ctx_ = ctx;
+        fetch_ = fn;
+        std::uint64_t total = 0;
+        int status = 0;
+        std::string body;
+        if (!fetch_(ctx_, 0, kChunkBytes - 1, total, status, body) || (status != 200 && status != 206) || total == 0) {
+            last_status_ = status;
+            if (out_http_status) *out_http_status = status;
+            return false;
+        }
+        total_size_ = total;
+        buf_start_ = 0;
+        buf_ = std::move(body);
+        cursor_ = 0;
+        last_status_ = status;
+        open_ = true;
+        if (out_http_status) *out_http_status = status;
+        return true;
+    }
+    int last_status() const { return last_status_; }
+    std::uint64_t size() const { return total_size_; }
+    int read(unsigned char* dst, int max_bytes) {
+        if (!open_ || !dst || max_bytes <= 0) return -1;
+        if (cursor_ >= total_size_) return 0;
+        if (cursor_ < buf_start_ || cursor_ >= buf_start_ + buf_.size()) {
+            const std::uint64_t end = std::min<std::uint64_t>(total_size_ - 1, cursor_ + kChunkBytes - 1);
+            std::uint64_t total = total_size_;
+            int status = 0;
+            std::string body;
+            if (!fetch_(ctx_, cursor_, end, total, status, body) || (status != 200 && status != 206) || body.empty()) {
+                last_status_ = status;
+                return -1;
+            }
+            total_size_ = total;
+            buf_start_ = cursor_;
+            buf_ = std::move(body);
+            last_status_ = status;
+        }
+        const std::size_t off = static_cast<std::size_t>(cursor_ - buf_start_);
+        const std::size_t avail = buf_.size() - off;
+        const std::size_t take = std::min<std::size_t>(static_cast<std::size_t>(max_bytes), avail);
+        std::memcpy(dst, buf_.data() + off, take);
+        cursor_ += take;
+        return static_cast<int>(take);
+    }
+    std::int64_t seek(std::int64_t offset, int whence) {
+        if (!open_) return -1;
+        if (whence == 0x10000 /* AVSEEK_SIZE */) return static_cast<std::int64_t>(total_size_);
+        std::int64_t next = 0;
+        if (whence == 0 /* SEEK_SET */) next = offset;
+        else if (whence == 1 /* SEEK_CUR */) next = static_cast<std::int64_t>(cursor_) + offset;
+        else if (whence == 2 /* SEEK_END */) next = static_cast<std::int64_t>(total_size_) + offset;
+        else return -1;
+        if (next < 0) next = 0;
+        if (static_cast<std::uint64_t>(next) > total_size_) next = static_cast<std::int64_t>(total_size_);
+        cursor_ = static_cast<std::uint64_t>(next);
+        return next;
+    }
+    void close() {
+        open_ = false;
+        ctx_ = nullptr;
+        fetch_ = nullptr;
+        total_size_ = 0;
+        cursor_ = 0;
+        buf_start_ = 0;
+        buf_.clear();
+    }
+};
 }
+

@@ -209,15 +209,15 @@ int main(int argc,char** argv){
         std::string key=open_req.key;
         auto reject=[&](unsigned status,unsigned detail){trofy::VideoStreamHeader h{0,status,detail};(void)send(&h,sizeof h);return 0;};
         if(!trofy::valid_video_stream_key(key.data(),key.size()))return reject(1,static_cast<unsigned>(key.size()));
-        const std::string full=roots.media+"/"+key;
-        errno=0;
-        int fd=open(full.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-        if(fd<0)return reject(2,static_cast<unsigned>(errno));
-        struct stat st{};
-        errno=0;
-        if(fstat(fd,&st)||!S_ISREG(st.st_mode)){const unsigned err=static_cast<unsigned>(errno);close(fd);return reject(3,err);}
-        if(st.st_size<=0){close(fd);return reject(4,0);}
-        const std::uint64_t fsize=static_cast<std::uint64_t>(st.st_size);
+        std::uint64_t fsize=0;
+        int open_err=0,raw_err=0;
+        std::string resolved_path;
+        int fd=trofy::open_video_stream(roots,request.profile,key,fsize,open_err,raw_err,resolved_path);
+        if(fd<0){
+            if(open_err==ENODATA)return reject(4,0);
+            const unsigned packed=(static_cast<unsigned>(open_err)&0xffu)|((static_cast<unsigned>(raw_err)&0xffu)<<8);
+            return reject(2,packed);
+        }
         trofy::VideoStreamHeader ready_hdr{fsize,0,0};
         if(!send(&ready_hdr,sizeof ready_hdr)){close(fd);return 1;}
         std::vector<unsigned char> buf(512*1024);
@@ -269,7 +269,7 @@ int main(int argc,char** argv){
         std::string kinds[trofy::art_batch_max];
         for(unsigned i=0;i<batch.count;i++){
             auto& wire=batch.requests[i];if(!memchr(wire.key,0,sizeof wire.key))return 1;
-            kinds[i]=wire.kind==1?"cover":wire.kind==2?"background":wire.kind==3?"trophy":wire.kind==4?"mediaThumb":wire.kind==5?"photo":"";
+            kinds[i]=wire.kind==1?"cover":wire.kind==2?"background":wire.kind==3?"trophy":wire.kind==4?"mediaThumb":wire.kind==5?"photo":wire.kind==6?"avatar":"";
             if(kinds[i].empty())return 1;
         }
 #ifdef TROFY_DISK_HELPER
@@ -278,6 +278,15 @@ int main(int argc,char** argv){
         const bool disk=false;
 #endif
         (void)disk;
+#ifdef TROFY_DISK_HELPER
+        auto fnv16=[](const std::string& s)->std::string{
+            std::uint64_t h=14695981039346656037ULL;
+            for(unsigned char c:s){h^=c;h*=1099511628211ULL;}
+            char out[17]{};
+            snprintf(out,sizeof out,"%016llx",static_cast<unsigned long long>(h));
+            return out;
+        };
+#endif
         struct JobResult {trofy::OriginalImage image;unsigned failure=4;};
         struct Pool {
             const trofy::Roots* roots=nullptr;
@@ -311,9 +320,41 @@ int main(int argc,char** argv){
             auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(pool.until-Clock::now()).count();
             if(remaining>0&&trofy_payload_connected()){
 #ifdef TROFY_DISK_HELPER
+                if(kind=="avatar"){
+                    const std::string pkey=trofy::profile_avatar_key(pool.profile);
+                    std::vector<unsigned char> av_bytes;std::string av_fmt,av_rev;
+                    failure=1;
+                    if(pool.disk&&trofy::read_profile_avatar(pkey,av_bytes,av_fmt,av_rev)&&!av_bytes.empty()){
+                        trofy::OriginalImage decoded;
+                        if(trofy::original_raster(av_bytes,decoded,std::min<std::size_t>(item_budget/4,512*512))&&!decoded.argb.empty()){
+                            image=std::move(decoded);
+                            failure=0;
+                        }else{
+                            failure=2;
+                        }
+                    }
+                    if(!image.argb.empty()){
+                        const std::size_t need=image.argb.size()*4;
+                        std::lock_guard<std::mutex> lock(pool.budget_mutex);
+                        if(need<=pool.budget_left){pool.budget_left-=need;pool.results[i].image=std::move(image);pool.results[i].failure=0;}
+                        else pool.results[i].failure=3;
+                    }else{
+                        pool.results[i].failure=failure;
+                    }
+                    return;
+                }
                 bool cached=false;
+                std::string cover_rev_hex;
+                // 0. Fast stat-keyed 320x320 JPEG Q92 cover cache under /data/playhub/cover_cache/v1/.
+                if(pool.disk&&kind=="cover"){
+                    auto cid=trofy::read_original_cache_id(*pool.roots,pool.profile,{kind,wire.key},*pool.canceled,static_cast<int>(remaining));
+                    if(!cid.empty()){
+                        cover_rev_hex=fnv16(cid);
+                        cached=trofy::cached_cover_fast(wire.key,cover_rev_hex,image,item_budget);
+                    }
+                }
                 // 1. Existing per-profile cover/background cache preserves uninstalled history.
-                if(pool.disk&&(kind=="cover"||kind=="background")){
+                if(!cached&&pool.disk&&(kind=="cover"||kind=="background")){
                     cached=trofy::cached_artwork(pool.profile,kind,wire.key,image,item_budget);
                 }
                 // 2. Fast stat-keyed HD thumbnail cache under /data/playhub/thumb_cache/ (zero source read/decode on hit).
@@ -373,6 +414,10 @@ int main(int argc,char** argv){
                     if(pool.disk&&!image.argb.empty()&&trofy_payload_connected()){
                         int user=-1;
                         if(!sceUserServiceGetForegroundUser(&user)&&static_cast<unsigned>(user)==pool.profile){
+                            if(kind=="cover"&&!source.cache_id.empty()){
+                                const auto rev=cover_rev_hex.empty()?fnv16(source.cache_id):cover_rev_hex;
+                                (void)trofy::save_cover_fast(wire.key,rev,image);
+                            }
                             if((kind=="cover"||kind=="background")&&std::strncmp(wire.key,"custom_gallery/",15)!=0){
                                 (void)trofy::save_artwork(pool.profile,kind,wire.key,image);
                             }
@@ -447,7 +492,19 @@ int main(int argc,char** argv){
         while(remaining&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;
             auto n=read(STDIN_FILENO,q,remaining);if(n<=0)return 1;q+=n;remaining-=n;}
         if(remaining||!memchr(wire.game,0,sizeof wire.game)||!memchr(wire.cursor,0,sizeof wire.cursor)
-           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3&&wire.kind!=4))return 1;
+           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3&&wire.kind!=4&&wire.kind!=5))return 1;
+        if(wire.kind==5){
+#ifdef TROFY_DISK_HELPER
+            const bool disk_av=trofy::initialize_store(request.profile);
+            const std::string rev=disk_av?trofy::profile_avatar_revision(trofy::profile_avatar_key(request.profile)):std::string{};
+            trofy::CatalogJson reply={{"hasAvatar",!rev.empty()},{"rev",rev}};
+            const std::string answer=reply.dump();
+#else
+            const std::string answer="{\"hasAvatar\":false,\"rev\":\"\"}";
+#endif
+            trofy::ReaderFrame response{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(answer.size()),0};
+            return send(&response,sizeof response)&&send(answer.data(),answer.size())?0:1;
+        }
         if(wire.kind==4){
             page={"","media-index",""};
         }else{

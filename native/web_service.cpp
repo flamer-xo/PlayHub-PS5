@@ -237,6 +237,29 @@ bool is_simple_json_post(std::string_view method,std::string_view path){
 bool is_avatar_upload_post(std::string_view method,std::string_view path){
     return method=="POST"&&path=="/api/wrapped-avatar";
 }
+bool parse_profile_avatar_route(std::string_view path,std::string& out_key,bool& out_meta){
+    out_key.clear();out_meta=false;
+    const auto q=path.find('?');
+    if(q!=path.npos)path=path.substr(0,q);
+    if(path=="/api/profile-avatar")return true;
+    if(path=="/api/profile-avatar/meta"){out_meta=true;return true;}
+    constexpr std::string_view prefix="/api/profile-avatar/";
+    if(!path.starts_with(prefix))return false;
+    auto rest=path.substr(prefix.size());
+    if(rest.ends_with("/meta")){out_meta=true;rest=rest.substr(0,rest.size()-5);}
+    if(rest.empty()||rest.size()>32||rest[0]=='.'||rest=="."||rest=="..")return false;
+    for(unsigned char c:rest){
+        const bool ok=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-';
+        if(!ok)return false;
+    }
+    out_key.assign(rest);
+    return true;
+}
+bool is_profile_avatar_mutation(std::string_view method,std::string_view path){
+    if(method!="POST"&&method!="PUT"&&method!="DELETE")return false;
+    std::string key;bool meta=false;
+    return parse_profile_avatar_route(path,key,meta)&&!meta;
+}
 bool is_npwr_sv(std::string_view id){
     return id.size()==12&&id.starts_with("NPWR")&&id[9]=='_'&&id.find_first_not_of("0123456789",4)==9&&id.find_first_not_of("0123456789",10)==id.npos;
 }
@@ -276,6 +299,7 @@ std::uint64_t request_body_limit(std::string_view method,std::string_view path){
     if(is_ps4_progress_import_post(method,path))return 32ULL*1024*1024;
     if(method=="POST"&&is_custom_upload_path(path))return path.ends_with("/upload-gallery")?4*1024*1024:2*1024*1024;
     if(is_avatar_upload_post(method,path))return 2*1024*1024;
+    if((method=="POST"||method=="PUT")&&is_profile_avatar_mutation(method,path))return 2*1024*1024;
     if(is_custom_json_post(method,path)||is_playtime_post(method,path)||is_simple_json_post(method,path)||is_ps4_progress_json_post(method,path))return 65536;
     return 128;
 }
@@ -1050,10 +1074,11 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     const bool custom_post=is_custom_json_post(req.method,req.path)||(is_custom_upload_path(req.path)&&req.method=="POST");
     const bool simple_post=is_simple_json_post(req.method,req.path);
     const bool avatar_post=is_avatar_upload_post(req.method,req.path);
+    const bool profile_avatar_mut=is_profile_avatar_mutation(req.method,req.path);
     const bool backup_import=is_backup_import_path(req.method,req.path);
     const bool ps4_progress_post=is_ps4_progress_json_post(req.method,req.path);
     const bool ps4_progress_import=is_ps4_progress_import_post(req.method,req.path);
-    const bool any_post=prepare||rename_game||playtime_post||custom_post||simple_post||avatar_post||backup_import||ps4_progress_post||ps4_progress_import;
+    const bool any_post=prepare||rename_game||playtime_post||custom_post||simple_post||avatar_post||profile_avatar_mut||backup_import||ps4_progress_post||ps4_progress_import;
     if(any_post&&req.header("origin")!="http://"+authority){reply(fd,"403 Forbidden");return;}
     if(!any_post&&req.method!="GET"&&req.method!="HEAD"){reply(fd,"405 Method Not Allowed");return;}
     const bool head=req.method=="HEAD";
@@ -1069,8 +1094,9 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
     }
     const auto ticket_at=req.path.starts_with(download_path)?req.path.find("?ticket="):req.path.npos;
     const auto query=req.path.find('?');
-    const bool is_image_route=req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/preview/")||req.path.starts_with("/api/trophy/")||req.path.starts_with("/api/wrapped-avatar");
-    const bool valid_ver=query!=req.path.npos&&query+11==req.path.size()&&(req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/wrapped-avatar"))
+    const bool is_profile_av_path=req.path.starts_with("/api/profile-avatar");
+    const bool is_image_route=req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/preview/")||req.path.starts_with("/api/trophy/")||req.path.starts_with("/api/wrapped-avatar")||is_profile_av_path;
+    const bool valid_ver=query!=req.path.npos&&query+11==req.path.size()&&(req.path.starts_with("/api/cover/")||req.path.starts_with("/api/background/")||req.path.starts_with("/api/wrapped-avatar")||is_profile_av_path)
         &&req.path.substr(query,3)=="?v="&&hex(std::string_view(req.path).substr(query+3),8);
     const bool image_retry=is_image_route&&(req.path.ends_with("?image_retry=1")||req.path.ends_with("?image_retry=2")||valid_ver);
     const auto resource=req.path.substr(0,image_retry?query:ticket_at);
@@ -1120,6 +1146,49 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
         const int rc=save_wrapped_avatar(reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),fname);
         if(rc==200)reply(fd,"200 OK",Json{{"avatarFile",fname}}.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
         else reply(fd,rc==413?"413 Payload Too Large":rc==415?"415 Unsupported Media Type":rc==507?"507 Insufficient Storage":rc==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+        return;
+    }
+    if(is_profile_av_path){
+        const auto cookie_hdr=state.renew_cookie(req.header("cookie"));
+        std::string explicit_key;bool is_meta=false;
+        if(!parse_profile_avatar_route(resource,explicit_key,is_meta)){reply(fd,"400 Bad Request","{}","application/json",cookie_hdr);return;}
+        const std::string pkey=explicit_key.empty()?profile_avatar_key(profile):explicit_key;
+        if(!valid_profile_key(pkey)){reply(fd,"400 Bad Request","{}","application/json",cookie_hdr);return;}
+        if(is_meta&&(req.method=="GET"||req.method=="HEAD")){
+            const auto rev=profile_avatar_revision(pkey);
+            const auto body=Json{{"profileKey",pkey},{"hasAvatar",!rev.empty()},{"rev",rev},{"url",explicit_key.empty()?"/api/profile-avatar":"/api/profile-avatar/"+pkey}}.dump(-1,' ',false,Json::error_handler_t::replace);
+            if(head)response_head(fd,"200 OK","application/json",body.size(),cookie_hdr,"private, no-store");
+            else reply(fd,"200 OK",body,"application/json",cookie_hdr);
+            return;
+        }
+        if(req.method=="GET"||req.method=="HEAD"){
+            std::vector<unsigned char> bytes;std::string fmt,rev;
+            if(!read_profile_avatar(pkey,bytes,fmt,rev)||bytes.empty()){reply(fd,"404 Not Found","{}","application/json",cookie_hdr);return;}
+            const std::string etag="\""+media_id(rev)+"\"";
+            const std::string hdrs="ETag: "+etag+"\r\nX-Avatar-Rev: "+media_id(rev)+"\r\n"+cookie_hdr;
+            if(req.header("if-none-match")==etag){response_head(fd,"304 Not Modified",mime(fmt),0,hdrs,"private, max-age=0, must-revalidate");return;}
+            if(response_head(fd,"200 OK",mime(fmt),bytes.size(),hdrs,"private, max-age=0, must-revalidate")&&!head)
+                transmit(fd,bytes.data(),bytes.size(),Clock::now()+6s);
+            return;
+        }
+        if(req.method=="POST"||req.method=="PUT"){
+            std::string fname,rev;
+            const int rc=save_profile_avatar(pkey,reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),fname,rev);
+            if(rc==200){
+                const auto body=Json{{"profileKey",pkey},{"filename",fname},{"rev",rev},{"hasAvatar",true}}.dump(-1,' ',false,Json::error_handler_t::replace);
+                reply(fd,"200 OK",body,"application/json",cookie_hdr);
+            }else{
+                reply(fd,rc==413?"413 Payload Too Large":rc==415?"415 Unsupported Media Type":rc==507?"507 Insufficient Storage":rc==400?"400 Bad Request":"500 Internal Server Error","{}","application/json",cookie_hdr);
+            }
+            return;
+        }
+        if(req.method=="DELETE"){
+            const int rc=delete_profile_avatar(pkey);
+            if(rc==200)reply(fd,"200 OK",Json{{"profileKey",pkey},{"removed",true},{"hasAvatar",false}}.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
+            else reply(fd,"500 Internal Server Error","{}","application/json",cookie_hdr);
+            return;
+        }
+        reply(fd,"405 Method Not Allowed","{}","application/json",cookie_hdr);
         return;
     }
     if(req.path=="/api/backup/export"&&req.method=="GET"){

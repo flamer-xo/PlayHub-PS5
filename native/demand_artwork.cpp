@@ -57,15 +57,24 @@ std::deque<std::string> library;
 std::uint64_t warm_after=0;
 bool sample_color(const Asset&,unsigned&);
 unsigned profile=0,next_token=0;
-// Keep strictly below ERUI_IMAGE_REGISTRY_MAX (256) so baked assets, QR codes,
-// startup art and card backdrops always have guaranteed registry slots.
-constexpr std::size_t slot_limit=192;
-constexpr unsigned warming_queue_limit=48;
+// Separate pools keep total registered images strictly below ERUI_IMAGE_REGISTRY_MAX (256):
+//   cover_pool_limit (160) + other_slot_limit (64) + 1 avatar = 225 max (< 256).
+// Gallery thumbnails and 4K photos can NEVER evict cached game covers.
+constexpr std::size_t cover_pool_limit=160;
+constexpr std::size_t other_slot_limit=64;
+constexpr unsigned warming_queue_limit=64;
 std::size_t cache_budget=trofy::original_cache_budget;
 std::size_t photo_lru_limit(){return cache_budget>=192*1024*1024?4u:cache_budget>=128*1024*1024?3u:2u;}
 std::vector<std::string> ready_photos;
 std::size_t peak_pixels=0;
 std::uint64_t frame=0,touch=0;
+// Dedicated non-evicting native slot for the synced profile avatar.
+std::string avatar_source,avatar_rev,avatar_pending_rev;
+trofy::OriginalImage avatar_image;
+unsigned avatar_w=0,avatar_h=0;
+bool avatar_check_pending=false,avatar_check_running=false;
+bool avatar_fetch_pending=false,avatar_fetch_running=false;
+Clock::time_point avatar_next_check{};
 std::vector<std::uint32_t> card_pixels;
 std::string card_source,card_asset_key;
 std::uint64_t card_retire=0,card_gen=0;
@@ -103,8 +112,21 @@ std::string page_reply;
 bool page_pending=false,page_running=false,page_ready=false,page_cancel_requested=false,last_job_was_page=false;
 std::string media_index_reply;
 bool media_index_pending=false,media_index_running=false,media_index_ready=false;
+std::string avatar_rev_reply;
+trofy::OriginalImage avatar_fetch_image;
+std::string avatar_fetch_error;
 Clock::time_point next_batch{},profile_due{};
 bool same_profile(){int current=-1;return configured&&!sceUserServiceGetForegroundUser(&current)&&static_cast<unsigned>(current)==profile;}
+std::size_t cover_count(){
+    std::size_t n=0;
+    for(const auto& [id,a]:assets){(void)id;if(a.request.kind=="cover")++n;}
+    return n;
+}
+std::size_t other_count(){
+    std::size_t n=0;
+    for(const auto& [id,a]:assets){(void)id;if(a.request.kind!="cover")++n;}
+    return n;
+}
 std::size_t bytes(){std::size_t total=0;for(const auto& entry:assets)total+=entry.second.image.argb.size()*4;return total;}
 std::size_t reservation(const std::vector<trofy::ArtRequest>& batch){
     std::size_t total=0;
@@ -119,50 +141,70 @@ std::size_t reservation(const std::vector<trofy::ArtRequest>& batch){
     }
     return std::min(total,cache_budget);
 }
-// Keep covers and trophy badges protected from gallery photo/thumbnail churn.
-int retention(const Asset& asset){
-    if(asset.request.kind=="photo")return 0;
-    if(asset.request.kind=="trophy")return 2;
-    if(asset.request.kind=="cover")return asset.visited?4:3;
-    return 1;
-}
-bool evict(std::size_t required){
-    // Plan first. An impossible reservation must not throw away useful covers
-    // and then fail anyway while visible wallpapers/previews pin the budget.
+// Dedicated pool eviction: Gallery/mediaThumb/photo churn ONLY evicts from the
+// non-cover pool. Covers are ONLY evicted if the cover pool itself exceeds
+// cover_pool_limit (160) or memory budget cannot be met without touching covers.
+bool evict_non_cover(std::size_t required){
     std::vector<decltype(assets.begin())> eligible;
     for(auto it=assets.begin();it!=assets.end();++it)
-        if(!it->second.refs&&!it->second.loading&&frame>=it->second.retire)eligible.push_back(it);
-    // Preserve the two most recently requested wallpapers under ordinary
-    // pressure. They remain evictable when the shared cache needs the space.
+        if(it->second.request.kind!="cover"&&!it->second.refs&&!it->second.loading&&frame>=it->second.retire)eligible.push_back(it);
     std::uint64_t latest=0,previous=0;
     for(const auto& [id,asset]:assets){
+        (void)id;
         if(asset.source.empty())continue;
         const auto viewed=asset.background_viewed;
         if(viewed>latest){previous=latest;latest=viewed;}
         else if(viewed>previous)previous=viewed;
     }
-    const auto priority=[&](const Asset& asset){
-        return asset.background_viewed&&asset.background_viewed>=previous?3:retention(asset);
+    auto prio=[&](const Asset& a){
+        if(a.background_viewed&&a.background_viewed>=previous)return 4;
+        return a.request.kind=="photo"?0:a.request.kind=="mediaThumb"?1:a.request.kind=="background"?2:3;
     };
     std::sort(eligible.begin(),eligible.end(),[&](auto a,auto b){
-        auto ar=priority(a->second),br=priority(b->second);
+        auto ar=prio(a->second),br=prio(b->second);
         return ar==br?a->second.touched<b->second.touched:ar<br;
     });
-    auto remaining=bytes();auto count=assets.size();std::size_t take=0;
-    while(remaining+required>cache_budget||count>=slot_limit){
+    auto remaining=bytes();auto others=other_count();std::size_t take=0;
+    while(remaining+required>cache_budget||others>=other_slot_limit){
         if(take==eligible.size())return false;
-        remaining-=eligible[take++]->second.image.argb.size()*4;--count;
+        remaining-=eligible[take++]->second.image.argb.size()*4;
+        if(others)--others;
     }
     for(std::size_t i=0;i<take;i++){
         auto it=eligible[i];if(!it->second.source.empty())er_image_unload(it->second.source.c_str());assets.erase(it);
     }
     return true;
 }
+bool evict_cover_slot(){
+    auto covers=cover_count();
+    if(covers<cover_pool_limit)return true;
+    auto oldest=assets.end();
+    for(auto it=assets.begin();it!=assets.end();++it){
+        const auto& a=it->second;
+        if(a.request.kind!="cover"||a.refs||a.loading||frame<a.retire)continue;
+        if(oldest==assets.end()||a.touched<oldest->second.touched)oldest=it;
+    }
+    if(oldest==assets.end())return false;
+    if(!oldest->second.source.empty())er_image_unload(oldest->second.source.c_str());
+    assets.erase(oldest);
+    return true;
+}
+bool evict(std::size_t required){
+    if(bytes()+required<=cache_budget&&other_count()<other_slot_limit)return true;
+    return evict_non_cover(required);
+}
 bool reserve_requests(std::vector<trofy::ArtRequest>& batch){
-    bool reserved=evict(reservation(batch));
+    const bool all_covers=std::all_of(batch.begin(),batch.end(),[](const auto& r){return r.kind=="cover";});
+    auto try_reserve=[&](){
+        if(bytes()+reservation(batch)<=cache_budget)return true;
+        if(evict_non_cover(reservation(batch)))return true;
+        if(all_covers)return bytes()+reservation(batch)<=cache_budget;
+        return false;
+    };
+    bool reserved=try_reserve();
     while(!reserved&&batch.size()>1){
         auto& deferred=batch.back();assets[deferred.kind+":"+deferred.key].loading=false;batch.pop_back();
-        reserved=evict(reservation(batch));
+        reserved=try_reserve();
     }
     return reserved;
 }
@@ -198,7 +240,11 @@ JSValue retain(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     auto kind=js_string(ctx,argv[0]),key=js_string(ctx,argv[1]);if(!valid(kind,key)||leases.size()>=96)return JS_NULL;
     auto id=kind+":"+key;auto found=assets.find(id);
     if(found==assets.end()){
-        if(!evict(0))return JS_NULL;
+        if(kind=="cover"){
+            if(!evict_cover_slot())return JS_NULL;
+        }else{
+            if(!evict(0))return JS_NULL;
+        }
         Asset asset;asset.request={kind,key};found=assets.emplace(id,std::move(asset)).first;
         next_batch=Clock::time_point{};
     }
@@ -225,6 +271,25 @@ JSValue peek(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(argc!=2||!same_profile())return JS_NULL;
     auto kind=js_string(ctx,argv[0]),key=js_string(ctx,argv[1]);if(!valid(kind,key))return JS_NULL;
     auto asset=peek_asset(kind,key);return asset?state(ctx,0,asset):JS_NULL;
+}
+JSValue has_cover(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
+    if(argc!=1||!same_profile())return JS_FALSE;
+    auto key=js_string(ctx,argv[0]);if(!valid("cover",key))return JS_FALSE;
+    auto found=assets.find("cover:"+key);
+    return JS_NewBool(ctx,found!=assets.end()&&!found->second.source.empty());
+}
+JSValue get_avatar(JSContext* ctx,JSValueConst,int,JSValueConst*){
+    if(!same_profile()||avatar_source.empty())return JS_NULL;
+    auto obj=JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx,obj,"source",JS_NewString(ctx,avatar_source.c_str()));
+    JS_SetPropertyStr(ctx,obj,"rev",JS_NewString(ctx,avatar_rev.c_str()));
+    JS_SetPropertyStr(ctx,obj,"width",JS_NewUint32(ctx,avatar_w));
+    JS_SetPropertyStr(ctx,obj,"height",JS_NewUint32(ctx,avatar_h));
+    return obj;
+}
+JSValue refresh_avatar(JSContext*,JSValueConst,int,JSValueConst*){
+    if(same_profile()){avatar_check_pending=true;avatar_next_check=Clock::time_point{};}
+    return JS_UNDEFINED;
 }
 JSValue blur_asset(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(argc!=2||!same_profile())return JS_NULL;
@@ -253,23 +318,14 @@ JSValue warm_covers(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     }
     return JS_UNDEFINED;
 }
-// Only replace unseen speculative covers. Leased/visited entries remain
-// protected even when a library exceeds the registry or the pixel budget.
+// Warm up to 8 covers per batch into the dedicated non-evicting cover pool.
 void fill_library(){
     unsigned count=0;
-    while(!library.empty()&&count<6){
+    while(!library.empty()&&count<8){
         auto key=library.front();
         if(assets.contains("cover:"+key)){library.pop_front();continue;}
-        while(assets.size()+2>=slot_limit||bytes()+(count+1)*4*1024*1024>cache_budget){
-            auto oldest=assets.end();
-            for(auto it=assets.begin();it!=assets.end();++it){
-                const auto& a=it->second;
-                if(a.request.kind!="cover"||a.visited||a.refs||a.pending||a.loading||a.retire>frame)continue;
-                if(oldest==assets.end()||a.touched<oldest->second.touched)oldest=it;
-            }
-            if(oldest==assets.end()){warm_after=frame+30;return;}
-            if(!oldest->second.source.empty())er_image_unload(oldest->second.source.c_str());
-            assets.erase(oldest);
+        if(cover_count()>=cover_pool_limit||bytes()+(count+1)*4*1024*1024>cache_budget){
+            if(!evict_cover_slot()||bytes()+(count+1)*4*1024*1024>cache_budget){warm_after=frame+30;return;}
         }
         Asset a;a.request={"cover",key};a.warming=true;a.touched=++touch;
         assets.emplace("cover:"+key,std::move(a));library.pop_front();++count;
@@ -294,7 +350,12 @@ void trim_photo_lru(){
 JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(argc!=2||!same_profile())return JS_UNDEFINED;
     auto kind=js_string(ctx,argv[0]),key=js_string(ctx,argv[1]);
-    if((kind!="cover"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="background"&&kind!="photo")||!valid(kind,key)||assets.size()>=slot_limit)return JS_UNDEFINED;
+    if((kind!="cover"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="background"&&kind!="photo")||!valid(kind,key))return JS_UNDEFINED;
+    if(kind=="cover"){
+        if(cover_count()>=cover_pool_limit)return JS_UNDEFINED;
+    }else{
+        if(other_count()>=other_slot_limit)return JS_UNDEFINED;
+    }
     if(kind=="background"&&std::any_of(assets.begin(),assets.end(),[](const auto& item){return item.second.warming&&item.second.request.kind=="background";}))return JS_UNDEFINED;
     if(kind=="photo"){
         // Keep at most 2 pending speculative photo pre-decodes so rapid scrolling never queues excess 4K frames.
@@ -428,7 +489,16 @@ JSValue poll_media_index(JSContext* ctx,JSValueConst,int,JSValueConst*){
     return result;
 }
 void* work(void*){
-    if(media_index_running){
+    if(avatar_check_running){
+        avatar_rev_reply=trofy::read_through_loader(profile,canceled,2000,{"","avatar-rev",""});
+    }else if(avatar_fetch_running){
+        avatar_fetch_image={};avatar_fetch_error.clear();
+        auto loaded=trofy::read_original_batch(profile,canceled,3000,{{"avatar","profile"}},4*1024*1024);
+        if(!loaded.empty()){
+            if(!loaded[0].image.argb.empty())avatar_fetch_image=std::move(loaded[0].image);
+            else avatar_fetch_error=loaded[0].error;
+        }
+    }else if(media_index_running){
         media_index_reply=trofy::read_through_loader(profile,canceled,3000,{"","media-index",""});
     }else if(page_running){page_reply=trofy::read_through_loader(profile,canceled,3000,page_request);
         if(!canceled.load()&&same_profile())(void)trofy::update_catalog(profile,page_reply);
@@ -481,13 +551,23 @@ void* work(void*){
     ready.store(true,std::memory_order_release);return nullptr;
 }
 }
-void trofy_set_artwork_profile(unsigned user){profile=user;configured=true;}
+void trofy_set_artwork_profile(unsigned user){
+    if(profile!=user){
+        if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
+        avatar_source.clear();avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;
+    }
+    profile=user;configured=true;avatar_check_pending=true;avatar_next_check=Clock::time_point{};
+}
 void trofy_artwork_tick(){
     frame++;
     if(card_loaded&&card_retire&&frame>=card_retire)unload_card_backdrop();
     if(!configured)return;
+    if(!avatar_check_pending&&!avatar_check_running&&!avatar_fetch_pending&&!avatar_fetch_running){
+        if(avatar_next_check==Clock::time_point{})avatar_next_check=Clock::now()+std::chrono::seconds(4);
+        else if(Clock::now()>=avatar_next_check)avatar_check_pending=true;
+    }
     // Poll the user service only while servicing foreground work.
-    bool needed=(!library.empty()&&frame>=warm_after)||started||page_pending||media_index_pending;
+    bool needed=(!library.empty()&&frame>=warm_after)||started||page_pending||media_index_pending||avatar_check_pending||avatar_fetch_pending;
     for(const auto& entry:assets)needed=needed||((entry.second.refs||entry.second.warming)&&entry.second.pending);
     if(!needed)return;
     if(Clock::now()>=profile_due||(started&&ready.load(std::memory_order_acquire))){
@@ -496,7 +576,43 @@ void trofy_artwork_tick(){
     }
     if(started&&ready.load(std::memory_order_acquire)){
         pthread_join(worker,nullptr);started=false;batch_is_warming=false;
-        if(media_index_running){
+        if(avatar_check_running){
+            avatar_check_running=false;
+            avatar_next_check=Clock::now()+std::chrono::seconds(4);
+            if(!canceled.load()&&!avatar_rev_reply.empty()){
+                auto has_pos=avatar_rev_reply.find("\"hasAvatar\":");
+                const bool has_av=has_pos!=std::string::npos&&avatar_rev_reply.compare(has_pos+12,4,"true")==0;
+                std::string rev;
+                auto rpos=avatar_rev_reply.find("\"rev\":\"");
+                if(rpos!=std::string::npos){
+                    auto start_r=rpos+7;
+                    auto end_r=avatar_rev_reply.find('"',start_r);
+                    if(end_r!=std::string::npos&&end_r>start_r)rev=avatar_rev_reply.substr(start_r,end_r-start_r);
+                }
+                if(!has_av||rev.empty()){
+                    if(!avatar_source.empty()){er_image_unload(avatar_source.c_str());avatar_source.clear();}
+                    avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;
+                }else if(rev!=avatar_rev){
+                    avatar_pending_rev=rev;
+                    avatar_fetch_pending=true;
+                }
+            }
+            avatar_rev_reply.clear();
+        }else if(avatar_fetch_running){
+            avatar_fetch_running=false;
+            if(!canceled.load()&&!avatar_fetch_image.argb.empty()){
+                std::string next="trofy-profile-avatar-"+std::to_string(++touch);
+                if(er_image_load_argb(next.c_str(),avatar_fetch_image.argb.data(),avatar_fetch_image.width,avatar_fetch_image.height,avatar_fetch_image.opaque)){
+                    if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
+                    avatar_source=std::move(next);
+                    avatar_rev=avatar_pending_rev;
+                    avatar_w=avatar_fetch_image.width;
+                    avatar_h=avatar_fetch_image.height;
+                    avatar_image=std::move(avatar_fetch_image);
+                }
+            }
+            avatar_fetch_image={};avatar_fetch_error.clear();
+        }else if(media_index_running){
             media_index_running=false;
             if(!canceled.load()&&!media_index_reply.empty())media_index_ready=true;
             else media_index_reply.clear();
@@ -514,10 +630,6 @@ void trofy_artwork_tick(){
                 // Stale speculative batch canceled during fast scrolling: remove quietly without recording an error.
                 assets.erase(found);continue;
             }
-            // A conservative 32 MiB reservation for EVERY wallpaper used to
-            // evict small, reusable previews unnecessarily. Start at 8 MiB;
-            // if the decoder reports insufficient space, retry exactly once
-            // with the full bound. The receiver still enforces its 96 MiB transport cap.
             if(asset.error=="ART:ERROR:3"&&!asset.large_reservation){
                 asset.large_reservation=true;asset.error.clear();asset.pending=true;
                 asset.warming=!asset.refs;
@@ -526,8 +638,6 @@ void trofy_artwork_tick(){
             if(!asset.error.empty())record_failure(reply.request.kind+":"+reply.request.key,asset.error);
             if(!reply.image.argb.empty()){
                 asset.recovery_attempts=0;
-                // Receiver already checked dimensions, payload length and the
-                // remaining shared pixel budget before allocating anything.
                 asset.source="trofy-original-"+std::to_string(++touch);
                 asset.image=std::move(reply.image);
                 if(asset.request.kind=="photo"){
@@ -544,19 +654,22 @@ void trofy_artwork_tick(){
     }
     if(started||Clock::now()<next_batch)return;
     const bool visible_art=std::any_of(assets.begin(),assets.end(),[](const auto& item){const auto& a=item.second;return a.refs&&a.pending&&!a.loading;});
-    // Interleave metadata with visible originals. Run single-pass media indexing
-    // quietly behind visible artwork so boot/Home images always finish first.
-    if(page_pending&&(!visible_art||!last_job_was_page)){page_pending=false;page_running=true;}
-    else if(media_index_pending&&!visible_art){media_index_pending=false;media_index_running=true;}
+    const bool cover_warming=std::any_of(assets.begin(),assets.end(),[](const auto& item){const auto& a=item.second;return a.warming&&a.request.kind=="cover"&&a.pending&&!a.loading;});
+    // Interleave metadata with visible originals. Keep cover pre-warm ahead of heavy
+    // media indexing so sidebar and library covers never wait behind Gallery scans.
+    if(avatar_fetch_pending&&!visible_art){avatar_fetch_pending=false;avatar_fetch_running=true;}
+    else if(page_pending&&(!visible_art||!last_job_was_page)){page_pending=false;page_running=true;}
+    else if(avatar_check_pending&&!visible_art&&!cover_warming){avatar_check_pending=false;avatar_check_running=true;}
+    else if(media_index_pending&&!visible_art&&!cover_warming&&library.empty()){media_index_pending=false;media_index_running=true;}
     last_job_was_page=page_running;
-    if(!page_running&&!media_index_running){
-        if(!visible_art&&!library.empty()&&frame>=warm_after&&std::none_of(assets.begin(),assets.end(),[](const auto& e){return e.second.warming;}))fill_library();
+    if(!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running){
+        if(!visible_art&&!library.empty()&&frame>=warm_after&&std::none_of(assets.begin(),assets.end(),[](const auto& e){return e.second.warming&&e.second.request.kind=="cover";}))fill_library();
         std::vector<Asset*> waiting;
         for(auto& [id,asset]:assets){(void)id;if((asset.refs||asset.warming)&&asset.pending&&!asset.loading)waiting.push_back(&asset);}
         if(waiting.empty())return;
         auto priority=[](const Asset* a){
-            if(a->refs)return a->request.kind=="photo"?-1:a->request.kind=="mediaThumb"?0:a->request.kind=="background"?1:a->request.kind=="cover"?2:3;
-            return a->request.kind=="photo"?4:5;
+            if(a->refs)return a->request.kind=="photo"?-1:a->request.kind=="cover"?0:a->request.kind=="mediaThumb"?1:a->request.kind=="background"?2:3;
+            return a->request.kind=="cover"?4:a->request.kind=="photo"?5:6;
         };
         std::stable_sort(waiting.begin(),waiting.end(),[&](auto a,auto b){
             auto pa=priority(a),pb=priority(b);
@@ -569,12 +682,11 @@ void trofy_artwork_tick(){
             if(!requests.empty()&&requests.front().kind=="photo")break;
             auto proposed=requests;proposed.push_back(asset->request);
             const bool compact=std::all_of(proposed.begin(),proposed.end(),[](const auto& r){return r.kind=="cover"||r.kind=="trophy"||r.kind=="mediaThumb";});
-            const std::size_t max_batch=want_visible?(compact?trofy::art_batch_max:4u):(compact?6u:1u);
+            const std::size_t max_batch=want_visible?(compact?trofy::art_batch_max:4u):(compact?8u:1u);
             if(proposed.size()>max_batch)continue;
-            // Speculative work only uses free capacity. Never throw away a
-            // visited screen to warm an unseen cover or neighbor thumbnail.
             if(!asset->refs){
-                if(assets.size()>=slot_limit||bytes()+reservation(proposed)>cache_budget){
+                const bool full=asset->request.kind=="cover"?(cover_count()>=cover_pool_limit):(other_count()>=other_slot_limit);
+                if(full||bytes()+reservation(proposed)>cache_budget){
                     if(requests.empty())asset->warming=false;
                     continue;
                 }
@@ -582,27 +694,19 @@ void trofy_artwork_tick(){
             asset->loading=true;requests.push_back(asset->request);
             if(requests.size()==max_batch)break;
         }
-        // Only pause for renderer retirement grace when free budget cannot satisfy
-        // this batch directly; never stall normal browsing with plenty of RAM free.
         if(!requests.empty()&&bytes()+reservation(requests)>cache_budget){
             for(const auto& entry:assets){
                 const auto& asset=entry.second;
-                if(!asset.refs&&!asset.image.argb.empty()&&frame<asset.retire){
+                if(!asset.refs&&asset.request.kind!="cover"&&!asset.image.argb.empty()&&frame<asset.retire){
                     for(const auto& r:requests)assets[r.kind+":"+r.key].loading=false;
                     requests.clear();batch_is_warming=false;return;
                 }
             }
         }
     }
-    if(requests.empty()&&!page_running&&!media_index_running)return;
-    // Evict only to make room for a NEW request. Idle navigation preserves
-    // cached originals rather than throwing them away every render frame.
-    bool reserved=page_running||media_index_running||reserve_requests(requests);
-    // Two individually valid originals may not fit as one conservative batch.
-    // Decode one first instead of permanently rejecting both under pressure.
+    if(requests.empty()&&!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running)return;
+    bool reserved=page_running||media_index_running||avatar_check_running||avatar_fetch_running||reserve_requests(requests);
     if(!reserved){
-        // Wait locally for a retiring/hidden lease; do not reread the loader
-        // or purge covers when there is no room for the requested image.
         for(const auto& request:requests){
             auto& asset=assets[request.kind+":"+request.key];asset.loading=false;
             if(++asset.budget_waits>=20){asset.pending=false;asset.warming=false;asset.error="ART:MEMORY_BUDGET";record_failure(request.kind+":"+request.key,asset.error);}
@@ -610,7 +714,7 @@ void trofy_artwork_tick(){
         requests.clear();batch_is_warming=false;next_batch=Clock::now()+std::chrono::milliseconds(100);return;
     }
     receive_budget=std::min(trofy::original_transport_budget,cache_budget-bytes());
-    if(!page_running&&!media_index_running&&receive_budget<4){
+    if(!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running&&receive_budget<4){
         for(const auto& request:requests){auto& asset=assets[request.kind+":"+request.key];asset.loading=false;asset.pending=false;asset.warming=false;asset.error="ART:MEMORY_BUDGET";}
         for(const auto& request:requests)record_failure(request.kind+":"+request.key,"ART:MEMORY_BUDGET");
         requests.clear();batch_is_warming=false;return;
@@ -620,14 +724,16 @@ void trofy_artwork_tick(){
     if(!rc){rc=pthread_attr_setstacksize(&attr,2*1024*1024);if(!rc)rc=pthread_create(&worker,&attr,work,nullptr);pthread_attr_destroy(&attr);}
     started=!rc;
     if(rc){
+        if(avatar_check_running){avatar_check_running=false;avatar_next_check=Clock::now()+std::chrono::seconds(5);}
+        if(avatar_fetch_running){avatar_fetch_running=false;}
         if(media_index_running){media_index_reply="{}";media_index_ready=true;media_index_running=false;}
         if(page_running){page_reply="{}";page_ready=true;page_running=false;}
         for(const auto& request:requests){auto& asset=assets[request.kind+":"+request.key];asset.loading=false;asset.pending=false;asset.warming=false;asset.error="ART:THREAD";}
         requests.clear();batch_is_warming=false;
     }
 }
-void trofy_stop_artwork(){library.clear();ready_photos.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();}
-void trofy_release_artwork(){library.clear();ready_photos.clear();unload_card_backdrop();for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
+void trofy_stop_artwork(){library.clear();ready_photos.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();avatar_check_pending=avatar_check_running=avatar_fetch_pending=avatar_fetch_running=false;avatar_rev_reply.clear();avatar_fetch_image={};}
+void trofy_release_artwork(){library.clear();ready_photos.clear();unload_card_backdrop();if(!avatar_source.empty()){er_image_unload(avatar_source.c_str());avatar_source.clear();}avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
 const trofy::OriginalImage* trofy_active_photo(const std::string& key){
     auto it=assets.find("photo:"+key);
     if(it==assets.end()||!it->second.refs||it->second.image.argb.empty()||!same_profile())return nullptr;
@@ -676,6 +782,9 @@ void trofy_install_artwork_api(JSContext* ctx,JSValueConst global){
     JS_SetPropertyStr(ctx,api,"clearBackdrop",JS_NewCFunction(ctx,clear_backdrop,"clearBackdrop",0));
     JS_SetPropertyStr(ctx,api,"retain",JS_NewCFunction(ctx,retain,"retain",2));
     JS_SetPropertyStr(ctx,api,"peek",JS_NewCFunction(ctx,peek,"peek",2));
+    JS_SetPropertyStr(ctx,api,"hasCover",JS_NewCFunction(ctx,has_cover,"hasCover",1));
+    JS_SetPropertyStr(ctx,api,"avatar",JS_NewCFunction(ctx,get_avatar,"avatar",0));
+    JS_SetPropertyStr(ctx,api,"refreshAvatar",JS_NewCFunction(ctx,refresh_avatar,"refreshAvatar",0));
     JS_SetPropertyStr(ctx,api,"warmCovers",JS_NewCFunction(ctx,warm_covers,"warmCovers",1));
     JS_SetPropertyStr(ctx,api,"prefetch",JS_NewCFunction(ctx,prefetch,"prefetch",2));
     JS_SetPropertyStr(ctx,api,"cancelPrefetch",JS_NewCFunction(ctx,cancel_prefetch,"cancelPrefetch",1));

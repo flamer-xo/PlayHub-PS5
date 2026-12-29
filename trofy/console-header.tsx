@@ -1,6 +1,7 @@
 import {Slide} from "./selection";
 import {translate as tr} from "./i18n";
-import { View } from "@ps5-react/core";
+import { useEffect, useState } from "react";
+import { Image, View } from "@ps5-react/core";
 import { Box, Button, Icon, Label } from "./ui";
 import type { Colors } from "./ui";
 import type { Page } from "./screens";
@@ -9,6 +10,22 @@ import { collectionMetrics } from "./home-data";
 import { useExperience } from "./experience";
 import { SantaHat } from "./seasonal-snow";
 import { PlayHubMark } from "./brand";
+
+function useProfileAvatarSource(): string {
+  const read = () => {
+    try { return globalThis.__trofyArtwork?.avatar?.()?.source ?? ""; } catch { return ""; }
+  };
+  const [src, setSrc] = useState<string>(read);
+  useEffect(() => {
+    try { globalThis.__trofyArtwork?.refreshAvatar?.(); } catch {}
+    const timer = setInterval(() => {
+      const next = read();
+      setSrc(prev => (prev === next ? prev : next));
+    }, 2000);
+    return () => clearInterval(timer);
+  }, []);
+  return src;
+}
 
 export function CollectionMetrics({ s, p, width = 900 }: { s: Snapshot; p: Colors; width?: number }) {
   const { preferences } = useExperience();
@@ -51,6 +68,7 @@ export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,tro
  p:Colors;s:Snapshot;page:Page;home:boolean;go:(page:Page)=>void;search:()=>void;library?:boolean;libraryTarget?:string;trophyFilter?:string;
 }){
   const { preferences } = useExperience();
+  const avatarSource = useProfileAvatarSource();
   return <>
     <Box x={36} y={20} w={62} h={62}>
       <View accessibilityLabel="Play Hub" style={{ width: 44, height: 44, borderRadius: 10, backgroundColor: "#0035A2", alignItems: "center", justifyContent: "center" }}>
@@ -74,7 +92,11 @@ export function ConsoleHeader({p,s,page,home,go,search,library,libraryTarget,tro
           <Icon name="touchpad" size={28} color={p.muted}/>
         </Button>
         <View style={{ width: 150, height: 54, padding: 4, gap: 8,flexDirection:"row",alignItems:"center" }}>
-          <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: p.side, alignItems: "center", justifyContent: "center" }}><Label translate={false} size={16} color="#FFFFFF">{s.profile[0] ?? "J"}</Label></View>
+          <View style={{ width: 32, height: 32, borderRadius: 16, overflow: "hidden", backgroundColor: p.side, alignItems: "center", justifyContent: "center" }}>
+            {avatarSource
+              ? <Image source={avatarSource} resizeMode="cover" style={{ width: 32, height: 32, borderRadius: 16 }} />
+              : <Label translate={false} size={16} color="#FFFFFF">{s.profile[0] ?? "J"}</Label>}
+          </View>
           <View style={{ flex: 1 }}><Label translate={false} size={14} color={p.ink} lines={1}>{s.profile}</Label><Label size={12} color={p.muted}>Perfil local</Label></View>
         </View>
 

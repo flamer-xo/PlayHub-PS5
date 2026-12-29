@@ -327,14 +327,46 @@ int main(int argc, char** argv) {
     g_media_root = argv[1];
     test_key_validation();
 
-    // Missing file must return a specific errno diagnostic instead of a vague message.
+    // Missing file must return a specific errno diagnostic with resolved path tail.
     {
         trofy::NativeVideoPlayer missing;
         assert(!missing.open(1, "video/NPXS40087/PPSA00001/000/does_not_exist.webm"));
         const std::string err = missing.progress().error;
-        assert(err.find("open() errno=") != std::string::npos);
-        assert(err.find("Unable to open clip stream") == std::string::npos);
+        assert(err.find("open=") != std::string::npos);
+        assert(err.find("path=") != std::string::npos);
+        assert(err.find("does_not_exist.webm") != std::string::npos);
         std::printf("PASS [missing-diagnostic]: %s\n", err.c_str());
+    }
+
+    // HttpRangeStream fallback: 64-bit Content-Range parsing, buffered reads, and seek/AVSEEK_SIZE.
+    {
+        std::uint64_t total = 0;
+        assert(trofy::HttpRangeStream::parse_content_range_total("bytes 0-99/5000000000", total) && total == 5000000000ULL);
+        assert(!trofy::HttpRangeStream::parse_content_range_total("bytes */*", total));
+        static std::string synthetic(600000, '\0');
+        for (std::size_t i = 0; i < synthetic.size(); ++i) synthetic[i] = static_cast<char>((i * 31u + 7u) & 0xffu);
+        auto fetch = [](void* ctx, std::uint64_t start, std::uint64_t end, std::uint64_t& out_total, int& out_status, std::string& out_body) -> bool {
+            const auto& src = *static_cast<const std::string*>(ctx);
+            if (start >= src.size()) { out_status = 416; return false; }
+            const std::uint64_t clamped_end = std::min<std::uint64_t>(end, src.size() - 1);
+            out_total = src.size();
+            out_status = 206;
+            out_body = src.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(clamped_end - start + 1));
+            return true;
+        };
+        trofy::HttpRangeStream http;
+        int status = 0;
+        assert(http.open(&synthetic, fetch, &status) && status == 206);
+        assert(http.seek(0, 0x10000 /* AVSEEK_SIZE */) == static_cast<std::int64_t>(synthetic.size()));
+        assert(http.seek(400000, SEEK_SET) == 400000);
+        unsigned char buf[1024]{};
+        assert(http.read(buf, sizeof buf) == static_cast<int>(sizeof buf));
+        assert(std::memcmp(buf, synthetic.data() + 400000, sizeof buf) == 0);
+        assert(http.seek(-1024, SEEK_END) == static_cast<std::int64_t>(synthetic.size() - 1024));
+        assert(http.read(buf, sizeof buf) == static_cast<int>(sizeof buf));
+        assert(std::memcmp(buf, synthetic.data() + synthetic.size() - 1024, sizeof buf) == 0);
+        assert(http.read(buf, 16) == 0); // EOF
+        std::puts("PASS [http-range-fallback]: 64-bit Content-Range, seek, and buffered read");
     }
 
     test_clip("VP9-8bit-Opus-WebM", argv[2], 8, -1, 0, true);

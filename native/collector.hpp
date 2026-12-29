@@ -12,6 +12,7 @@ struct ArtRequest {std::string kind,key;};
 struct ArtSource {std::string format;std::vector<unsigned char> bytes;std::string cache_id{};};
 std::string read_original_cache_id(const Roots&,unsigned,const ArtRequest&,std::atomic<bool>&,int);
 ArtSource read_original_source(const Roots&,unsigned,const ArtRequest&,std::atomic<bool>&,int);
+int open_video_stream(const Roots&,unsigned,const std::string& key,std::uint64_t& out_size,int& out_open_errno,int& out_raw_errno,std::string& out_resolved_path);
 #ifdef TROFY_WEB_HELPER
 int open_web_capture(const Roots&,unsigned,const std::string&,std::uint64_t&);
 std::string web_capture_page(const Roots&,unsigned,const std::string&,const std::string&,

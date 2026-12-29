@@ -115,4 +115,9 @@ bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage
 bool save_artwork(unsigned,const std::string&,const std::string&,const OriginalImage&){return false;}
 bool cached_thumb(const std::string&,OriginalImage&,std::size_t){return false;}
 bool save_thumb(const std::string&,const OriginalImage&){return false;}
+std::string profile_avatar_key(unsigned profile){constexpr char h[]="0123456789abcdef";char b[9]{};for(int i=7;i>=0;--i){b[i]=h[profile&15u];profile>>=4;}return b;}
+bool valid_profile_key(const std::string&){return false;}
+bool cached_cover_fast(const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}
+bool save_cover_fast(const std::string&,const std::string&,const OriginalImage&){return false;}
 }
+

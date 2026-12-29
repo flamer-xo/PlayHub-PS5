@@ -451,3 +451,58 @@ export function formatPlaytime(totalMinutes: number, format: PlaytimeFormat = "h
   const years = Math.max(1, Math.round(totalHours / 8760));
   return `about ${years === 1 ? "1 year" : `${years} years`} (${formatCommaInt(totalHours)} hours)`;
 }
+
+export const libraryLayoutIds = [
+  "classic_grid",
+  "ps5_horizon",
+  "steam_poster",
+  "xbox_bento",
+  "switch_rail",
+  "cinematic_wide",
+  "cover_flow",
+  "art_wall",
+  "split_hero",
+  "monolith_cases",
+  "compact_vault",
+] as const;
+
+export type LibraryLayoutId = (typeof libraryLayoutIds)[number];
+
+export interface LibraryLayoutConfig {
+  id: LibraryLayoutId;
+  name: string;
+  subtitle: string;
+  navMode: "grid" | "horizontal" | "vertical" | "bento";
+  cols: number;
+  visibleCount: number;
+  pageStride: number;
+}
+
+export const libraryLayouts: readonly LibraryLayoutConfig[] = [
+  { id: "classic_grid", name: "Classic Grid", subtitle: "4-col square cards", navMode: "grid", cols: 4, visibleCount: 12, pageStride: 8 },
+  { id: "ps5_horizon", name: "PS5 Horizon Ribbon", subtitle: "Top ribbon + hero spotlight", navMode: "horizontal", cols: 6, visibleCount: 6, pageStride: 6 },
+  { id: "steam_poster", name: "Steam Poster Shelf", subtitle: "5-col 2:3 poster shelf", navMode: "grid", cols: 5, visibleCount: 5, pageStride: 5 },
+  { id: "xbox_bento", name: "Xbox Bento Mosaic", subtitle: "2×2 hero + 6 companions", navMode: "bento", cols: 4, visibleCount: 7, pageStride: 7 },
+  { id: "switch_rail", name: "Switch Minimal Rail", subtitle: "4 bold centered tiles", navMode: "horizontal", cols: 4, visibleCount: 4, pageStride: 4 },
+  { id: "cinematic_wide", name: "Cinematic Widescreen", subtitle: "3-col 16:9 panoramic", navMode: "grid", cols: 3, visibleCount: 6, pageStride: 6 },
+  { id: "cover_flow", name: "Cover Flow Stage", subtitle: "Centered hero + stepped wings", navMode: "horizontal", cols: 5, visibleCount: 7, pageStride: 5 },
+  { id: "art_wall", name: "Collector's Art Wall", subtitle: "5-col borderless mosaic", navMode: "grid", cols: 5, visibleCount: 10, pageStride: 10 },
+  { id: "split_hero", name: "Split Hero Showcase", subtitle: "Left list + right showcase", navMode: "vertical", cols: 1, visibleCount: 7, pageStride: 7 },
+  { id: "monolith_cases", name: "Monolith Disc Cases", subtitle: "4-col physical edition cases", navMode: "grid", cols: 4, visibleCount: 8, pageStride: 8 },
+  { id: "compact_vault", name: "Ultra-Compact Vault", subtitle: "6-col squircle vault (18)", navMode: "grid", cols: 6, visibleCount: 18, pageStride: 18 },
+];
+
+export const libraryLayoutMap: Record<LibraryLayoutId, LibraryLayoutConfig> = Object.fromEntries(
+  libraryLayouts.map(l => [l.id, l]),
+) as Record<LibraryLayoutId, LibraryLayoutConfig>;
+
+export function normalizeLibraryLayout(value: unknown): LibraryLayoutId {
+  return typeof value === "string" && (libraryLayoutIds as readonly string[]).includes(value)
+    ? (value as LibraryLayoutId)
+    : "classic_grid";
+}
+
+export function getLibraryLayout(id: LibraryLayoutId): LibraryLayoutConfig {
+  return libraryLayoutMap[normalizeLibraryLayout(id)];
+}
+

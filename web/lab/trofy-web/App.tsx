@@ -471,6 +471,7 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
   const [sort, setSort] = useState<"recent" | "hours" | "title" | "trophies">("recent");
   const [media, setMedia] = useState<MediaFilter>("all");
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [profileAvatarUrl, setProfileAvatarUrl] = useState("");
   const content = useRef<HTMLElement>(null);
   const scroll = useRef<Record<string, number>>({});
   const trophyReturn = useRef("#trofeus");
@@ -528,6 +529,18 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
           if (typeof data.includeAllProfiles === "boolean") {
             setIncludeAllProfiles(data.includeAllProfiles);
           }
+        })
+        .catch(() => {});
+      observedFetch("/api/profile-avatar/meta", { cache: "no-store" }, "profile-avatar-meta")
+        .then(res => res.ok ? res.json() : null)
+        .then((meta: { hasAvatar?: boolean; rev?: string } | null) => {
+          if (!active || !meta) return;
+          if (!meta.hasAvatar) { setProfileAvatarUrl(""); return; }
+          let h = 2166136261;
+          const rev = typeof meta.rev === "string" ? meta.rev : "";
+          for (let i = 0; i < rev.length; i++) { h ^= rev.charCodeAt(i); h = Math.imul(h, 16777619); }
+          const v = (h >>> 0).toString(16).padStart(8, "0");
+          setProfileAvatarUrl(`/api/profile-avatar?v=${v}`);
         })
         .catch(() => {});
     };
@@ -686,14 +699,14 @@ export function LocalizedApp({ catalog, redesign = false, live = false, locale, 
         <button className="theme-toggle" onClick={toggleTheme} title={`${themePalette.name} · ${themeMode === "dark" ? "Dark" : "Light"} mode`} aria-label={`Switch to ${themeMode === "dark" ? "light" : "dark"} mode (current: ${themePalette.name} ${themeMode})`}>
           <Icon name={theme === "dark" ? "sun" : "moon"} />
         </button>
-        {redesign && <span className="profile-symbol" title={t("Coleção do perfil")}><Icon name="person" /></span>}
+        {redesign && <span className="profile-symbol" title={t("Coleção do perfil")}>{profileAvatarUrl ? <img src={profileAvatarUrl} alt="" /> : <Icon name="person" />}</span>}
       </div>
     </div></header>
     <main className={redesign ? "layout" : "layout app-layout"} ref={content}>
       {page==="diagnostico"&&<DiagnosticsPage/>}
       {page==="custom"&&<CustomGamesManager live={live && !demo} playtimeFormat={playtimeFormat} onChanged={() => onCatalogRefresh?.()} />}
       {page==="wrapped"&&<WrappedStudio games={games} trophies={trophies} themeId={themeId} themeMode={themeMode} playtimeFormat={playtimeFormat} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} live={live && !demo} />}
-      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} uiLayout={uiLayout} onSelectUiLayout={selectUiLayout} playtimeFormat={playtimeFormat} onSelectPlaytimeFormat={selectPlaytimeFormat} cardShape={cardShape} onSelectCardShape={selectCardShape} coverStatsMode={coverStatsMode} onSelectCoverStatsMode={selectCoverStatsMode} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} onCatalogRefresh={onCatalogRefresh} />}
+      {page==="backup"&&<BackupPanel live={live && !demo} themeId={themeId} themeMode={themeMode} onSelectTheme={selectTheme} onSelectThemeMode={selectThemeMode} uiLayout={uiLayout} onSelectUiLayout={selectUiLayout} playtimeFormat={playtimeFormat} onSelectPlaytimeFormat={selectPlaytimeFormat} cardShape={cardShape} onSelectCardShape={selectCardShape} coverStatsMode={coverStatsMode} onSelectCoverStatsMode={selectCoverStatsMode} includeAllProfiles={includeAllProfiles} onToggleAllProfiles={toggleAllProfiles} profileAvatarUrl={profileAvatarUrl} profileInitial="P" onProfileAvatarChange={setProfileAvatarUrl} onCatalogRefresh={onCatalogRefresh} />}
       {visited.has("trofeus") && <div hidden={page !== "trofeus"}>
         <TrophyBrowser catalog={catalog} gameFilter={trophyGameFilter.current} />
       </div>}

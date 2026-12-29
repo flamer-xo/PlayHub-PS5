@@ -12,7 +12,7 @@ import {WebSettings} from "./web-settings";
 import {LanguageFlag} from "./language-flags";
 import {getThemePalette, themeList} from "./themes";
 import {LayoutWireframe} from "./layout-wireframe";
-import {cardRadius, galleryGridLayouts, uiLayouts} from "./ui-config";
+import {cardRadius, galleryGridLayouts, libraryLayouts, uiLayouts} from "./ui-config";
 const appVersion=config.version.split(".").map(Number).join(".");
 const displayVersion=appVersion.replace(/^(\d+\.\d+)\.0$/,"$1");
 const sections=[["language","Idioma","globe"],["web","Acesso web","network"],["controller","Controle","game"],["interface","Interface","image"],["layout","UI Layout","chart"],["hidden","Jogos ocultos","eyeOff"],["github","GitHub","github"]] as const;
@@ -280,7 +280,7 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       <Label translate={false} size={13} bold color={p.accent}>{uiLayouts.find(l=>l.id===preferences.uiLayout)?.name??"Play Hub Classic"}</Label>
      </View>
     </View>
-    <View style={{position:"relative",width:946,height:224,marginTop:12}}>
+    <View style={{position:"relative",width:946,height:212,marginTop:8}}>
      {uiLayouts.map((layout,idx)=>{
       const row=Math.floor(idx/5),col=idx%5;
       const id=`settings-layout-${layout.id}`;
@@ -290,17 +290,17 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       const rightNav=col<4?`settings-layout-${uiLayouts[idx+1].id}`:id;
       const up=row>0?`settings-layout-${uiLayouts[idx-5].id}`:id;
       const down=row===0?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":"settings-playtime-exact");
-      return <Box key={layout.id} x={col*191} y={row*116} w={182} h={108}>
+      return <Box key={layout.id} x={col*191} y={row*108} w={182} h={102}>
        <Button p={p} focusKey={id} label={layout.name} onPress={()=>{playTone(cue.key);update({uiLayout:layout.id});}}
         nextFocusLeft={left} nextFocusRight={rightNav} nextFocusUp={up} nextFocusDown={down}
         style={{
-         width:182,height:108,padding:7,borderRadius:cardRadius(preferences.cardShape,12),
-         flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:4,
+         width:182,height:102,padding:6,borderRadius:cardRadius(preferences.cardShape,12),
+         flexDirection:"column",alignItems:"center",justifyContent:"space-between",gap:3,
          backgroundColor:active?p.accent:chosen?p.soft:p.bg,
          borderWidth:chosen||active?2:1,
          borderColor:active?p.ink:chosen?p.accent:p.line,
         }}>
-        <LayoutWireframe id={layout.id} p={p} active={active} width={162} height={60}/>
+        <LayoutWireframe id={layout.id} p={p} active={active} width={162} height={56}/>
         <View style={{width:162,flexDirection:"row",alignItems:"center",justifyContent:"space-between"}}>
          <Label translate={false} size={13} bold={active||chosen} color={active?p.onAccent:p.ink} lines={1} style={{flex:1}}>{layout.shortName}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
@@ -309,12 +309,12 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       </Box>;
      })}
     </View>
-    <View style={{height:1,backgroundColor:p.line,marginTop:8,marginBottom:12}}/>
-    <View style={{gap:10}}>
+    <View style={{height:1,backgroundColor:p.line,marginTop:6,marginBottom:8}}/>
+    <View style={{gap:7}}>
      <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
       <View style={{width:320}}>
-       <Label translate={false} size={16} bold color={p.ink}>Playtime Format</Label>
-       <Label translate={false} size={12} color={p.muted}>Days &amp; Months drops minutes across TV &amp; Web.</Label>
+       <Label translate={false} size={15} bold color={p.ink}>Playtime Format</Label>
+       <Label translate={false} size={11} color={p.muted}>Days &amp; Months drops minutes across TV &amp; Web.</Label>
       </View>
       <View style={{flexDirection:"row",gap:10}}>
        {([["human","Days & Months","settings-playtime-human"],["exact","Exact","settings-playtime-exact"]] as const).map(([val,lbl,key])=>{
@@ -323,8 +323,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
          nextFocusLeft={val==="human"?"settings-layout":"settings-playtime-human"}
          nextFocusRight={val==="human"?"settings-playtime-exact":key}
          nextFocusUp="settings-layout-bento" nextFocusDown={val==="human"?"settings-shape-rounded":"settings-shape-sharp"}
-         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
-         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         style={{height:38,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={13} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
         </Button>;
        })}
@@ -332,8 +332,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
      </View>
      <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
       <View style={{width:320}}>
-       <Label translate={false} size={16} bold color={p.ink}>Card Shape</Label>
-       <Label translate={false} size={12} color={p.muted}>Applies rounded or sharp corners globally.</Label>
+       <Label translate={false} size={15} bold color={p.ink}>Card Shape</Label>
+       <Label translate={false} size={11} color={p.muted}>Applies rounded or sharp corners globally.</Label>
       </View>
       <View style={{flexDirection:"row",gap:10}}>
        {([["rounded","Rounded","settings-shape-rounded"],["sharp","Sharp","settings-shape-sharp"]] as const).map(([val,lbl,key])=>{
@@ -343,8 +343,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
          nextFocusRight={val==="rounded"?"settings-shape-sharp":key}
          nextFocusUp={val==="rounded"?"settings-playtime-human":"settings-playtime-exact"}
          nextFocusDown={val==="rounded"?"settings-coverstats-always":"settings-coverstats-focus"}
-         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
-         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         style={{height:38,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={13} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
         </Button>;
        })}
@@ -352,8 +352,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
      </View>
      <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
       <View style={{width:320}}>
-       <Label translate={false} size={16} bold color={p.ink}>Library Tile Stats</Label>
-       <Label translate={false} size={12} color={p.muted}>Show text/bars always or only on focused cover.</Label>
+       <Label translate={false} size={15} bold color={p.ink}>Library Tile Stats</Label>
+       <Label translate={false} size={11} color={p.muted}>Show text/bars always or only on focused cover.</Label>
       </View>
       <View style={{flexDirection:"row",gap:10}}>
        {([["always","Always Show","settings-coverstats-always"],["focus","Focus Only","settings-coverstats-focus"]] as const).map(([val,lbl,key])=>{
@@ -363,8 +363,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
          nextFocusRight={val==="always"?"settings-coverstats-focus":key}
          nextFocusUp={val==="always"?"settings-shape-rounded":"settings-shape-sharp"}
          nextFocusDown={val==="always"?"settings-gallery-grid-2x2":"settings-gallery-grid-4x3"}
-         style={{height:40,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
-         <Label translate={false} size={14} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
+         style={{height:38,width:186,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:6}}>
+         <Label translate={false} size={13} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{lbl}</Label>
          {chosen?<Icon name="check" size={14} color={active?p.onAccent:p.accent}/>:null}
         </Button>;
        })}
@@ -372,8 +372,8 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
      </View>
      <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
       <View style={{width:320}}>
-       <Label translate={false} size={16} bold color={p.ink}>Gallery Grid Layout</Label>
-       <Label translate={false} size={12} color={p.muted}>Media cards per screen. Applies immediately.</Label>
+       <Label translate={false} size={15} bold color={p.ink}>Gallery Grid Layout</Label>
+       <Label translate={false} size={11} color={p.muted}>Media cards per screen. Applies immediately.</Label>
       </View>
       <View style={{flexDirection:"row",gap:8}}>
        {galleryGridLayouts.map((preset,gi)=>{
@@ -383,13 +383,45 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
          nextFocusLeft={gi===0?"settings-layout":`settings-gallery-grid-${galleryGridLayouts[gi-1].id}`}
          nextFocusRight={gi===galleryGridLayouts.length-1?key:`settings-gallery-grid-${galleryGridLayouts[gi+1].id}`}
          nextFocusUp={gi<2?"settings-coverstats-always":"settings-coverstats-focus"}
-         nextFocusDown={key}
-         style={{height:42,width:89,paddingLeft:4,paddingRight:4,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:4}}>
+         nextFocusDown={gi<2?"settings-library-layout-prev":"settings-library-layout-next"}
+         style={{height:38,width:89,paddingLeft:4,paddingRight:4,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:active?p.accent:chosen?p.soft:p.bg,borderWidth:chosen||active?2:1,borderColor:active?p.ink:chosen?p.accent:p.line,gap:4}}>
          <Label translate={false} size={13} bold={chosen||active} color={active?p.onAccent:chosen?p.accent:p.ink}>{preset.label}</Label>
         </Button>;
        })}
       </View>
      </View>
+     {(()=>{
+      const libIdx=Math.max(0,libraryLayouts.findIndex(l=>l.id===preferences.libraryLayout));
+      const libCur=libraryLayouts[libIdx];
+      const stepLib=(delta:number)=>{
+       playTone(cue.key);
+       const next=libraryLayouts[(libIdx+delta+libraryLayouts.length)%libraryLayouts.length];
+       update({libraryLayout:next.id});
+      };
+      const prevActive=focusedKey==="settings-library-layout-prev";
+      const nextActive=focusedKey==="settings-library-layout-next";
+      return <View style={{flexDirection:"row",alignItems:"center",justifyContent:"space-between",gap:16}}>
+       <View style={{width:320}}>
+        <Label translate={false} size={15} bold color={p.ink}>Library Layout</Label>
+        <Label translate={false} size={11} color={p.muted}>{libCur.subtitle} · {libIdx+1} / {libraryLayouts.length}</Label>
+       </View>
+       <View style={{flexDirection:"row",alignItems:"center",gap:8,width:382}}>
+        <Button p={p} focusKey="settings-library-layout-prev" label="Previous library layout" onPress={()=>stepLib(-1)}
+         nextFocusLeft="settings-layout" nextFocusRight="settings-library-layout-next" nextFocusUp="settings-gallery-grid-2x2" nextFocusDown="settings-library-layout-prev"
+         style={{height:38,width:46,paddingLeft:0,paddingRight:0,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:prevActive?p.accent:p.bg,borderWidth:prevActive?2:1,borderColor:prevActive?p.ink:p.line}}>
+         <Icon name="left" size={16} color={prevActive?p.onAccent:p.ink}/>
+        </Button>
+        <View style={{flex:1,height:38,borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:p.soft,borderWidth:1,borderColor:p.accent,alignItems:"center",justifyContent:"center",paddingLeft:8,paddingRight:8}}>
+         <Label translate={false} size={13} bold color={p.accent} lines={1}>{libCur.name}</Label>
+        </View>
+        <Button p={p} focusKey="settings-library-layout-next" label="Next library layout" onPress={()=>stepLib(1)}
+         nextFocusLeft="settings-library-layout-prev" nextFocusRight="settings-library-layout-next" nextFocusUp="settings-gallery-grid-4x4" nextFocusDown="settings-library-layout-next"
+         style={{height:38,width:46,paddingLeft:0,paddingRight:0,justifyContent:"center",borderRadius:cardRadius(preferences.cardShape,10),backgroundColor:nextActive?p.accent:p.bg,borderWidth:nextActive?2:1,borderColor:nextActive?p.ink:p.line}}>
+         <Icon name="right" size={16} color={nextActive?p.onAccent:p.ink}/>
+        </Button>
+       </View>
+      </View>;
+     })()}
     </View>
    </Box>
   </Panel>}

@@ -118,6 +118,37 @@ async function inspectBackupFile(file: File): Promise<BackupPreview> {
   };
 }
 
+const MAX_PROFILE_AVATAR_BYTES = 512 * 1024;
+const PROFILE_AVATAR_SIDE = 320;
+
+async function resizeProfileAvatar(file: File): Promise<Blob> {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const size = PROFILE_AVATAR_SIDE;
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
+    ctx.fillStyle = "#111827";
+    ctx.fillRect(0, 0, size, size);
+    const scale = Math.max(size / bitmap.width, size / bitmap.height);
+    const dw = bitmap.width * scale;
+    const dh = bitmap.height * scale;
+    ctx.drawImage(bitmap, (size - dw) / 2, (size - dh) / 2, dw, dh);
+    let blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.92));
+    if (!blob || blob.size > MAX_PROFILE_AVATAR_BYTES) {
+      blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.82));
+    }
+    if (!blob || blob.size > MAX_PROFILE_AVATAR_BYTES) {
+      throw new Error("Processed profile photo exceeds 512 KiB limit.");
+    }
+    return blob;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 export function BackupPanel({
   live,
   themeId,
@@ -134,6 +165,9 @@ export function BackupPanel({
   onSelectCoverStatsMode,
   includeAllProfiles,
   onToggleAllProfiles,
+  profileAvatarUrl,
+  profileInitial,
+  onProfileAvatarChange,
   onCatalogRefresh,
 }: {
   live: boolean;
@@ -151,9 +185,13 @@ export function BackupPanel({
   onSelectCoverStatsMode: (mode: CoverStatsMode) => void;
   includeAllProfiles: boolean;
   onToggleAllProfiles: (next: boolean) => void;
+  profileAvatarUrl?: string;
+  profileInitial?: string;
+  onProfileAvatarChange?: (url: string) => void;
   onCatalogRefresh?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [mode, setMode] = useState<"merge" | "replace">("merge");
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
@@ -242,6 +280,66 @@ export function BackupPanel({
     }
   }
 
+  async function handleAvatarUpload(e: ChangeEvent<HTMLInputElement>) {
+    const picked = e.target.files?.[0];
+    e.target.value = "";
+    if (!picked) return;
+    if (!/^image\/(jpeg|png|webp)$/.test(picked.type)) {
+      setError("Please select a JPEG, PNG, or WebP image for your profile picture.");
+      return;
+    }
+    if (!live) {
+      setError("Connect to your PS5 over Wi-Fi to save a profile picture.");
+      return;
+    }
+    setAvatarBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const blob = await resizeProfileAvatar(picked);
+      const res = await observedFetch("/api/profile-avatar", {
+        method: "POST",
+        headers: { "Content-Type": blob.type || "image/jpeg" },
+        body: blob,
+      }, "profile-avatar-upload");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: { rev?: string } = await res.json().catch(() => ({}));
+      const ver = data.rev ? hashHex8(data.rev) : String(Date.now() & 0xffffffff).slice(0, 8).padStart(8, "0");
+      onProfileAvatarChange?.(`/api/profile-avatar?v=${ver}`);
+      setStatus("Profile picture saved — updates live on your PS5 TV header.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not upload profile picture.");
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleAvatarRemove() {
+    if (!live || avatarBusy) return;
+    setAvatarBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const res = await observedFetch("/api/profile-avatar", { method: "DELETE" }, "profile-avatar-delete");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      onProfileAvatarChange?.("");
+      setStatus("Profile picture removed — reset to default icon.");
+    } catch {
+      setError("Could not remove profile picture.");
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  function hashHex8(input: string): string {
+    let h = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, "0");
+  }
+
   return (
     <section className="backup-panel" aria-label="Backup and Settings">
       <p className="eyebrow">Universal Portable Recovery · /data/playhub/</p>
@@ -252,6 +350,42 @@ export function BackupPanel({
 
       {error && <p className="custom-error" role="alert">{error}</p>}
       {status && <p className="custom-ok" role="status">{status}</p>}
+
+      <article className="wrapped-card" aria-label="Profile Picture">
+        <div className="theme-card-head">
+          <h3>Profile Picture</h3>
+          <small className="muted">Synced live to PS5 TV header · /data/playhub/profile_avatars/</small>
+        </div>
+        <div className="profile-avatar-row">
+          <div className="profile-avatar-preview" aria-label="Current profile avatar">
+            {profileAvatarUrl ? (
+              <img src={profileAvatarUrl} alt="Profile avatar" />
+            ) : (
+              <span>{(profileInitial || "P").slice(0, 1).toUpperCase()}</span>
+            )}
+          </div>
+          <div className="profile-avatar-actions">
+            <label className="primary" style={{ cursor: live && !avatarBusy ? "pointer" : "not-allowed", opacity: live && !avatarBusy ? 1 : 0.6 }}>
+              {avatarBusy ? "Saving…" : profileAvatarUrl ? "Replace Photo" : "Upload Photo"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                disabled={!live || avatarBusy}
+                style={{ display: "none" }}
+                onChange={e => void handleAvatarUpload(e)}
+              />
+            </label>
+            {profileAvatarUrl && (
+              <button type="button" disabled={!live || avatarBusy} onClick={() => void handleAvatarRemove()}>
+                Remove photo
+              </button>
+            )}
+          </div>
+        </div>
+        <small className="muted" style={{ display: "block", marginTop: 8 }}>
+          Accepts JPEG, PNG, or WebP. Automatically center-cropped and resized to 320×320 JPEG for instant PS5 loading.
+        </small>
+      </article>
 
       <div className="backup-grid">
         <article className="wrapped-card">

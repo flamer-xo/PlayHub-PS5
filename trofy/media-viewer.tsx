@@ -10,8 +10,6 @@ import { ControlHint } from "./footer";
 import { art } from "./art";
 import { Box, Label } from "./ui";
 
-const VIDEO_HUD_AUTOHIDE_MS = 3000;
-
 function mergeMemories(current: Memory[], incoming: Memory[]): Memory[] {
   if (!incoming.length) return current;
   const seen = new Set(current.map(item => item.id));
@@ -42,12 +40,11 @@ export function MediaViewer({
   const canPageGame = live && /^(PPSA|CUSA|CUST)\d{5}$/.test(gameId) && initialList.every(item => item.gameId === gameId);
   const [items, setItems] = useState<Memory[]>(() => (initialList.length ? initialList : [initial]));
   const [currentId, setCurrentId] = useState(initial.id);
-  const [hudHidden, setHudHidden] = useState(false);
-  const [videoHudVisible, setVideoHudVisible] = useState(true);
+  // Pure edge-to-edge media by default: HUD is OFF until Square is explicitly pressed.
+  const [hudVisible, setHudVisible] = useState(false);
   const [cursor, setCursor] = useState("");
   const [hasMore, setHasMore] = useState(canPageGame);
   const seenCursors = useRef(new Set<string>([""]));
-  const hudTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const currentIdx = Math.max(0, items.findIndex(item => item.id === currentId));
   const active = items[currentIdx] ?? initial;
@@ -98,7 +95,7 @@ export function MediaViewer({
   const resolution = !video && original.width && original.height ? ` · ${original.width} × ${original.height}` : "";
   const photos = items.filter(item => item.kind !== "video");
 
-  const showHud = !hudHidden && (!playing || videoHudVisible);
+  const showHud = hudVisible;
 
   // Full-screen lookahead: pre-decode N+1 and N-1 at native 4K in the background
   // so flipping Left/Right or L1/R1 transitions straight from crisp 4K to crisp 4K.
@@ -115,24 +112,6 @@ export function MediaViewer({
     }
   }, [currentIdx, items, display]);
 
-  function clearHudTimer() {
-    if (hudTimer.current !== undefined) {
-      clearTimeout(hudTimer.current);
-      hudTimer.current = undefined;
-    }
-  }
-
-  function wakeVideoHud() {
-    clearHudTimer();
-    setVideoHudVisible(true);
-    if (!hudHidden) {
-      hudTimer.current = setTimeout(() => {
-        hudTimer.current = undefined;
-        setVideoHudVisible(false);
-      }, VIDEO_HUD_AUTOHIDE_MS);
-    }
-  }
-
   useLayoutEffect(() => {
     if (!display) return;
     const readyKey = (!video && (cachedInDisplay || original.source)) || (video && original.source) ? active.id : "";
@@ -140,7 +119,6 @@ export function MediaViewer({
   }, [active.id, video, cachedInDisplay, original.source, showHud, display]);
 
   useLayoutEffect(() => () => {
-    clearHudTimer();
     display?.control("dismiss");
   }, [display]);
 
@@ -149,8 +127,6 @@ export function MediaViewer({
     setVideoError("");
     setPositionMs(0);
     setDurationMs(active.durationMs ?? 0);
-    clearHudTimer();
-    setVideoHudVisible(true);
     if (!playableVideo || !display?.video(active.id)) {
       setPlaying(false);
       if (playableVideo) {
@@ -160,7 +136,6 @@ export function MediaViewer({
       return;
     }
     setPlaying(true);
-    wakeVideoHud();
     let timer: ReturnType<typeof setTimeout>;
     function poll() {
       const info = display?.progress?.();
@@ -171,16 +146,12 @@ export function MediaViewer({
         if (!info.playing) {
           setPlaying(false);
           setPaused(false);
-          setVideoHudVisible(true);
-          clearHudTimer();
           display?.control("stop");
           return;
         }
       } else if (!display?.playing()) {
         setPlaying(false);
         setPaused(false);
-        setVideoHudVisible(true);
-        clearHudTimer();
         display?.control("stop");
         return;
       }
@@ -189,7 +160,6 @@ export function MediaViewer({
     timer = setTimeout(poll, 150);
     return () => {
       clearTimeout(timer);
-      clearHudTimer();
       display.control("stop");
     };
   }, [active.id, playableVideo, display]);
@@ -206,9 +176,9 @@ export function MediaViewer({
   function step(delta: number) {
     const next = items[currentIdx + delta];
     if (!next) return;
-    clearHudTimer();
     display?.control("dismiss");
     setSlideshow(false);
+    setHudVisible(false);
     playTone(preferences.sound);
     setCurrentId(next.id);
   }
@@ -218,7 +188,6 @@ export function MediaViewer({
     const left = event.direction === "left";
     if (playing) {
       display?.control(left ? "rewind" : "forward");
-      wakeVideoHud();
     } else {
       step(left ? -1 : 1);
     }
@@ -229,12 +198,6 @@ export function MediaViewer({
     const nextPaused = !paused;
     display?.control(nextPaused ? "pause" : "resume");
     setPaused(nextPaused);
-    if (nextPaused) {
-      clearHudTimer();
-      setVideoHudVisible(true);
-    } else {
-      wakeVideoHud();
-    }
   }
 
   const counterLabel = `${currentIdx + 1} / ${items.length}${hasMore ? "+" : ""}`;
@@ -261,11 +224,7 @@ export function MediaViewer({
             return true;
           }
           if (action === "square") {
-            setHudHidden(v => {
-              const next = !v;
-              if (!next && playing) wakeVideoHud();
-              return next;
-            });
+            setHudVisible(v => !v);
             return true;
           }
           if (action === "triangle") {
@@ -347,6 +306,12 @@ export function MediaViewer({
               </Box>
             </Box>
           </>
+        ) : video && !playing && videoError ? (
+          <Box x={80} y={828} w={1440} h={36} c="#071120CC" style={{ borderRadius: 8, paddingLeft: 16, paddingRight: 16, justifyContent: "center", overflow: "hidden" }}>
+            <Label translate={false} size={16} color="#D4E7FA" lines={1} style={{ width: 1408 }}>
+              {fallbackNote}
+            </Label>
+          </Box>
         ) : null}
       </FocusScope>
     </Box>

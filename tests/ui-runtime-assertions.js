@@ -38,6 +38,8 @@ if(__case.startsWith('locale-')){
  check(textExists('Configurações'),'console-provided game title is preserved');
  check(__ps5ReactFocus("memory-PPSA00001-one"),"localized capture preview is reachable");
  __ps5ReactDispatch("confirm");frames();
+ check(!textExists(en?"Back":es?"Volver":"Retour"),"capture viewer opens with HUD hidden");
+ __ps5ReactDispatch("square");frames();
  check(textExists(en?"Back":es?"Volver":"Retour"),"capture viewer translates the circle hint");
  __ps5ReactDispatch("back");frames();
  __ps5ReactDispatch('touchpad');frames();
@@ -509,7 +511,8 @@ if(__case==="trophy-detail"){
  check(__ps5ReactFocus('trophy-media-next'),'second row has next cursor');__ps5ReactDispatch('confirm');frames();
  check(hasFocus('memory-PPSA00001-linked-next-0'),'second native page focuses first capture');
  const requests=__qa.requests;
- __ps5ReactDispatch('confirm');frames();check(textExists('Linked capture 0'),'viewer opens');
+ __ps5ReactDispatch('confirm');frames();
+ __ps5ReactDispatch('square');frames();check(textExists('Linked capture 0'),'viewer opens');
  __ps5ReactDispatch('back');frames();
  check(hasFocus('memory-PPSA00001-linked-next-0')&&__qa.requests===requests,'viewer returns to the same cursor and capture without a new request');
  check(__ps5ReactFocus('trophy-media-previous'),'previous native page available');__ps5ReactDispatch('confirm');frames();
@@ -581,21 +584,22 @@ if(__case==="gallery-polish"){
  focus("memory-PPSA00001-1.png");frames(10);
  check(__qa.prefetchedPhotos.includes("PPSA00001-1.png"),"speculative 4K pre-decode on grid focus");
  press("confirm");
- check(__qa.livePhotos.size===1&&[...__qa.nodes.values()].some(n=>n.text?.includes("3840 × 2160")),"one original with resolution");
+ check(__qa.livePhotos.size===1&&!__qa.hud&&!textExists("Slideshow"),"photo opens directly edge-to-edge with HUD OFF");
  check(__qa.prefetchedPhotos.includes("PPSA00001-2.png"),"neighbor N+1 pre-decoded at native 4K");
- // L1/R1 full-screen switching without backing out.
- press("r1");check(__qa.photo==="PPSA00001-2.png","R1 advances straight to next item");
- press("l1");check(__qa.photo==="PPSA00001-1.png","L1 returns straight to previous item");
- press("square");check(!__qa.hud&&!textExists("Slideshow"),"borderless HUD off");
+ // L1/R1 full-screen switching without backing out keeps HUD OFF.
+ press("r1");check(__qa.photo==="PPSA00001-2.png"&&!__qa.hud&&!textExists("Slideshow"),"R1 advances straight to next item with HUD OFF");
+ press("l1");check(__qa.photo==="PPSA00001-1.png"&&!__qa.hud&&!textExists("Slideshow"),"L1 returns straight to previous item with HUD OFF");
+ press("square");check(__qa.hud&&textExists("Slideshow")&&[...__qa.nodes.values()].some(n=>n.text?.includes("3840 × 2160")),"Square toggles HUD ON with resolution and controls");
+ press("square");check(!__qa.hud&&!textExists("Slideshow"),"Square toggles HUD back OFF");
  press("triangle");frames(320);
  check(__qa.photo==="PPSA00001-2.png"&&__qa.transitions.length===0&&__qa.livePhotos.size===1,"5s photo-only slideshow with zero cross-fade");
  press("back");frames(40);
  check(__qa.dismissed&&!__qa.photo&&!__qa.livePhotos.size,"circle clears slideshow and photo");
- // Both WebM and MP4 auto-play natively with controls & cleanup.
- focus("memory-PPSA00001-3.webm");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
+ // Both WebM and MP4 auto-play natively with HUD OFF by default, controls & cleanup.
+ focus("memory-PPSA00001-3.webm");press("confirm");check(!__qa.hud,"WebM opens with HUD OFF");press("confirm");press("confirm");press("left");press("right");press("square");check(__qa.hud,"Square toggles video HUD ON");press("back");
  check(__qa.videos.includes("PPSA00001-3.webm")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","WebM native controls and cleanup");
  __qa.commands=[];
- focus("memory-PPSA00001-3.mp4");press("confirm");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
+ focus("memory-PPSA00001-3.mp4");press("confirm");check(!__qa.hud,"MP4 opens with HUD OFF");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
  check(__qa.videos.includes("PPSA00001-3.mp4")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 native controls and cleanup");
  check(!__qa.errors.length,"polished gallery runs without errors");
 }

@@ -79,7 +79,12 @@ int main(){
     add("cover:peek",64,0);assets["cover:peek"].request.kind="cover";
     assert(peek_asset("cover","peek")&&assets["cover:peek"].retire==frame+3);
     assert(!evict(40*1024*1024));assert(assets.contains("cover:peek"));
-    frame+=3;assert(evict(40*1024*1024));assert(!assets.contains("cover:peek"));
+    frame+=3;assert(!evict(40*1024*1024));assert(assets.contains("cover:peek"));
+    trofy_release_artwork();
+    add("background:peek",64,0);assets["background:peek"].request.kind="background";
+    assert(peek_asset("background","peek")&&assets["background:peek"].retire==frame+3);
+    assert(!evict(40*1024*1024));assert(assets.contains("background:peek"));
+    frame+=3;assert(evict(40*1024*1024));assert(!assets.contains("background:peek"));
     trofy_release_artwork();
     // Realistic revisits: the root hero and three previews remain visible;
     // two visited HD wallpapers survive along with covers. Speculation cannot
@@ -97,12 +102,20 @@ int main(){
     assert(assets.contains("wall-a")&&assets.contains("wall-b")&&assets.contains("home-previews"));
     assert(!assets["cover:PPSA99999"].warming);
     trofy_release_artwork();
-    // Slot pressure is also capacity pressure, even with almost no pixels.
-    for(unsigned i=0;i<slot_limit-1;i++){Asset small;small.pending=false;assets.emplace("slot-"+std::to_string(i),std::move(small));}
+    // Slot pressure in the non-cover pool MUST NOT evict cached game covers.
+    add("cover:PPSA00010",1,0);assets["cover:PPSA00010"].request.kind="cover";
+    add("cover:PPSA00011",1,0);assets["cover:PPSA00011"].request.kind="cover";
+    for(unsigned i=0;i<other_slot_limit;i++){Asset small;small.request={"mediaThumb","g-"+std::to_string(i)};small.pending=false;assets.emplace("mediaThumb:g-"+std::to_string(i),std::move(small));}
+    assert(other_count()==other_slot_limit&&cover_count()==2);
+    assert(evict(0)); // Evicts non-cover thumbnails, preserves ALL game covers!
+    assert(assets.contains("cover:PPSA00010")&&assets.contains("cover:PPSA00011")&&other_count()<other_slot_limit);
+    trofy_release_artwork();
+    // Cover pool cap (160) is enforced cleanly without unbounded growth.
+    for(unsigned i=0;i<cover_pool_limit-1;i++){Asset small;small.request={"cover","PPSA"+std::to_string(10000+i)};small.pending=false;assets.emplace("cover:PPSA"+std::to_string(10000+i),std::move(small));}
     Asset at_slot_limit;at_slot_limit.request={"cover","PPSA99998"};at_slot_limit.warming=true;
     assets.emplace("cover:PPSA99998",std::move(at_slot_limit));
     before_unloaded=unloaded;before_reads=reads;next_batch=Clock::time_point{};
-    trofy_artwork_tick();assert(!started&&reads==before_reads&&unloaded==before_unloaded&&assets.size()==slot_limit);
+    trofy_artwork_tick();assert(!started&&reads==before_reads&&unloaded==before_unloaded&&cover_count()==cover_pool_limit);
     assert(!assets["cover:PPSA99998"].warming);trofy_release_artwork();
     // Pale tinted artwork cannot drive a near-white light; monochrome artwork
     // has no hue and leaves the native blue fallback in place.
@@ -116,6 +129,7 @@ int main(){
     trofy_release_artwork();
     // Published covers reuse the sampled color even when queried repeatedly.
     auto& published=assets["cover:PPSA00002"];
+    published.request={"cover","PPSA00002"};
     published.image.argb.assign(128,0xff0088ff);
     published.sampled=sample_color(published,published.accent);
     published.image.argb.assign(128,0xffffffff);
@@ -123,7 +137,7 @@ int main(){
     published.visited=true;
     for(int i=0;i<500;i++)library.push_back("PPSA"+std::to_string(i+10000));
     fill_library();
-    assert(library.size()==494&&assets.size()==7&&assets.contains("cover:PPSA00002"));
+    assert(library.size()==492&&assets.size()==9&&assets.contains("cover:PPSA00002"));
     library.clear();trofy_release_artwork();
     // New normal budget: root hero/previews, all library covers, two 4K
     // wallpapers and a 4K viewer fit together, preserving return-path images.
@@ -133,11 +147,11 @@ int main(){
     assert(trofy_image_budget_for_heap(192*1024*1024)==96*1024*1024);
     assert(trofy::original_transport_budget==96*1024*1024);
     cache_budget=192*1024*1024;
-    add("root-hero",32,1);add("root-previews",24,1);add("library-covers",36,1);
-    add("current-wall",32,1);add("previous-wall",32,0);
+    add("root-hero",32,1);add("root-previews",24,1);add("library-covers",36,1);assets["library-covers"].request.kind="cover";
+    add("current-wall",32,1);add("previous-wall",32,0);assets["previous-wall"].request.kind="background";
     assert(evict(32*1024*1024));
     assert(assets.contains("library-covers")&&assets.contains("previous-wall"));
-    add("opened-photo",32,1);assert(bytes()==188*1024*1024);
+    add("opened-photo",32,1);assets["opened-photo"].request.kind="photo";assert(bytes()==188*1024*1024);
     assert(evict(8*1024*1024));assert(!assets.contains("previous-wall")&&assets.contains("library-covers"));
     assert(bytes()+8*1024*1024<=cache_budget);
     assert(!evict(cache_budget));trofy_release_artwork();cache_budget=96*1024*1024;
@@ -147,14 +161,15 @@ int main(){
     // Match the console report: 95 MiB occupied, including hidden library
     // covers. Referenced pixels cannot be evicted; release + retirement makes
     // room for the original 4K wallpaper without increasing the 96 MiB cap.
-    add("home-and-previews",56,1);add("hidden-library",39,1);
+    add("home-and-previews",56,1);add("hidden-library",39,1);assets["hidden-library"].request.kind="mediaThumb";
     assert(!evict(32*1024*1024));
     assets["hidden-library"].refs=0;assets["hidden-library"].retire=frame+3;
     assert(!evict(32*1024*1024));frame+=3;
     assert(evict(32*1024*1024)&&assets.contains("home-and-previews")&&!assets.contains("hidden-library"));
     assert(bytes()+32*1024*1024<=cache_budget);trofy_release_artwork();
-    add("photo-a",32,0);add("photo-b",32,0);add("gallery-preview",20,0);
-    assets["photo-a"].background_viewed=1;assets["photo-b"].background_viewed=2;
+    add("photo-a",32,0);assets["photo-a"].request.kind="background";
+    add("photo-b",32,0);assets["photo-b"].request.kind="background";
+    add("gallery-preview",20,0);assets["gallery-preview"].request.kind="mediaThumb";
     assert(evict(32*1024*1024));
     assert(assets.contains("photo-a")&&assets.contains("photo-b")&&!assets.contains("gallery-preview"));
     trofy_release_artwork();
@@ -176,5 +191,5 @@ int main(){
     trofy_artwork_tick();assert(started&&!page_running&&page_pending&&requests.size()==4);
     for(const auto& r:requests)assert(r.kind=="mediaThumb");
     trofy_stop_artwork();trofy_release_artwork();
-    puts("PASS: original pixel LRU budget, visible references, retirement grace, idle reuse and release");
+    puts("PASS: dedicated cover pool survives Gallery churn, batch-8 warming, LRU budget, retirement grace, idle reuse and release");
 }

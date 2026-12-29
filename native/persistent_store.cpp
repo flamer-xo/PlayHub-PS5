@@ -1269,6 +1269,111 @@ bool read_wrapped_avatar(std::vector<unsigned char>& out_bytes,std::string& out_
     }
     return false;
 }
+#endif
+std::string profile_avatar_key(unsigned profile){
+    char buf[9]{};
+    std::snprintf(buf,sizeof buf,"%08x",profile);
+    return buf;
+}
+bool valid_profile_key(const std::string& key){
+    if(key.empty()||key.size()>32||key[0]=='.'||key=="."||key=="..")return false;
+    for(unsigned char c:key){
+        const bool ok=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-';
+        if(!ok)return false;
+    }
+    return true;
+}
+#ifdef TROFY_DISK_HELPER
+namespace {
+int profile_avatars_dir(bool create){
+    FD root(global_root(create));
+    if(root.value<0)return -1;
+    if(create&&mkdirat(root.value,"profile_avatars",0700)&&errno!=EEXIST)return -1;
+    return openat(root.value,"profile_avatars",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
+std::string format_stat_rev(const char* name,const struct stat& st){
+    return std::string(name)+"|"+std::to_string(st.st_ino)+"|"+std::to_string(st.st_size)
+        +"|"+std::to_string(static_cast<std::int64_t>(st.st_mtim.tv_sec))+"."+std::to_string(static_cast<std::int64_t>(st.st_mtim.tv_nsec));
+}
+}
+int save_profile_avatar(const std::string& profile_key,const unsigned char* bytes,std::size_t size,std::string& out_filename,std::string& out_rev){
+    out_filename.clear();out_rev.clear();
+    if(!valid_profile_key(profile_key))return 400;
+    if(!bytes||!size)return 400;
+    constexpr std::size_t avatar_upload_limit=2*1024*1024;
+    if(size>avatar_upload_limit)return 413;
+    auto fmt=detect_image_format(bytes,size);
+    if(fmt.empty())return 415;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(profile_avatars_dir(true));
+    if(dir.value<0)return 500;
+    const std::string ext=fmt=="png"?"png":"jpg";
+    const std::string other_ext=fmt=="png"?"jpg":"png";
+    const std::string filename=profile_key+"."+ext;
+    const std::string other=profile_key+"."+other_ext;
+    if(!write_fd_slot(dir.value,filename,bytes,size,nullptr,0,disk_limit))return errno==ENOSPC?507:500;
+    (void)unlinkat(dir.value,other.c_str(),0);
+    struct stat st{};
+    if(!fstatat(dir.value,filename.c_str(),&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)){
+        out_rev=format_stat_rev(filename.c_str(),st);
+    }
+    out_filename=filename;
+    return 200;
+}
+bool read_profile_avatar(const std::string& profile_key,std::vector<unsigned char>& out_bytes,std::string& out_format,std::string& out_rev){
+    out_bytes.clear();out_format.clear();out_rev.clear();
+    if(!valid_profile_key(profile_key))return false;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(profile_avatars_dir(false));
+    if(dir.value<0)return false;
+    for(const char* ext:{"jpg","png"}){
+        const std::string name=profile_key+"."+ext;
+        std::string rev;
+        auto b=read_fd_slot(dir.value,name,custom_media_disk_limit,&rev);
+        if(!b.empty()){
+            auto fmt=detect_image_format(b.data(),b.size());
+            if(!fmt.empty()){
+                struct stat st{};
+                if(!fstatat(dir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)){
+                    out_rev=format_stat_rev(name.c_str(),st);
+                }else{
+                    out_rev=name+"|"+rev;
+                }
+                out_bytes=std::move(b);
+                out_format=std::move(fmt);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+int delete_profile_avatar(const std::string& profile_key){
+    if(!valid_profile_key(profile_key))return 400;
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(profile_avatars_dir(false));
+    if(dir.value<0)return 200;
+    for(const char* ext:{"jpg","png"}){
+        const std::string name=profile_key+"."+ext;
+        if(unlinkat(dir.value,name.c_str(),0)&&errno!=ENOENT)return 500;
+    }
+    return 200;
+}
+std::string profile_avatar_revision(const std::string& profile_key){
+    if(!valid_profile_key(profile_key))return {};
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(profile_avatars_dir(false));
+    if(dir.value<0)return {};
+    for(const char* ext:{"jpg","png"}){
+        const std::string name=profile_key+"."+ext;
+        struct stat st{};
+        if(!fstatat(dir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>0){
+            return format_stat_rev(name.c_str(),st);
+        }
+    }
+    return {};
+}
+#endif
+#ifdef TROFY_WEB_HELPER
 bool valid_portable_cover_name(const std::string& n){
     auto dot=n.rfind('.');
     if(dot==std::string::npos||dot==0||dot==n.size()-1)return false;
@@ -1300,6 +1405,13 @@ bool valid_backup_rel_path(const std::string& p){
     }
     if(p.starts_with("portable_covers/")){
         return valid_portable_cover_name(p.substr(16));
+    }
+    if(p.starts_with("profile_avatars/")){
+        auto name=p.substr(16);
+        auto dot=name.rfind('.');
+        if(dot==std::string::npos||dot==0||dot==name.size()-1)return false;
+        auto ext=name.substr(dot+1);
+        return (ext=="jpg"||ext=="png")&&valid_profile_key(name.substr(0,dot));
     }
     return false;
 }
@@ -1342,6 +1454,28 @@ bool collect_backup_files(unsigned profile,std::vector<BackupFileEntry>& out_fil
                 closedir(dir);
                 std::sort(names.begin(),names.end());
                 for(const auto& n:names)push_from_dir(cdir.value,n,std::string(img_dir)+"/"+n,custom_media_disk_limit);
+            }
+        }
+    }
+    {
+        FD avdir(openat(root.value,"profile_avatars",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+        if(avdir.value>=0){
+            FD scan_fd(dup(avdir.value));
+            DIR* dir=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+            if(dir){
+                scan_fd.value=-1;
+                std::vector<std::string> names;
+                while(auto e=readdir(dir)){
+                    std::string n=e->d_name;
+                    auto dot=n.rfind('.');
+                    if(dot!=std::string::npos&&dot>0&&dot<n.size()-1){
+                        auto ext=n.substr(dot+1);
+                        if((ext=="jpg"||ext=="png")&&valid_profile_key(n.substr(0,dot)))names.push_back(std::move(n));
+                    }
+                }
+                closedir(dir);
+                std::sort(names.begin(),names.end());
+                for(const auto& n:names)push_from_dir(avdir.value,n,"profile_avatars/"+n,custom_media_disk_limit);
             }
         }
     }
@@ -1658,6 +1792,15 @@ int apply_backup_files(unsigned profile,const std::vector<BackupFileEntry>& file
             struct stat st{};
             if(!replace_mode&&fstatat(pcdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
             if(write_fd_slot(pcdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,64*1024*1024))++restored_files;
+        }else if(f.path.starts_with("profile_avatars/")){
+            if(detect_image_format(f.bytes.data(),f.bytes.size()).empty())continue;
+            auto name=f.path.substr(16);
+            if(mkdirat(root.value,"profile_avatars",0700)&&errno!=EEXIST)continue;
+            FD avdir(openat(root.value,"profile_avatars",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+            if(avdir.value<0)continue;
+            struct stat st{};
+            if(!replace_mode&&fstatat(avdir.value,name.c_str(),&st,AT_SYMLINK_NOFOLLOW)==0){++skipped_files;continue;}
+            if(write_fd_slot(avdir.value,name,f.bytes.data(),f.bytes.size(),nullptr,0,disk_limit))++restored_files;
         }
     }
 
@@ -1957,5 +2100,100 @@ bool save_thumb(const std::string& key_hex,const OriginalImage& image){
     evict_thumb_cache_locked(dir.value,total_bytes);
     return write_fd_slot(dir.value,name,header,sizeof header,image.argb.data(),image.argb.size()*4,thumb_cache_quota);
 }
+#ifdef TROFY_DISK_HELPER
+namespace {
+constexpr std::uint64_t cover_cache_quota=64ULL*1024*1024;
+constexpr unsigned cover_cache_side=320;
+bool valid_cover_title(const std::string& title_id){
+    return title_id.size()==9
+        &&(title_id.starts_with("PPSA")||title_id.starts_with("CUSA")||title_id.starts_with("CUST"))
+        &&title_id.find_first_not_of("0123456789",4)==std::string::npos;
+}
+bool valid_cover_rev_hex(const std::string& rev){
+    if(rev.size()!=16)return false;
+    for(char c:rev)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+    return true;
+}
+int cover_cache_dir(bool create){
+    FD root(global_root(create));if(root.value<0)return -1;
+    if(create&&mkdirat(root.value,"cover_cache",0700)&&errno!=EEXIST)return -1;
+    FD base(openat(root.value,"cover_cache",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));
+    if(base.value<0)return -1;
+    if(create&&mkdirat(base.value,"v1",0700)&&errno!=EEXIST)return -1;
+    return openat(base.value,"v1",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+}
 }
 #endif
+bool cached_cover_fast(const std::string& title_id,const std::string& source_rev_hex,OriginalImage& image,std::size_t budget){
+    image={};
+#ifdef TROFY_DISK_HELPER
+    if(!valid_cover_title(title_id)||!valid_cover_rev_hex(source_rev_hex))return false;
+    const std::string name=title_id+"-"+source_rev_hex+".jpg";
+    std::vector<unsigned char> jpg;
+    {
+        std::lock_guard<std::mutex> lock(store_mutex);
+        FD dir(cover_cache_dir(false));
+        if(dir.value<0)return false;
+        jpg=read_fd_slot(dir.value,name,1024*1024);
+    }
+    if(jpg.empty())return false;
+    OriginalImage decoded;
+    if(!original_raster(jpg,decoded,budget/4)||!decoded.width||!decoded.height
+       ||decoded.width>cover_cache_side||decoded.height>cover_cache_side)return false;
+    image=std::move(decoded);
+    return true;
+#else
+    (void)title_id;(void)source_rev_hex;(void)budget;
+    return false;
+#endif
+}
+bool save_cover_fast(const std::string& title_id,const std::string& source_rev_hex,const OriginalImage& image){
+#ifdef TROFY_DISK_HELPER
+    if(!valid_cover_title(title_id)||!valid_cover_rev_hex(source_rev_hex)
+       ||!image.width||!image.height||image.argb.size()!=static_cast<std::size_t>(image.width)*image.height)return false;
+    OriginalImage scaled;
+    const OriginalImage* target=&image;
+    if(image.width>cover_cache_side||image.height>cover_cache_side){
+        if(!downscale_image(image,scaled,cover_cache_side,cover_cache_side))return false;
+        target=&scaled;
+    }
+    std::vector<unsigned char> rgb;
+    rgb.reserve(target->argb.size()*3);
+    for(auto pixel:target->argb){
+        rgb.push_back(pixel>>16);rgb.push_back(pixel>>8);rgb.push_back(pixel);
+    }
+    std::vector<unsigned char> jpg;
+    auto append=[](void* ctx,void* data,int count){
+        auto& out=*static_cast<std::vector<unsigned char>*>(ctx);
+        auto bytes=static_cast<unsigned char*>(data);
+        out.insert(out.end(),bytes,bytes+count);
+    };
+    if(!stbi_write_jpg_to_func(append,&jpg,static_cast<int>(target->width),static_cast<int>(target->height),3,rgb.data(),92)
+       ||jpg.empty()||jpg.size()>1024*1024)return false;
+    const std::string name=title_id+"-"+source_rev_hex+".jpg";
+    std::lock_guard<std::mutex> lock(store_mutex);
+    FD dir(cover_cache_dir(true));
+    if(dir.value<0)return false;
+    // Remove superseded revisions for this same titleId so disk stays tidy.
+    FD scan_fd(dup(dir.value));
+    DIR* scan=scan_fd.value>=0?fdopendir(scan_fd.value):nullptr;
+    if(scan){
+        scan_fd.value=-1;
+        const std::string prefix=title_id+"-";
+        std::vector<std::string> stale;
+        while(auto e=readdir(scan)){
+            std::string n=e->d_name;
+            if(n.starts_with(prefix)&&n!=name&&n.ends_with(".jpg"))stale.push_back(std::move(n));
+        }
+        closedir(scan);
+        for(const auto& s:stale)(void)unlinkat(dir.value,s.c_str(),0);
+    }
+    return write_fd_slot(dir.value,name,jpg.data(),jpg.size(),nullptr,0,cover_cache_quota);
+#else
+    (void)title_id;(void)source_rev_hex;(void)image;
+    return false;
+#endif
+}
+}
+#endif
+

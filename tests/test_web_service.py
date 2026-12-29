@@ -182,6 +182,24 @@ with tempfile.TemporaryDirectory(prefix="web-native-", dir=output) as folder:
         assert request(raw_path, Cookie=cookie)[0] == 404
         preferences(hidden=["CUSA12345"])
         assert request("/api/media/../../clip", Cookie=cookie)[0] == 404
+        # Custom profile avatar lifecycle: auth, CSRF, path-traversal, upload, serve, meta, delete
+        fake_jpg = b"\xff\xd8\xff\xe0" + b"AVATAR_BYTES"
+        assert request("/api/profile-avatar", "POST", Cookie=cookie)[0] == 403
+        assert request("/api/profile-avatar/../bad", "GET", Cookie=cookie)[0] == 400
+        assert request("/api/profile-avatar/meta", Cookie=cookie)[0] == 200
+        assert json.loads(request("/api/profile-avatar/meta", Cookie=cookie)[2])["hasAvatar"] is False
+        assert request("/api/profile-avatar", Cookie=cookie)[0] == 404
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        conn.request("POST", "/api/profile-avatar", fake_jpg, {"Host": authority, "Origin": origin, "Cookie": cookie, "Content-Type": "image/jpeg"})
+        av_res = conn.getresponse(); av_body = json.loads(av_res.read()); conn.close()
+        assert av_res.status == 200 and av_body["hasAvatar"] is True and av_body["filename"].endswith(".jpg")
+        av_get, av_hdrs, av_data = request("/api/profile-avatar", Cookie=cookie)
+        assert av_get == 200 and av_data == fake_jpg and av_hdrs["Content-Type"] == "image/jpeg" and "X-Avatar-Rev" in av_hdrs
+        assert request("/api/profile-avatar", "HEAD", Cookie=cookie)[0] == 200
+        assert request("/api/profile-avatar", "DELETE", Cookie=cookie)[0] == 403
+        av_del, _, av_del_body = request("/api/profile-avatar", "DELETE", Origin=origin, Cookie=cookie)
+        assert av_del == 200 and json.loads(av_del_body)["removed"] is True
+        assert request("/api/profile-avatar", Cookie=cookie)[0] == 404
         ticket = "05" * 16
         preferences(ticket=ticket)
         assert pair(ticket=ticket)[0] == 204
