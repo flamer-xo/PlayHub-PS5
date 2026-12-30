@@ -6,6 +6,7 @@
 #include "platform/ps5/system.hpp"
 #include "video_player.hpp"
 #include <GL/glcorearb.h>
+#include "media_upload.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -59,13 +60,13 @@ vec4 kernel(float f){
 }
 vec3 photo(vec2 p){
     vec2 size=vec2(textureSize(imagePlane,0));
-    if(all(equal(size,surface*fit)))return texture(imagePlane,p).bgr;
+    if(all(equal(size,surface*fit)))return texture(imagePlane,p).rgb;
     vec2 at=p*size-.5;
     vec4 a=kernel(fract(at.x)),b=kernel(fract(at.y));
     vec2 origin=floor(at)-.5;
     vec3 rgb=vec3(0.);
     for(int j=0;j<4;j++)for(int i=0;i<4;i++)
-        rgb+=texture(imagePlane,(origin+vec2(i,j))/size).bgr*a[i]*b[j];
+        rgb+=texture(imagePlane,(origin+vec2(i,j))/size).rgb*a[i]*b[j];
     return rgb;
 }
 vec3 pqEotf(vec3 v){
@@ -179,16 +180,12 @@ void main(){
         if (texture) { glBindTexture(GL_TEXTURE_2D, texture); return; }
         glGenTextures(1, &texture);
         glBindTexture(GL_TEXTURE_2D, texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
-    static void upload(GLuint& texture, const void* data, int w, int h, GLenum format = GL_RGBA, GLenum storage = GL_RGBA8, GLenum type = GL_UNSIGNED_BYTE) {
-        bind(texture);
-        glTexImage2D(GL_TEXTURE_2D, 0, storage, w, h, 0, format, type, data);
-    }
-
     CachedTexture* findCached(const std::string& key) {
         for (auto& entry : photo_cache_) {
             if (entry.key == key && entry.texture) {
@@ -220,9 +217,8 @@ void main(){
         entry.height = image.height;
         entry.touched = ++cache_tick_;
         glActiveTexture(GL_TEXTURE0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        upload(entry.texture, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        bind(entry.texture);
+        upload_photo(image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
         if (!entry.texture || glGetError() != GL_NO_ERROR) {
             drop(entry.texture);
             return nullptr;
@@ -328,21 +324,17 @@ void main(){
 
         const GLenum storage = hi_bit ? GL_RG8 : GL_R8;
         const GLenum format = hi_bit ? GL_RG : GL_RED;
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         auto plane = [&](GLenum unit, GLuint& tex, auto data, int w, int h, int stride) {
             const auto* pixels = pack_plane(packed_, data, w, h, stride, hi_bit ? 2 : 1);
             glActiveTexture(unit);
-            if (!tex) upload(tex, pixels, w, h, format, storage);
-            else {
-                bind(tex);
-                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
-            }
+            const bool allocate = !tex;
+            bind(tex);
+            upload_rows(w, h, format, pixels, allocate ? storage : 0);
         };
         plane(GL_TEXTURE0, y_tex_, frame.y, frame.width, frame.height, frame.stride_y);
         plane(GL_TEXTURE1, u_tex_, frame.u, cw, ch, frame.stride_uv);
         plane(GL_TEXTURE2, v_tex_, frame.v, cw, ch, frame.stride_uv);
         glActiveTexture(GL_TEXTURE0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
     void stopVideo() {
@@ -443,7 +435,8 @@ public:
         OriginalImage image;
         if (!original_raster({launch_png, launch_png + launch_png_size}, image)) return false;
         glActiveTexture(GL_TEXTURE0);
-        upload(launch_, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
+        bind(launch_);
+        upload_rows(static_cast<int>(image.width), static_cast<int>(image.height), GL_RGBA, image.argb.data(), GL_RGBA8);
         boot_.start = now();
         paint(launch_, 0, 1, 0);
         return glGetError() == GL_NO_ERROR;

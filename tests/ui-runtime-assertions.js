@@ -260,7 +260,9 @@ if(__case==='gallery'){
  __ps5ReactDispatch('r2');frames();check(__ps5ReactFocus('gallery-album-PPSA00003'),'R2 moves through albums from the list');
  check(__qa.requests===6,'only visited albums queried across their two metadata pages (never PPSA00004)');
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'return to first album');frames();__ps5ReactDispatch('confirm');frames();
- check(tiles().some(n=>n.focusKey==='memory-PPSA00001-one'&&n.focused),'X enters first capture');
+ check(hasFocus('gallery-album-PPSA00001'),'confirm stays on the album');
+ __ps5ReactDispatch('right');frames();
+ check(tiles().some(n=>n.focusKey==='memory-PPSA00001-one'&&n.focused),'Right enters first capture');
  __ps5ReactDispatch('up');frames();check(hasFocus('gallery-filter-all'),'up from top row reaches All filter pill');
  __ps5ReactDispatch('right');frames();check(hasFocus('gallery-filter-photo'),'right moves to Photos filter pill');
  __ps5ReactDispatch('confirm');frames();
@@ -285,12 +287,18 @@ if(__case==='gallery-atomic'){
  const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith('memory-'));
  check(__ps5ReactFocus('nav-gallery'),'gallery reachable');__ps5ReactDispatch('confirm');frames(10);
  // While PPSA00001 page 2 is still in flight, NEVER show the partial page-1 slice count (10 / 9 / 1).
+ check(textExists('Todos 15')&&textExists('Fotos 13')&&textExists('Vídeos 2'),'complete counts before delayed continuation');
  check(!textExists('Todos 10')&&!textExists('Fotos 9'),'partial page-slice count is never displayed as total');
+ __qa.releasePartial=true;frames(10);
+ check(__qa.partialReturned&&textExists('Todos 15')&&textExists('Fotos 13')&&textExists('Vídeos 2'),'partial background index preserves page totals');
  // Switch to PPSA00002 while PPSA00001 page 2 is still delayed.
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'sidebar focusable');
  __ps5ReactDispatch('down');frames(180);
  check(textExists('Todos 3')&&textExists('Fotos 2')&&textExists('Vídeos 1'),'active game displays its own exact atomic counts');
  check(tiles().length===3&&tiles().every(n=>n.focusKey.includes('PPSA00002')),'stale PPSA00001 response never bleeds into PPSA00002 grid');
+ __ps5ReactDispatch('up');frames(10);
+ __ps5ReactDispatch('triangle');frames(180);
+ check(textExists('Todos 15')&&textExists('Fotos 13')&&textExists('Vídeos 2'),'totals survive switch, filter and incomplete continuation');
  check(__qa.errors.length===0,'gallery-atomic runs with zero errors');
 }
 if(__case==='gallery-empty'||__case==='catalog500'){
@@ -301,6 +309,7 @@ if(__case==='gallery-empty'||__case==='catalog500'){
   check(__ps5ReactFocus('gallery-album-PPSA00001'),'empty album focusable');__ps5ReactDispatch('down');frames();
   check(__ps5ReactFocus('memory-PPSA00002-one'),'another album still exposes its captures');
   __ps5ReactDispatch('triangle');frames();__ps5ReactDispatch('triangle');frames();
+  check(textExists('Todos 1')&&textExists('Fotos 1')&&textExists('Vídeos 0'),'zero video count remains visible');
   check(textExists('Nenhum vídeo para este jogo.'),'Videos filter shows clean empty state when game has only photos');
   __ps5ReactDispatch('triangle');frames();
  }else{
@@ -499,9 +508,18 @@ if(__case==="gallery-window"){
  const hasFocus=id=>JSON.parse(__ps5ReactInspect()).some(n=>n.focused&&n.focusKey===id);
  check(__ps5ReactFocus('nav-gallery'),'gallery reachable');__ps5ReactDispatch('confirm');frames(10);
  check(__ps5ReactFocus('gallery-album-PPSA00001'),'first game reachable');
+ __ps5ReactDispatch('up');frames(2);check(hasFocus('gallery-album-PPSA00001'),'Up clamps to first game');
  const returns=__qa.mediaReturned;
  for(let i=2;i<=9;i++){__ps5ReactDispatch('down');frames(2);check(hasFocus('gallery-album-PPSA0000'+i),'gallery immediately selects game '+i);}
  check(__qa.mediaReturned===returns,'focus moved before the delayed thumbnails arrived');
+ __ps5ReactDispatch('down');frames(350);
+ check(__qa.mediaReturned>returns&&hasFocus('gallery-album-PPSA00009'),'Down clamps while delayed media arrives');
+ __ps5ReactFocus('gallery-filter-all');frames(2);
+ check(hasFocus('gallery-album-PPSA00009'),'stray filter focus returns to the sidebar');
+ __ps5ReactFocus('memory-PPSA00009-one');frames(2);
+ check(hasFocus('gallery-album-PPSA00009'),'stray tile focus returns to the sidebar');
+ __ps5ReactDispatch('right');frames(2);check(hasFocus('memory-PPSA00009-one'),'Right unlocks grid');
+ __ps5ReactDispatch('left');frames(2);
  __ps5ReactDispatch('up');frames(2);check(hasFocus('gallery-album-PPSA00008'),'reverse to the previous album immediately');
  check(__qa.errors.length===0,'moving with media pending has no runtime errors');
 }
@@ -639,6 +657,7 @@ if(layoutStress){
   focus("nav-gallery");press("confirm");frames(30);
   const card="memory-PPSA00001-3.webm";
   check(__qa.thumbs.has("PPSA00001-3.webm")&&__qa.thumbs.has("PPSA00001-1.png"),"visible thumbnails loaded");
+  focus("gallery-album-PPSA00001");press("right");
   focus(card);press("confirm");check(__qa.videos.includes("PPSA00001-3.webm")&&!__qa.hud,"clip playing");
   press("back");frames(20);
   check(__qa.dismissed&&inspect().some(n=>n.focused&&n.focusKey===card),"return to exact Gallery card");

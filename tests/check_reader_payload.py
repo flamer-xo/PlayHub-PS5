@@ -200,11 +200,20 @@ def main(binary):
                 query=struct.pack('<II10s102s',2400,2,b'PPSA00001',cursor)
                 answer,status=run(binary,copy,struct.pack('<4sIQII',b'TFD3',1,12345,len(query),0),query)
                 page=json.loads(answer[24:]);assert status==0
+                if not cursor:
+                    assert page['mediaCountsComplete']
+                    assert (page['mediaTotal'],page['mediaPhotos'],page['mediaVideos'])==(30,30,0)
                 assert len(page['memories'])<=12
                 seen.extend(m['id'] for m in page['memories'])
                 assert all(m['trophyIds']==['PPSA00001-0000'] for m in page['memories'])
                 cursor=page['mediaCursor'].encode()
             assert len(seen)==30 and len(set(seen))==30 and not page['mediaMore']
+            # A historical game's title details can be absent on a fresh demand query.
+            (copy/'appmeta/PPSA00001/param.json').rename(copy/'deferred-param.json')
+            query=struct.pack('<II10s102s',2400,2,b'PPSA00001',b'')
+            answer,status=run(binary,copy,struct.pack('<4sIQII',b'TFD3',1,12345,len(query),0),query)
+            page=json.loads(answer[24:])
+            assert status==0 and page['mediaCountsComplete'] and page['mediaTotal']==30
             # Fresh photos without a generated system thumbnail can use their
             # validated original. A video body is never treated as an image.
             key=seen[0]

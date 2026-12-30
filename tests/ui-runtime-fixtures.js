@@ -149,7 +149,7 @@ globalThis.__trofyCollection = {
       due=Date.now();
       return true;
     }
-    if (kind !== "media" || (cursor&&__case!=="gallery")) throw Error("Unexpected startup collection");
+    if (kind !== "media" || (cursor&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
     __qa.requests++;
     pendingMeta={kind,game,cursor};
     pending = { ...data, memories: [
@@ -171,6 +171,8 @@ globalThis.__trofyCollection = {
       if(game==="PPSA00001"){
         pending.memories=Array.from({length:cursor?5:10},(_,i)=>({id:game+"-"+(cursor?"p2-"+i:"p1-"+i),gameId:game,title:i===0?"Clip":"Photo",date:"2026-10-16T09:00:00Z",kind:i===0?"video":"image"}));
         pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"p2";
+        if(!cursor)Object.assign(pending,{mediaTotal:15,mediaPhotos:13,mediaVideos:2,mediaCountsComplete:true});
+        else pending.mediaCountsComplete=false;
       }else{
         pending.memories=[
           {id:game+"-a",gameId:game,title:"Photo A",date:"2026-10-16T09:00:00Z",kind:"image"},
@@ -198,6 +200,17 @@ globalThis.__trofyCollection = {
     return value;
   }
 };
+if(__case==="gallery-atomic"){
+ data.detailsDeferred=true;
+ __trofyCollection.indexAllMedia=()=>true;
+ __trofyCollection.pollMediaIndex=()=>{
+   if(!__qa.releasePartial)return null;
+   __qa.partialReturned=true;
+   return {indexed:true,partial:true,mediaIndex:{
+     PPSA00001:{total:1,photos:1,videos:0,countsComplete:false,mediaMore:true,memories:[]}
+   }};
+ };
+}
 if (typeof __refreshText === "function") {
  globalThis.__trofyFeedback ??= {readPreferences(){return "";},savePreferences(){return false;},tone(){return false;},pulse(){return false;},light(){return false;}};
  globalThis.__trofyFeedback.refreshText=()=>{__qa.repaints=(__qa.repaints??0)+1;__refreshText();};

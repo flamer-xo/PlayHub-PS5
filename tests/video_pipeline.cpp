@@ -5,6 +5,71 @@
 #include <fstream>
 #include <iterator>
 
+// Mock the GL boundary, including pixel-store state left by the software UI.
+using GLenum = unsigned;
+enum : GLenum { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS,
+    GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_ALIGNMENT, GL_TEXTURE_2D, GL_RGBA, GL_RED,
+    GL_RG, GL_RGBA8, GL_R8, GL_RG8, GL_UNSIGNED_BYTE };
+static int unpack[5];
+static int width, height, covered;
+static GLenum layout;
+static void dirty() {
+    unpack[0]=1600; unpack[1]=9; unpack[2]=7; unpack[3]=900; unpack[4]=8;
+}
+static void glPixelStorei(GLenum key,int value) { unpack[key]=value; }
+static void check_rows(int y,int w,int h,GLenum format,const void* data) {
+    assert(!unpack[0]&&!unpack[1]&&!unpack[2]&&!unpack[3]);
+    assert(unpack[4]==(format==GL_RGBA?4:1));
+    assert(w==width&&y==covered&&y+h<=height&&format==layout);
+    if (!data) return;
+    const int bpp=format==GL_RGBA?4:format==GL_RG?2:1;
+    const auto* bytes=static_cast<const unsigned char*>(data);
+    for(int row=0;row<h;++row){
+        const auto* line=bytes+row*w*bpp;
+        if(format==GL_RGBA){
+            assert(line[0]==123&&line[1]==45&&line[2]==(y+row)%251&&line[3]==255);
+            assert(line[(w-1)*4+2]==(y+row+w-1)%251);
+        }else{
+            assert(line[0]==(y+row)%251&&line[w*bpp-1]==207);
+        }
+    }
+    covered+=h;
+}
+static void glTexImage2D(GLenum,int,GLenum storage,int w,int h,int,GLenum format,GLenum,const void* data) {
+    assert(storage==(format==GL_RGBA?GL_RGBA8:format==GL_RG?GL_RG8:GL_R8));
+    width=w; height=h; layout=format; covered=0;
+    check_rows(0,w,h,format,data);
+}
+static void glTexSubImage2D(GLenum,int,int,int y,int w,int h,GLenum format,GLenum,const void* data) {
+    check_rows(y,w,h,format,data);
+}
+#include "../native/media_upload.hpp"
+
+static void test_uploads(int w,int h) {
+    using namespace trofy;
+    std::vector<std::uint32_t> image(w*h);
+    for(int y=0;y<h;++y)for(int x=0;x<w;++x)image[y*w+x]=0xff7b2d00u | ((x+y)%251);
+    dirty();
+    upload_photo(image.data(),w,h);
+    assert(covered==h&&unpack[0]==0&&unpack[4]==4);
+    std::vector<unsigned char> scratch;
+    for(int bpp:{1,2})for(int plane:{0,1,2}){
+        const int pw=plane?w/2:w, ph=plane?h/2:h, stride=pw+64;
+        std::vector<unsigned char> data(((ph-1)*stride+pw)*bpp);
+        for(int y=0;y<ph;++y){
+            data[y*stride*bpp]=y%251;
+            data[(y*stride+pw)*bpp-1]=207;
+        }
+        const auto* packed=pack_plane(scratch,data,pw,ph,stride,bpp);
+        for(bool allocate:{true,false}){
+            dirty();
+            covered=0;
+            upload_rows(pw,ph,bpp==1?GL_RED:GL_RG,packed,allocate?(bpp==1?GL_R8:GL_RG8):0u);
+            assert(covered==ph&&unpack[0]==0&&unpack[4]==4);
+        }
+    }
+}
+
 struct Reader {
     int64_t pos=0;
     int64_t size() const { return 6*1024*1024; }
@@ -33,10 +98,12 @@ int main(){
     auto p=pack_plane(scratch,y10,2,2,3,2);
     assert(p[2]+256*p[3]==940&&p[4]+256*p[5]==512&&p[6]+256*p[7]==1023);
     assert(pack_plane(scratch,y8,2,1,2,1)==y8);
+    test_uploads(1920,1080);
+    test_uploads(3840,2160);
     std::ifstream file("native/media_display.hpp");
     std::string gl{std::istreambuf_iterator<char>(file),{}};
     assert(gl.find("GL_RG8 : GL_R8")!=gl.npos&&gl.find("255.,65280.")!=gl.npos);
-    assert(gl.find("GL_R16")==gl.npos&&gl.find("GL_UNPACK_ROW_LENGTH")==gl.npos);
+    assert(gl.find("GL_R16")==gl.npos&&gl.find("GL_TEXTURE_MAX_LEVEL, 0")!=gl.npos);
     Reader reader;
     std::atomic<bool> cancel=false;
     VideoReadAhead<Reader> ahead(reader,cancel);
