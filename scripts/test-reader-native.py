@@ -44,8 +44,9 @@ if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/us
         ff_base=["ffmpeg","-hide_banner","-loglevel","error","-y",
                  "-f","lavfi","-i","testsrc=size=320x180:rate=30:duration=2",
                  "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2"]
-        run([*ff_base,"-c:v","libvpx-vp9","-pix_fmt","yuv420p","-b:v","300k","-deadline","realtime","-cpu-used","8",
-             "-c:a","libopus","-b:a","64k",vroot/vp9_8_key])
+        padded=[arg.replace("testsrc=size=320x180:rate=30","color=c=navy:size=1920x1088:rate=5") for arg in ff_base]
+        run([*padded,"-c:v","libvpx-vp9","-pix_fmt","yuv420p","-b:v","300k","-deadline","realtime","-cpu-used","8",
+             "-c:a","libopus","-b:a","64k","-output_ts_offset","3163",vroot/vp9_8_key])
         # Exercise the console-sized 10-bit planes without a long 4K encode.
         hdr=[arg.replace("testsrc=size=320x180:rate=30","color=c=navy:size=3840x2160:rate=4") for arg in ff_base]
         run([*hdr,"-c:v","libvpx-vp9","-profile:v","2","-pix_fmt","yuv420p10le",
@@ -54,7 +55,7 @@ if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/us
              "-c:a","libopus","-b:a","64k",vroot/"pq-source.webm"])
         # Some libvpx builds discard transfer metadata while encoding. Set it on the WebM track.
         run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",vroot/"pq-source.webm","-c","copy",
-             "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc",vroot/vp9_10_key])
+             "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc","-output_ts_offset","5297",vroot/vp9_10_key])
         run([*ff_base,"-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast","-tune","zerolatency",
              "-c:a","aac","-b:a","64k","-movflags","+faststart",vroot/h264_key])
         run([*ff_base,"-c:v","libx265","-pix_fmt","yuv420p","-preset","ultrafast","-x265-params","log-level=error",

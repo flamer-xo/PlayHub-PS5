@@ -341,6 +341,7 @@ export interface GameMediaState {
   loading: boolean;
   error: boolean;
   hasMore: boolean;
+  requestNext?: () => void;
 }
 
 function mergeUniqueMemories(current: Memory[], incoming: Memory[], gameId: string): Memory[] {
@@ -492,6 +493,7 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
 
     const pump = (cursor: string) => {
       if (!isCurrent() || seenCursors.has(cursor) || pageCount >= GAME_MEDIA_PAGE_LIMIT) return;
+      nextCursor = cursor;
       seenCursors.add(cursor);
       pageCount++;
       const refKey = `media:${gameId}:${cursor}`;
@@ -502,10 +504,15 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
           if (cnt > 0) references.set(refKey, cnt); else references.delete(refKey);
           if (!isCurrent()) return;
           accumulated = mergeUniqueMemories(accumulated, page.memories, gameId);
-          const more = Boolean(page.mediaMore && page.mediaCursor && page.mediaCursor !== cursor && !seenCursors.has(page.mediaCursor) && accumulated.length < GAME_MEDIA_ITEM_LIMIT);
+          const more = Boolean(page.mediaMore && page.mediaCursor && page.mediaCursor !== cursor && !seenCursors.has(page.mediaCursor) && pageCount < GAME_MEDIA_PAGE_LIMIT && accumulated.length < GAME_MEDIA_ITEM_LIMIT);
           // A stopped cursor or the UI item cap does not finish a scan.
           const complete = !page.mediaMore && page.mediaCountsComplete !== false;
           const finalCounts = rememberCounts(page, complete);
+          // Keep scanning if totals still need discovery. Once known, let grid
+          // demand schedule large continuations on the shared artwork worker.
+          const next = page.mediaCursor ?? "";
+          const defer = more && Boolean(finalCounts) && accumulated.length >= 15;
+          const requestNext = () => pump(next);
           setState({
             gameId,
             memories: accumulated,
@@ -514,11 +521,12 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
             videos: finalCounts ? finalCounts.videos : 0,
             countsComplete: Boolean(finalCounts),
             complete,
-            loading: more,
+            loading: more && !defer,
+            requestNext: defer ? requestNext : undefined,
             error: false,
             hasMore: more,
           });
-          if (more && page.mediaCursor) pump(page.mediaCursor);
+          if (more && !defer) requestNext();
         },
         (error) => {
           const cnt = (references.get(refKey) ?? 1) - 1;
@@ -528,7 +536,9 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
             ...prev,
             loading: false,
             error: accumulated.length === 0,
-            complete: accumulated.length > 0,
+            complete: false,
+            hasMore: false,
+            requestNext: undefined,
           });
         },
       );

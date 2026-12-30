@@ -146,8 +146,17 @@ if launch!=(ROOT/'trofy/sce_sys/pic0.png').read_bytes():raise RuntimeError("Nati
 (build/'bundle.c').write_text('const char proof_bundle[] = {'+','.join(map(str,bundle))+',0};\nconst unsigned long proof_bundle_length = '+str(len(bundle))+';\n'
     +'const unsigned char launch_png[] = {'+','.join(map(str,launch))+'};\nconst unsigned long launch_png_size = '+str(len(launch))+';\n')
 shared=framework/'native/shared'
-sources=[ROOT/'native/trofy_host.cpp',ROOT/'native/read_only_api.cpp',framework/'native/ps5/time_compat.c',shared/'gl_presenter.cpp',shared/'js_heap.cpp',shared/'damage_tracker.cpp',generated/'assets.generated.c',build/'bundle.c',hui/'src/platform/ps5/display_egl.cpp',hui/'src/platform/ps5/pad.cpp',hui/'src/platform/ps5/system.cpp',hui/'src/core/input.cpp',build/'app_heap.c',ROOT/'native/runtime_shims.c',native/'app_crt.cpp',native/'app_cpp_runtime.cpp',ROOT/'native/collector.cpp',reader/'sqlite3.c',reader/'sha256.c']
-includes=[reader,hui/'src',shared,framework/'native/ps5',generated,gl/'include',er/'engine/include',er/'bridges/quickjs',er/'backends/software',er/'engine/text',deps/'quickjsSource']
+# Integrate the mode request at the pinned HUI pre-initialize site. Leave
+# the verified dependency checkout and its context/surface management intact.
+egl=(hui/'src/platform/ps5/display_egl.cpp').read_text()
+headers=egl.index('#include <ps5_opengl_display.h>')
+namespace_start=egl.index('namespace hui::ps5',headers)
+selection=egl.index('#ifdef PS5_OPENGL_DYNAMIC_DISPLAY',egl.index('bool Display::open('))
+initialize=egl.index('    if (!eglInitialize(',selection)
+(build/'display_egl.cpp').write_text(egl[:headers]+'#include "display_mode.hpp"\n'
+    +egl[namespace_start:selection]+'    trofy::request_mode(display_, width, height);\n'+egl[initialize:])
+sources=[ROOT/'native/trofy_host.cpp',ROOT/'native/read_only_api.cpp',framework/'native/ps5/time_compat.c',shared/'gl_presenter.cpp',shared/'js_heap.cpp',shared/'damage_tracker.cpp',generated/'assets.generated.c',build/'bundle.c',build/'display_egl.cpp',hui/'src/platform/ps5/pad.cpp',hui/'src/platform/ps5/system.cpp',hui/'src/core/input.cpp',build/'app_heap.c',ROOT/'native/runtime_shims.c',native/'app_crt.cpp',native/'app_cpp_runtime.cpp',ROOT/'native/collector.cpp',reader/'sqlite3.c',reader/'sha256.c']
+includes=[ROOT/'native',reader,hui/'src',shared,framework/'native/ps5',generated,gl/'include',er/'engine/include',er/'bridges/quickjs',er/'backends/software',er/'engine/text',deps/'quickjsSource']
 sources.extend([ROOT/'native/artwork.cpp',ROOT/'native/startup_artwork.cpp',ROOT/'native/demand_artwork.cpp'])
 sources.extend([ROOT/'native/persistent_store.cpp',ROOT/'native/feedback.cpp',ROOT/'native/holiday_music_data.c',hui/'src/audio/mixer.cpp',hui/'src/platform/ps5/audio_out.cpp'])
 sources.append(ROOT/'native/json_number.c')

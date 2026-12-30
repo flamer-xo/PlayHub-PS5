@@ -14,7 +14,7 @@ interface ArtworkBridge {
   hasCover?(id:string):boolean;
   avatar?():ProfileAvatarInfo|null;
   mediaPriority?(gallery:boolean,video:boolean):void;
-  memory?():{heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};
+  memory?():{photoNeighbors?:number;heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};
   blurBackdrop?():string|null;
   blurAsset?(kind: ArtKind, key: string):string|null;
   clearBackdrop?():void;

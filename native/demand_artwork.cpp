@@ -119,7 +119,7 @@ std::size_t cover_count(){
     return n;
 }
 trofy::ArenaBudget active_budget(){
-    if(!hui_heap_capacity)return trofy::pool_budget_for_arena(384u*1024*1024);
+    if(!hui_heap_capacity)return trofy::pool_budget_for_arena(0);
     std::size_t capacity=0,before=0,after=0;
     hui_heap_capacity(&capacity,&before,&after);
     return trofy::pool_budget_for_arena(capacity);
@@ -190,6 +190,7 @@ bool recover_on_revisit(Asset& asset){
 }
 void prioritize_visible(const Asset& asset){
     if(!asset.pending||asset.loading||!started)return;
+    if(page_running&&page_request.kind=="media"&&asset.request.kind!="photo")return;
     if(page_running||media_index_running){
         canceled=true;
         return;
@@ -252,7 +253,7 @@ JSValue get_avatar(JSContext* ctx,JSValueConst,int,JSValueConst*){
 JSValue media_priority(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     gallery=argc>0&&JS_ToBool(ctx,argv[0])>0;
     video=argc>1&&JS_ToBool(ctx,argv[1])>0;
-    if(started&&(video||(gallery&&batch_is_warming)))canceled=true;
+    if(started&&(video||(gallery&&batch_is_warming&&!requests.empty()&&requests.front().kind!="photo")))canceled=true;
     if(gallery||video)library.clear();
     next_batch={};
     return JS_UNDEFINED;
@@ -307,7 +308,16 @@ JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
         if(cover_count()>=active_budget().covers_slots)return JS_UNDEFINED;
     }
     if(kind=="background"&&std::any_of(assets.begin(),assets.end(),[](const auto& item){return item.second.warming&&item.second.request.kind=="background";}))return JS_UNDEFINED;
-    if(kind=="photo")return JS_UNDEFINED;
+    if(kind=="photo"){
+        const auto limit=active_budget().photo_slots;
+        if(video||limit<=1)return JS_UNDEFINED;
+        std::size_t pending=0;
+        for(const auto& entry:assets){
+            const auto& a=entry.second;
+            if(a.request.kind=="photo"&&(a.warming||a.refs))++pending;
+        }
+        if(pending>=limit)return JS_UNDEFINED;
+    }
     unsigned waiting=0;for(const auto& [id,asset]:assets){(void)id;waiting+=asset.warming;}
     if(waiting>=warming_queue_limit)return JS_UNDEFINED;
     auto id=kind+":"+key;
@@ -382,7 +392,7 @@ JSValue memory_stats(JSContext* ctx,JSValueConst,int,JSValueConst*){
     for(const auto& item:std::vector<std::pair<const char*,std::size_t>>{
         {"heapCapacity",capacity},{"heapUsed",live},{"heapPeak",peak},{"allocationFailures",failures},
         {"pixelUsed",bytes()},{"pixelPeak",peak_pixels},{"pixelLimit",budget.cache_bytes()},
-        {"photoLimit",budget.photo_bytes},{"galleryLimit",budget.gallery_bytes},
+        {"photoNeighbors",budget.photo_slots-1},{"photoLimit",budget.photo_bytes},{"galleryLimit",budget.gallery_bytes},
         {"iconsLimit",budget.icons_bytes},{"coversLimit",budget.covers_bytes}})
         JS_SetPropertyStr(ctx,out,item.first,JS_NewUint32(ctx,static_cast<unsigned>(item.second)));
     return out;
@@ -420,7 +430,9 @@ JSValue request_page(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     const bool is_cust=game.size()==9&&game.substr(0,4)=="CUST"&&game.find_first_not_of("0123456789",4)==std::string::npos;
     if((kind!="game"&&kind!="media"&&!(kind.size()==11&&kind.substr(0,7)=="trophy:"&&kind.find_first_not_of("0123456789",7)==std::string::npos))||(!is_real&&!is_cust)
        ||cursor.size()>100||cursor.find("..")!=std::string::npos)return JS_FALSE;
-    page_request={game,kind,cursor};page_pending=true;page_cancel_requested=false;return JS_TRUE;
+    page_request={game,kind,cursor};page_pending=true;page_cancel_requested=false;
+    if(kind=="media"&&started&&batch_is_warming)canceled=true;
+    return JS_TRUE;
 }
 JSValue poll_page(JSContext* ctx,JSValueConst,int,JSValueConst*){
     if(!same_profile()||!page_ready)return JS_NULL;
@@ -521,7 +533,7 @@ void* work(void*){
                 }
 #endif
                 if(reply.request.kind=="mediaThumb"&&!reply.image.argb.empty())trofy::fit_gallery_card(reply.image);
-                if(!canceled.load()&&same_profile()&&!reply.image.argb.empty())(void)trofy::save_artwork(profile,reply.request.kind,reply.request.key,reply.image);
+                if(reply.request.kind!="photo"&&!canceled.load()&&same_profile()&&!reply.image.argb.empty())(void)trofy::save_artwork(profile,reply.request.kind,reply.request.key,reply.image);
                 replies.push_back(std::move(reply));
             }
         }
@@ -614,7 +626,7 @@ void trofy_artwork_tick(){
                 asset.recovery_attempts=0;
                 asset.source="trofy-original-"+std::to_string(++touch);
                 asset.image=std::move(reply.image);
-                if(asset.request.kind=="photo"){
+                if(asset.refs&&asset.request.kind=="photo"){
                     ready_photos.push_back(reply.request.key);
                 }
                 peak_pixels=std::max(peak_pixels,bytes());
@@ -632,8 +644,12 @@ void trofy_artwork_tick(){
         const auto& a=item.second;
         return a.warming&&a.pending&&a.request.kind!="cover";
     });
+    const bool visible_photo=std::any_of(assets.begin(),assets.end(),[](const auto& item){
+        const auto& a=item.second;
+        return a.refs&&a.pending&&a.request.kind=="photo";
+    });
     if(avatar_fetch_pending&&!visible_art){avatar_fetch_pending=false;avatar_fetch_running=true;}
-    else if(page_pending&&!visible_art&&!overscan){page_pending=false;page_running=true;}
+    else if(page_pending&&((!visible_art&&!overscan)||(page_request.kind=="media"&&!visible_photo))){page_pending=false;page_running=true;}
     else if(media_index_pending&&!visible_art&&!overscan){media_index_pending=false;media_index_running=true;}
     if(!page_running&&!media_index_running&&!avatar_fetch_running){
         if(!visible_art&&!library.empty()&&frame>=warm_after&&std::none_of(assets.begin(),assets.end(),[](const auto& e){return e.second.warming&&e.second.request.kind=="cover";}))fill_library();
@@ -642,11 +658,11 @@ void trofy_artwork_tick(){
         if(waiting.empty())return;
         auto priority=[](const Asset* a){
             if(a->refs)return a->request.kind=="photo"?-3:a->request.kind=="mediaThumb"?(a->needs_keyframe?-1:-2):a->request.kind=="cover"?0:a->request.kind=="background"?2:3;
-            return a->request.kind=="cover"?6:4;
+            return a->request.kind=="photo"?1:a->request.kind=="cover"?6:4;
         };
         std::stable_sort(waiting.begin(),waiting.end(),[&](auto a,auto b){
             auto pa=priority(a),pb=priority(b);
-            if(pa==pb&&(pa==-1||pa==-2))return a->touched<b->touched;
+            if(pa==pb&&(pa==-1||pa==-2||pa==1))return a->touched<b->touched;
             return pa==pb?a->touched>b->touched:pa<pb;
         });
         const bool want_visible=waiting[0]->refs>0;
@@ -659,7 +675,19 @@ void trofy_artwork_tick(){
             if(asset->request.kind!=waiting.front()->request.kind)continue;
             const auto& kind=asset->request.kind;
             const std::size_t max_batch=kind=="photo"||kind=="background"?1u:3u;
-            if(kind=="photo"&&!make_room(PixelPool::Photo,0))return;
+            if(kind=="photo"){
+                // Reserve before the reader allocates the incoming buffer.
+                const auto reserve=32u*trofy::kBudgetMiB;
+                if(!make_room(PixelPool::Photo,reserve))return;
+                if(!asset->refs&&hui_heap_stats){
+                    std::size_t live=0,peak=0,blocks=0,failures=0;
+                    hui_heap_stats(&live,&peak,&blocks,&failures);
+                    if(live+reserve+16u*trofy::kBudgetMiB>active_budget().arena_bytes){
+                        assets.erase("photo:"+asset->request.key);
+                        return;
+                    }
+                }
+            }
             asset->loading=true;requests.push_back(asset->request);
             if(requests.size()==max_batch)break;
         }
@@ -667,6 +695,8 @@ void trofy_artwork_tick(){
     if(requests.empty()&&!page_running&&!media_index_running&&!avatar_fetch_running)return;
     receive_budget=trofy::original_transport_budget;
     if(!requests.empty())receive_budget=std::min(receive_budget,active_budget().bytes_for(pixel_pool(requests.front().kind)));
+    if(!requests.empty()&&requests.front().kind=="photo")
+        receive_budget=std::min(receive_budget,(batch_is_warming?32u:36u)*trofy::kBudgetMiB);
     canceled=false;ready=false;pthread_attr_t attr;
     int rc=pthread_attr_init(&attr);
     if(!rc){rc=pthread_attr_setstacksize(&attr,2*1024*1024);if(!rc)rc=pthread_create(&worker,&attr,work,nullptr);pthread_attr_destroy(&attr);}

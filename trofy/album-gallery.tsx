@@ -43,8 +43,10 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const sidebarFocused=useRef(false);
  const pendingFocus=useRef<string>("");
  const explicit=useRef("");
+ const pendingDown=useRef<{id:string;filter:MediaFilter;cols:number}|null>(null);
 
  function setPane(next:Pane){
+  if(next!=="grid")pendingDown.current=null;
   paneRef.current=next;
   setPaneState(next);
  }
@@ -149,11 +151,8 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   if(s.mode!=="live"||pane!=="grid")return;
   const focused=rows[at];
   if(!focused||focused.kind==="video"||focused.artKey)return;
-  const timer=setTimeout(()=>{
-   prefetchArtwork("photo",focused.id);
-   globalThis.__trofyDisplay?.prefetchPhoto?.(focused.id);
-  },PHOTO_PREDECODE_MS);
-  return ()=>clearTimeout(timer);
+  const timer=setTimeout(()=>prefetchArtwork("photo",focused.id),PHOTO_PREDECODE_MS);
+  return ()=>{clearTimeout(timer);cancelPrefetchArtwork("photo");};
  },[s.mode,pane,at,rows[at]?.id,rows[at]?.kind,rows[at]?.artKey]);
 
  useEffect(()=>{selectedFilter=mediaFilter;if(mediaFilter!==requested)setMediaFilter(mediaFilter);},[mediaFilter,requested]);
@@ -172,6 +171,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  function applyFilter(next:MediaFilter,fromShortcut=false){
   if(next===mediaFilter)return;
   if(fromShortcut)playTone(cue.key);
+  pendingDown.current=null;
   explicit.current=key;
   setMediaFilter(next);
   setItemIndex(0);
@@ -218,6 +218,13 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  }
  function moveGrid(delta:number){
   if(!rows.length)return;
+  pendingDown.current=null;
+  if(delta===grid.cols && focusedRow===totalRows-1 && (media.hasMore||media.loading)){
+   pendingDown.current={id:rows[at].id,filter:mediaFilter,cols:grid.cols};
+   media.requestNext?.();
+   return;
+  }
+  if(delta===grid.cols && focusedRow===totalRows-1)return;
   const n=Math.max(0,Math.min(rows.length-1,at+delta));
   if(n===at){
    // Stay clamped strictly within the current game's grid — never switch games!
@@ -231,6 +238,22 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   setScrollRow(nextStartRow);
   focusTarget(`memory-${rows[n].id}`);
  }
+
+ useEffect(()=>{
+  // Filtered pages can add no matching tiles. Follow their cursors too.
+  if(media.hasMore && (totalRows===0 || (pane==="grid" && focusedRow>=totalRows-2)))
+   media.requestNext?.();
+ },[pane,focusedRow,totalRows,media.hasMore,media.requestNext]);
+
+ useLayoutEffect(()=>{
+  const pending=pendingDown.current;
+  if(!pending)return;
+  if(pane!=="grid"||rows[at]?.id!==pending.id||mediaFilter!==pending.filter||grid.cols!==pending.cols){
+   pendingDown.current=null;
+  }else if(focusedRow+1<totalRows){
+   moveGrid(grid.cols);
+  }else if(!media.hasMore&&!media.loading)pendingDown.current=null;
+ },[pane,at,rows,mediaFilter,grid.cols,totalRows,media.hasMore,media.loading]);
 
  useLayoutEffect(()=>{
   activeAlbum.current=index;
@@ -385,7 +408,8 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
       const leftKey=col>0?`memory-${list[i-1].id}`:"__trofy-edge";
       const rightKey=col<grid.cols-1&&list[i+1]?`memory-${list[i+1].id}`:`memory-${m.id}`;
       const upKey=upIdx>=0?`memory-${rows[upIdx].id}`:filterKey;
-      const downKey=downIdx<rows.length?`memory-${rows[downIdx].id}`:`memory-${rows[rows.length-1].id}`;
+      const downKey=row+1<grid.rows&&Math.floor(absIdx/grid.cols)+1<totalRows
+       ?`memory-${rows[Math.min(downIdx,rows.length-1)].id}`:"__trofy-edge";
       return <Box key={m.id} x={x} y={y} w={grid.cardW} h={grid.cardH}>
        <GalleryCard
         memory={m}
@@ -399,7 +423,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
         onFocus={()=>{
          if(restoreSidebar())return;
          setPane("grid");
-         if(itemIndex!==absIdx)setItemIndex(absIdx);
+         if(itemIndex!==absIdx){pendingDown.current=null;setItemIndex(absIdx);}
         }}
         navigation={{nextFocusLeft:leftKey,nextFocusRight:rightKey,nextFocusUp:upKey,nextFocusDown:downKey}}
        />

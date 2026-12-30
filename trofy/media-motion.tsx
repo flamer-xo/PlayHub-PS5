@@ -1,5 +1,6 @@
 declare global {
   var __trofyDisplay: {
+    displayMode?:string;
     transition?(ms:number):void;
     photo(key:string,hud:boolean):void;
     hasPhoto?(key:string):boolean;

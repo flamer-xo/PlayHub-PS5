@@ -8,7 +8,7 @@ constexpr std::size_t kBudgetMiB = 1024u * 1024u;
 // Boot-safe native arena tiers tried largest-first (must match hui_heap_sizes in scripts/build-ps5.py).
 constexpr std::array<std::size_t, 4> kArenaTiersMiB = {320u, 256u, 224u, 192u};
 constexpr std::size_t kArenaReserveBytes = 96u * kBudgetMiB;
-// Worst-case 4K ARGB photo (3840x2160x4 = 31.64 MiB; max valid capture is 8,388,608 px = 32 MiB).
+// A 3840x2160 ARGB buffer uses 31.64 MiB of the 32 MiB prefetch allowance.
 constexpr std::size_t kFull4kPhotoBytes = 3840u * 2160u * 4u;
 
 enum class PixelPool { Covers, Gallery, Icons, Photo };
@@ -32,7 +32,7 @@ struct ArenaBudget {
     std::size_t covers_slots;
     std::size_t gallery_slots;
     std::size_t icons_slots;
-    static constexpr std::size_t photo_slots = 1u;
+    std::size_t photo_slots = 1u;
     constexpr std::size_t cache_bytes() const { return covers_bytes + gallery_bytes + icons_bytes; }
     constexpr std::size_t total_bytes() const { return cache_bytes() + photo_bytes; }
     constexpr std::size_t bytes_for(PixelPool pool) const {
@@ -49,16 +49,16 @@ struct ArenaBudget {
     }
 };
 // Scale pool caps to the actually mapped arena while preserving >=60 MiB for QuickJS/runtime
-// and >=36 MiB dedicated headroom for the single 4K full-screen photo slot.
+// and >=36 MiB dedicated headroom for the active 4K photo, plus 32 MiB per speculative neighbor.
 constexpr ArenaBudget pool_budget_for_arena(std::size_t arena_bytes) {
     if (arena_bytes >= 384u * kBudgetMiB) {
-        return {arena_bytes, 96u * kBudgetMiB, 96u * kBudgetMiB, 48u * kBudgetMiB, 64u * kBudgetMiB, 160u, 64u, 28u};
+        return {arena_bytes, 80u * kBudgetMiB, 96u * kBudgetMiB, 48u * kBudgetMiB, 100u * kBudgetMiB, 160u, 64u, 26u, 3u};
     }
     if (arena_bytes >= 320u * kBudgetMiB) {
-        return {arena_bytes, 80u * kBudgetMiB, 64u * kBudgetMiB, 40u * kBudgetMiB, 48u * kBudgetMiB, 160u, 64u, 28u};
+        return {arena_bytes, 64u * kBudgetMiB, 60u * kBudgetMiB, 36u * kBudgetMiB, 100u * kBudgetMiB, 160u, 64u, 26u, 3u};
     }
     if (arena_bytes >= 256u * kBudgetMiB) {
-        return {arena_bytes, 64u * kBudgetMiB, 48u * kBudgetMiB, 32u * kBudgetMiB, 40u * kBudgetMiB, 128u, 48u, 24u};
+        return {arena_bytes, 56u * kBudgetMiB, 44u * kBudgetMiB, 28u * kBudgetMiB, 68u * kBudgetMiB, 128u, 48u, 24u, 2u};
     }
     if (arena_bytes >= 224u * kBudgetMiB) {
         return {arena_bytes, 56u * kBudgetMiB, 40u * kBudgetMiB, 28u * kBudgetMiB, 36u * kBudgetMiB, 112u, 40u, 20u};
@@ -82,7 +82,7 @@ auto oldest_idle(Assets& assets, PixelPool pool, std::size_t frame) {
     auto oldest=assets.end();
     for(auto it=assets.begin();it!=assets.end();++it){
         const auto& a=it->second;
-        if(pixel_pool(a.request.kind)!=pool || a.refs || a.loading || frame<a.retire)continue;
+        if(pixel_pool(a.request.kind)!=pool || a.refs || a.loading || a.image.argb.empty() || frame<a.retire)continue;
         if(oldest==assets.end()||a.touched<oldest->second.touched)oldest=it;
     }
     return oldest;

@@ -21,6 +21,7 @@ function webDiagnosticState():string{
 function sample(snapshot:Snapshot,preferences:Preferences){
   const report=diagnosticReport(snapshot,artworkDiagnostics(),artworkMemory(),artworkLimitMiB(),artworkDetails(),artworkHistory());
   const native=(globalThis as {__ps5ReactNative?:{systemLanguage?:number;languageReadStatus?:number}}).__ps5ReactNative;
+  report.session.push(`EGL: ${globalThis.__trofyDisplay?.displayMode??"unknown"}`);
   report.session.push(`SYSTEM_LANG:${native?.systemLanguage??"?"}  LANG_STATUS:${native?.languageReadStatus??"?"}`);
   report.session.push(`WEB:${webDiagnosticState()}  SOUND:${preferences.soundEnabled?`ON(${preferences.soundVolume})`:"OFF"}  HOLIDAY:${preferences.holidayTheme?"ON":"OFF"}`);
   return report;

@@ -81,9 +81,11 @@ int main() {
     std::size_t prev_icons = 0;
     for (std::size_t tier_mib : {192u, 224u, 256u, 320u, 384u}) {
         const auto b = pool_budget_for_arena(tier_mib * mib);
-        assert(b.photo_slots == 1u);
+        assert(b.photo_slots == (tier_mib>=320 ? 3u : tier_mib>=256 ? 2u : 1u));
+        assert(b.photo_bytes >= b.photo_slots * max_capture_bytes);
         assert(b.photo_bytes >= kFull4kPhotoBytes);
         assert(b.photo_bytes >= max_capture_bytes);
+        assert(b.covers_slots+b.gallery_slots+b.icons_slots+b.photo_slots+3<=256);
         assert(b.total_bytes() + 60u * mib <= tier_mib * mib);
         assert(b.gallery_bytes >= prev_gallery);
         assert(b.icons_bytes >= prev_icons);

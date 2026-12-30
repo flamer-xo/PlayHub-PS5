@@ -306,8 +306,13 @@ static void test_clip(const std::string& label, const std::string& key, int expe
                      label.c_str(), static_cast<long long>(diag.decoded_audio_samples), diag.audio_codec.c_str());
         std::abort();
     }
+    assert(first_frame.pts_ms>=0 && first_frame.pts_ms<500 && prog.position_ms<1000);
     assert(first_frame.width > 0 && first_frame.height > 0);
     assert(first_frame.bit_depth == expected_bits);
+    if(label=="VP9-8bit-Opus-WebM"){
+        assert(first_frame.coded_height==1088 && first_frame.height==1080 && first_frame.width==1920);
+        assert(diag.height==1080);
+    }
     if(expected_bits==10)assert(first_frame.width==3840&&first_frame.height==2160);
     const std::size_t bpp = expected_bits > 8 ? 2u : 1u;
     assert(first_frame.owner && first_frame.owner->buf[0]);
@@ -336,10 +341,24 @@ static void test_clip(const std::string& label, const std::string& key, int expe
         bool post_seek = false;
         while (std::chrono::steady_clock::now() < seek_deadline && player.running()) {
             trofy::YuvFrame sf;
-            if (player.next_frame(sf)) { post_seek = true; break; }
+            if (player.next_frame(sf) && sf.pts_ms>=1000 && sf.pts_ms<1400) { post_seek = true; break; }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        assert(post_seek || !player.running());
+        assert(post_seek);
+        if (label=="VP9-8bit-Opus-WebM") {
+            player.command("rewind");
+            bool restarted=false;
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+            while (player.running() && std::chrono::steady_clock::now()<until) {
+                trofy::YuvFrame sf;
+                if (player.next_frame(sf) && sf.pts_ms<500 && player.progress().position_ms<500) {
+                    restarted=true;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            assert(restarted);
+        }
     }
     assert(player.progress().error.empty());
 
