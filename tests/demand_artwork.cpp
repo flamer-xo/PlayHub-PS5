@@ -2,10 +2,15 @@
 #include "../native/demand_artwork.cpp"
 #include <cassert>
 #include "../native/media_counts.hpp"
-namespace {unsigned unloaded=0,reads=0;}
+namespace {unsigned unloaded=0,reads=0; std::size_t mock_arena_bytes=384u*1024*1024;}
 extern "C" int sceUserServiceGetForegroundUser(int* user){*user=1;return 0;}
 extern "C" void er_image_unload(const char*){unloaded++;}
 extern "C" bool er_image_load_argb(const char*,const void*,int,int,bool){return true;}
+extern "C" void hui_heap_capacity(std::size_t* size,std::size_t* before,std::size_t* after){
+    if(size)*size=mock_arena_bytes;
+    if(before)*before=mock_arena_bytes;
+    if(after)*after=0;
+}
 namespace trofy {
 bool cached_artwork(unsigned,const std::string&,const std::string&,OriginalImage&,std::size_t){return false;}
 bool save_artwork(unsigned,const std::string&,const std::string&,const OriginalImage&){return true;}
@@ -157,5 +162,27 @@ int main(){
     trofy_artwork_tick();assert(started&&!page_running&&page_pending&&requests.size()==3);
     for(const auto& r:requests)assert(r.kind=="mediaThumb");
     trofy_stop_artwork();trofy_release_artwork();
-    puts("PASS: dedicated cover pool survives Gallery churn, batch-8 warming, LRU budget, retirement grace, idle reuse and release");
+    // 192 MiB fallback arena scales Gallery/icon pools down while still fitting a full 4K photo cleanly.
+    mock_arena_bytes=192u*mib;
+    assert(active_budget().gallery_bytes==32u*mib&&active_budget().gallery_slots==32u);
+    assert(active_budget().icons_bytes==20u*mib&&active_budget().photo_bytes>=3840u*2160u*4u);
+    {
+        trofy::OriginalImage small_card{640,360,std::vector<std::uint32_t>(640*360,0xff224466u),true};
+        for(int i=0;i<48;i++){
+            assert(make_room(PixelPool::Gallery,small_card.argb.size()*4));
+            auto& t=assets["fb_thumb"+std::to_string(i)];
+            t.request={"mediaThumb",std::to_string(i)};t.touched=++touch;t.image=small_card;t.pending=false;
+        }
+        unsigned gcount=0;
+        for(const auto& [id,a]:assets){(void)id;if(a.request.kind=="mediaThumb")gcount++;}
+        assert(gcount==32u);
+        assert(make_room(PixelPool::Photo,3840u*2160u*4u));
+        auto& p=assets["photo:fb4k"];
+        p.request={"photo","fb4k"};p.refs=1;p.pending=false;
+        p.image={3840,2160,std::vector<std::uint32_t>(3840*2160,0xff335577u),true};
+        assert(trofy_active_photo("fb4k")->argb.size()==3840u*2160u);
+    }
+    trofy_release_artwork();
+    mock_arena_bytes=384u*mib;
+    puts("PASS: dedicated cover pool survives Gallery churn, batch-8 warming, LRU budget, retirement grace, idle reuse, 192 MiB 4K fallback and release");
 }

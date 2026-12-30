@@ -62,7 +62,6 @@ using trofy::PixelPool;
 using trofy::pixel_pool;
 constexpr std::size_t cover_pool_limit=160;
 constexpr unsigned warming_queue_limit=64;
-constexpr auto cache_budget=pool_bytes(PixelPool::Covers)+pool_bytes(PixelPool::Gallery)+pool_bytes(PixelPool::Icons);
 std::vector<std::string> ready_photos;
 std::size_t peak_pixels=0;
 std::uint64_t frame=0,touch=0;
@@ -120,7 +119,14 @@ std::size_t cover_count(){
     for(const auto& [id,a]:assets){(void)id;if(a.request.kind=="cover")++n;}
     return n;
 }
+trofy::ArenaBudget active_budget(){
+    if(!hui_heap_capacity)return trofy::pool_budget_for_arena(384u*1024*1024);
+    std::size_t capacity=0,before=0,after=0;
+    hui_heap_capacity(&capacity,&before,&after);
+    return trofy::pool_budget_for_arena(capacity);
+}
 bool make_room(PixelPool pool,std::size_t required){
+    const auto budget=active_budget();
     std::size_t used=0,count=0;
     for(const auto& [id,a]:assets){
         (void)id;
@@ -128,7 +134,7 @@ bool make_room(PixelPool pool,std::size_t required){
         used+=a.image.argb.size()*4;
         ++count;
     }
-    while(used+required>pool_bytes(pool)||count>=pool_slots(pool)){
+    while(used+required>budget.bytes_for(pool)||count>=budget.slots_for(pool)){
         auto it=trofy::oldest_idle(assets,pool,frame);
         if(it==assets.end())return false;
         if(!it->second.image.argb.empty()){
@@ -142,8 +148,9 @@ bool make_room(PixelPool pool,std::size_t required){
 }
 std::size_t bytes(){std::size_t total=0;for(const auto& entry:assets)if(entry.second.request.kind!="photo")total+=entry.second.image.argb.size()*4;return total;}
 bool evict_cover_slot(){
+    const auto cover_limit=active_budget().covers_slots;
     auto covers=cover_count();
-    if(covers<cover_pool_limit)return true;
+    if(covers<cover_limit)return true;
     auto oldest=assets.end();
     for(auto it=assets.begin();it!=assets.end();++it){
         const auto& a=it->second;
@@ -282,10 +289,11 @@ JSValue warm_covers(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
 void fill_library(){
     if(gallery||video)return;
     unsigned count=0;
+    const auto cover_limit=active_budget().covers_slots;
     while(!library.empty()&&count<8){
         auto key=library.front();
         if(assets.contains("cover:"+key)){library.pop_front();continue;}
-        if(cover_count()>=cover_pool_limit){
+        if(cover_count()>=cover_limit){
             if(!evict_cover_slot()){warm_after=frame+30;return;}
         }
         Asset a;a.request={"cover",key};a.warming=true;a.touched=++touch;
@@ -297,7 +305,7 @@ JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     auto kind=js_string(ctx,argv[0]),key=js_string(ctx,argv[1]);
     if((kind!="cover"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="background"&&kind!="photo")||!valid(kind,key))return JS_UNDEFINED;
     if(kind=="cover"){
-        if(cover_count()>=cover_pool_limit)return JS_UNDEFINED;
+        if(cover_count()>=active_budget().covers_slots)return JS_UNDEFINED;
     }
     if(kind=="background"&&std::any_of(assets.begin(),assets.end(),[](const auto& item){return item.second.warming&&item.second.request.kind=="background";}))return JS_UNDEFINED;
     if(kind=="photo")return JS_UNDEFINED;
@@ -370,8 +378,13 @@ JSValue memory_stats(JSContext* ctx,JSValueConst,int,JSValueConst*){
     std::size_t capacity=0,before=0,after=0,live=0,peak=0,blocks=0,failures=0;
     if(hui_heap_capacity)hui_heap_capacity(&capacity,&before,&after);
     if(hui_heap_stats)hui_heap_stats(&live,&peak,&blocks,&failures);
+    const auto budget=active_budget();
     auto out=JS_NewObject(ctx);
-    for(const auto& item:std::vector<std::pair<const char*,std::size_t>>{{"heapCapacity",capacity},{"heapUsed",live},{"heapPeak",peak},{"allocationFailures",failures},{"pixelUsed",bytes()},{"pixelPeak",peak_pixels},{"pixelLimit",cache_budget}})
+    for(const auto& item:std::vector<std::pair<const char*,std::size_t>>{
+        {"heapCapacity",capacity},{"heapUsed",live},{"heapPeak",peak},{"allocationFailures",failures},
+        {"pixelUsed",bytes()},{"pixelPeak",peak_pixels},{"pixelLimit",budget.cache_bytes()},
+        {"photoLimit",budget.photo_bytes},{"galleryLimit",budget.gallery_bytes},
+        {"iconsLimit",budget.icons_bytes},{"coversLimit",budget.covers_bytes}})
         JS_SetPropertyStr(ctx,out,item.first,JS_NewUint32(ctx,static_cast<unsigned>(item.second)));
     return out;
 }
@@ -654,7 +667,7 @@ void trofy_artwork_tick(){
     }
     if(requests.empty()&&!page_running&&!media_index_running&&!avatar_fetch_running)return;
     receive_budget=trofy::original_transport_budget;
-    if(!requests.empty())receive_budget=std::min(receive_budget,pool_bytes(pixel_pool(requests.front().kind)));
+    if(!requests.empty())receive_budget=std::min(receive_budget,active_budget().bytes_for(pixel_pool(requests.front().kind)));
     canceled=false;ready=false;pthread_attr_t attr;
     int rc=pthread_attr_init(&attr);
     if(!rc){rc=pthread_attr_setstacksize(&attr,2*1024*1024);if(!rc)rc=pthread_create(&worker,&attr,work,nullptr);pthread_attr_destroy(&attr);}
@@ -726,7 +739,7 @@ void trofy_install_artwork_api(JSContext* ctx,JSValueConst global){
     JS_SetPropertyStr(ctx,api,"memory",JS_NewCFunction(ctx,memory_stats,"memory",0));
     JS_SetPropertyStr(ctx,api,"details",JS_NewCFunction(ctx,details,"details",0));
     JS_SetPropertyStr(ctx,api,"history",JS_NewCFunction(ctx,history,"history",0));
-    JS_SetPropertyStr(ctx,api,"limitMiB",JS_NewUint32(ctx,cache_budget/(1024*1024)));
+    JS_SetPropertyStr(ctx,api,"limitMiB",JS_NewUint32(ctx,static_cast<unsigned>(active_budget().cache_bytes()/(1024*1024))));
     JS_SetPropertyStr(ctx,api,"retry",JS_NewCFunction(ctx,retry,"retry",0));
     JS_SetPropertyStr(ctx,global,"__trofyArtwork",api);
     auto collection=JS_NewObject(ctx);
