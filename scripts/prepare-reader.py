@@ -18,7 +18,12 @@ urls = {
     **{name: f'https://raw.githubusercontent.com/B-Con/crypto-algorithms/{lock["sha256"]["commit"]}/{name}'
        for name in ("sha256.c", "sha256.h", "README.md")},
 }
+# Offline builds may already contain the exact, separately pinned amalgamation.
+# Verify both files below even when the distribution zip is absent.
+have_sqlite = all((target / name).is_file() for name in ("sqlite3.c", "sqlite3.h"))
 for name, url in urls.items():
+    if name == "sqlite.zip" and have_sqlite and not (target / name).exists():
+        continue
     path = target / name
     if not path.exists():
         raw = urllib.request.urlopen(url, timeout=30).read()
@@ -27,15 +32,15 @@ for name, url in urls.items():
         path.write_bytes(raw)
     if hashlib.sha256(path.read_bytes()).hexdigest() != lock["files_sha256"][name]:
         raise RuntimeError("Dependency changed: " + name)
-with zipfile.ZipFile(target / "sqlite.zip") as archive:
-    for name in ("sqlite3.c", "sqlite3.h"):
-        path = target / name
-        if not path.exists():
+for name in ("sqlite3.c", "sqlite3.h"):
+    path = target / name
+    if not path.exists():
+        with zipfile.ZipFile(target / "sqlite.zip") as archive:
             entry = next(n for n in archive.namelist() if n.endswith("/" + name))
             raw = archive.read(entry)
             if hashlib.sha256(raw).hexdigest() != lock["files_sha256"][name]:
                 raise RuntimeError("Extracted dependency hash mismatch")
             path.write_bytes(raw)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != lock["files_sha256"][name]:
-            raise RuntimeError("Dependency changed: " + name)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != lock["files_sha256"][name]:
+        raise RuntimeError("Dependency changed: " + name)
 print("Reader dependencies verified")

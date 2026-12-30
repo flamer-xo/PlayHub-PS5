@@ -165,24 +165,18 @@ export function WebSettings({p,onOpenPinEditor}:{p:Colors;onOpenPinEditor?:()=>v
   return ()=>clearInterval(timer);
  },[bridge]);
 
- // If initial preference save failed during busy startup, retry automatically while this screen is open.
- useEffect(()=>{
-  if(stored||saving||!web?.pin)return;
-  const timer=setInterval(()=>retrySave(),2500);
-  return ()=>clearInterval(timer);
- },[stored,saving,web?.pin,retrySave]);
-
  useEffect(()=>{
   if(!bridge||!stored||!web?.pin)return;
   if(!isWebAddress(bridge.status()))bridge.start();
-  const timer=setInterval(()=>{if(!isWebAddress(bridge.status()))bridge.start();},4000);
-  return ()=>clearInterval(timer);
  },[bridge,stored,web?.pin]);
 
  const address=isWebAddress(result)?result:"";
  const needsTicket=!web?.ticket||web.ticket!==displayedTicket.current||!web.expires||now>=web.expires-15_000;
  const currentTicket=web?.ticket&&web.ticket===displayedTicket.current?web.ticket:(displayedTicket.current||"");
 
+ useEffect(()=>{
+  if(stored&&address&&needsTicket)bridge?.prepare?.();
+ },[stored,address,needsTicket,bridge]);
  useEffect(()=>{
   if(!web||!stored||!address||!needsTicket||!bridge)return;
   const ticket=bridge.ticket();

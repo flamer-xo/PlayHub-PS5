@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <string>
 namespace trofy {
 // Metadata only. Originals use a separate bounded binary stream on demand.
 constexpr std::uint32_t reader_max_bytes = 2 * 1024 * 1024;
@@ -52,6 +53,14 @@ inline bool valid_video_stream_key(const char* data,std::size_t len){
         return true;
     };
     return ends_ci(".webm")||ends_ci(".mp4")||ends_ci(".mkv")||ends_ci(".mov");
+}
+inline bool valid_art_key(const std::string& kind,const std::string& key){
+    if(key.empty()||key.size()>=sizeof(ArtWireRequest::key)||key.find("..")!=key.npos)return false;
+    if((kind=="mediaThumb"||kind=="photo")&&(key.starts_with("video/")||key.starts_with("photo/"))){
+        for(unsigned char c:key)if(c<32||c==127||c=='\\')return false;
+        return key.find("//")==key.npos&&key.find("/.")==key.npos;
+    }
+    return key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")==key.npos;
 }
 struct ReaderFrame { char magic[4]; std::uint32_t profile; std::uint64_t nonce; std::uint32_t amount; std::uint32_t reserved; };
 static_assert(sizeof(ReaderFrame)==24);

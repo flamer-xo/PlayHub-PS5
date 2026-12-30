@@ -287,9 +287,9 @@ export function Settings({p,diagnostics,games=[],initialSection="language",onOpe
       const chosen=preferences.uiLayout===layout.id;
       const active=focusedKey===id;
       const left=col>0?`settings-layout-${uiLayouts[idx-1].id}`:"settings-layout";
-      const rightNav=col<4?`settings-layout-${uiLayouts[idx+1].id}`:id;
+      const rightNav=col<4&&idx+1<uiLayouts.length?`settings-layout-${uiLayouts[idx+1].id}`:id;
       const up=row>0?`settings-layout-${uiLayouts[idx-5].id}`:id;
-      const down=row===0?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":"settings-playtime-exact");
+      const down=row===0&&idx+5<uiLayouts.length?`settings-layout-${uiLayouts[idx+5].id}`:(col<2?"settings-playtime-human":"settings-playtime-exact");
       return <Box key={layout.id} x={col*191} y={row*108} w={182} h={102}>
        <Button p={p} focusKey={id} label={layout.name} onPress={()=>{playTone(cue.key);update({uiLayout:layout.id});}}
         nextFocusLeft={left} nextFocusRight={rightNav} nextFocusUp={up} nextFocusDown={down}

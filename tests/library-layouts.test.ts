@@ -23,6 +23,14 @@ test("all 11 library layouts are registered with classic_grid as default", () =>
 
 test("windowing and navigation handle 0, 1, 34, and 500 games cleanly across all 11 layouts", () => {
   for (const id of libraryLayoutIds) {
+    for (const invalid of [NaN, Infinity, -Infinity, -1, 0.7, 9e15]) {
+      const window = computeLibraryWindow(id, invalid, 34);
+      assert.ok(Number.isInteger(window.start) && window.start >= 0 && window.end <= 34);
+      const next = resolveLibraryMove(id, invalid, 34, "right");
+      assert.ok(next !== null && Number.isInteger(next) && next >= 0 && next < 34);
+    }
+    assert.equal(resolveLibraryMove(id, 1, NaN, "down"), null);
+    assert.deepEqual(computeLibraryWindow(id, 1, Infinity), { start: 0, end: 0, count: 0 });
     // 0 games
     const empty = computeLibraryWindow(id, 0, 0);
     assert.deepEqual(empty, { start: 0, end: 0, count: 0 });

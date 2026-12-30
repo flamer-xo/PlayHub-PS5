@@ -27,6 +27,16 @@ int main(){
         Asset asset;asset.source=key;asset.pending=false;asset.refs=refs;asset.touched=++touch;
         asset.image.argb.resize(mib*1024*1024/4);assets.emplace(key,std::move(asset));
     };
+    trofy_set_artwork_profile(1);
+    for(unsigned i=0;i<1000;++i)trofy_artwork_tick();
+    assert(!started&&reads==0);
+    trofy::avatar_profile=1;
+    trofy::startup_avatar={1,1,{0xffffffff},true};
+    trofy::avatar_change=2;trofy_artwork_tick();
+    assert(!started&&reads==0&&!avatar_source.empty());
+    trofy::avatar_change=-1;trofy_artwork_tick();
+    assert(!started&&reads==0&&avatar_source.empty()&&unloaded==1);
+    unloaded=0;
     configured=true;profile=1;frame=10;
     add("visible",32,1);add("cached",64,0);assets["cached"].retire=13;
     assert(bytes()==cache_budget);
@@ -136,7 +146,8 @@ int main(){
     assert(trofy_cover_color("PPSA00002",rgb)&&rgb==published.accent&&rgb!=0);
     published.visited=true;
     for(int i=0;i<500;i++)library.push_back("PPSA"+std::to_string(i+10000));
-    fill_library();
+    gallery=true;fill_library();assert(library.size()==500);
+    gallery=false;fill_library();
     assert(library.size()==492&&assets.size()==9&&assets.contains("cover:PPSA00002"));
     library.clear();trofy_release_artwork();
     // New normal budget: root hero/previews, all library covers, two 4K

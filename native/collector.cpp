@@ -2377,6 +2377,13 @@ int open_video_stream(const Roots& roots,unsigned profile,const std::string& key
         out_open_errno=errno?errno:EIO;
         // Tier 2: pure OrbisOS O_RDONLY (0) fallback with pre/post lstat/fstat validation (zero Linux-only flags).
         struct stat pre{};
+        // A flag compatibility retry must not bypass a rejected symlink in a parent.
+        if(out_open_errno!=EINVAL&&out_open_errno!=EOPNOTSUPP&&out_open_errno!=EPERM)return -1;
+        for(auto pos=full.find('/',1);pos!=full.npos;pos=full.find('/',pos+1)){
+            struct stat dir{};
+            if(lstat(full.substr(0,pos).c_str(),&dir)||!S_ISDIR(dir.st_mode)){out_raw_errno=ENOTDIR;return -1;}
+        }
+        errno=0;
         if(lstat(full.c_str(),&pre)==0&&S_ISREG(pre.st_mode)&&pre.st_size>0){
             errno=0;
             fd=raw_open(full.c_str(),0);
@@ -3545,7 +3552,9 @@ void* work(void*){char profile[9];snprintf(profile,sizeof(profile),"%08x",select
 #if !defined(TROFY_READER_TEST) && defined(TROFY_LOCAL_READER)
     // Use one consistent source. A nonempty sandbox-visible subset must not
     // suppress the foreground reader and masquerade as the whole collection.
-    data=read_through_loader(selected,canceled,3500);
+    // A manual refresh of a loaded session already has its avatar and index.
+    const bool initial=cached_catalog(selected).empty();
+    data=read_through_loader(selected,canceled,3500,{"",initial?"startup":"",""});
 #else
     data=collect(roots,selected,canceled,3500);
 #endif

@@ -13,7 +13,7 @@ interface ArtworkBridge {
   warmCovers?(ids:string[]):void;
   hasCover?(id:string):boolean;
   avatar?():ProfileAvatarInfo|null;
-  refreshAvatar?():void;
+  mediaPriority?(gallery:boolean,video:boolean):void;
   memory?():{heapCapacity:number;heapUsed:number;heapPeak:number;allocationFailures:number;pixelUsed:number;pixelPeak:number;pixelLimit:number};
   blurBackdrop?():string|null;
   blurAsset?(kind: ArtKind, key: string):string|null;

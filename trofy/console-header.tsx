@@ -11,18 +11,19 @@ import { useExperience } from "./experience";
 import { SantaHat } from "./seasonal-snow";
 import { PlayHubMark } from "./brand";
 
+declare global { var __trofyAvatarUpdated: (() => void) | undefined; }
+const avatarListeners=new Set<()=>void>();
+globalThis.__trofyAvatarUpdated=()=>{for(const notify of avatarListeners)notify();};
 function useProfileAvatarSource(): string {
   const read = () => {
     try { return globalThis.__trofyArtwork?.avatar?.()?.source ?? ""; } catch { return ""; }
   };
   const [src, setSrc] = useState<string>(read);
   useEffect(() => {
-    try { globalThis.__trofyArtwork?.refreshAvatar?.(); } catch {}
-    const timer = setInterval(() => {
-      const next = read();
-      setSrc(prev => (prev === next ? prev : next));
-    }, 2000);
-    return () => clearInterval(timer);
+    const refresh=()=>setSrc(read());
+    avatarListeners.add(refresh);
+    refresh();
+    return ()=>{avatarListeners.delete(refresh);};
   }, []);
   return src;
 }

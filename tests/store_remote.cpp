@@ -18,7 +18,12 @@ int main(){
  assert(!trofy::store_ready()&&!trofy::save_preferences(1,"{}"));
  J snapshot={{"mode","live"},{"games",J::array()},{"trophies",J::array()},{"memories",J::array()},{"diagnostics",J::array()},
  {"_store",{{"disk",true},{"preferences","{\"theme\":\"night\"}"}}}};
+ snapshot["games"].push_back({{"id","CUST00001"},{"title","Local"}});
  trofy::update_catalog(1,snapshot.dump());
+ auto unavailable=R"({"mode":"unavailable","games":[],"trophies":[],"memories":[],"diagnostics":["LOADER:SEND_ELF"]})";
+ auto kept=J::parse(trofy::update_catalog(1,unavailable));
+ assert(kept["fromCache"]==true&&kept["games"].at(0)["id"]=="CUST00001"&&kept["diagnostics"].at(0)=="LOADER:SEND_ELF");
+ assert(!trofy::cached_catalog(1).empty()&&trofy::cached_catalog(2).empty());
  assert(trofy::store_ready()&&trofy::cached_preferences(1)=="{\"theme\":\"night\"}");
  assert(trofy::save_preferences(1,trofy::cached_preferences(1))&&calls==0);
  assert(!trofy::save_preferences(2,"{}")&&!trofy::save_preferences(1,"[]"));

@@ -81,11 +81,15 @@ export function MediaViewer({
   const video = active.kind === "video";
   const playableVideo = video && /\.(mp4|webm)$/i.test(active.id);
   const display = globalThis.__trofyDisplay;
+  useLayoutEffect(()=>{
+    globalThis.__trofyArtwork?.mediaPriority?.(true,playableVideo);
+    return ()=>globalThis.__trofyArtwork?.mediaPriority?.(true,false);
+  },[playableVideo]);
 
   // Frame-1 instant 4K check: if native GL texture LRU already holds this photo,
   // bind it immediately on frame 1 with zero blurry thumbnail flash.
   const cachedInDisplay = !video && !active.artKey && Boolean(display?.hasPhoto?.(active.id));
-  const original = useOriginalArtState("photo", active.id, !active.artKey && (!playableVideo || !playing));
+  const original = useOriginalArtState("photo", active.id, !active.artKey && !video);
   // Never flash a blurry thumbnail for photos when native 4K is loading/cached;
   // only show sidecar thumbnail for video stills when video isn't playing.
   const videoThumb = video && !original.source
@@ -246,7 +250,7 @@ export function MediaViewer({
         />
         {!cachedInDisplay && source ? (
           <Image source={source} resizeMode="contain" style={{ width: 1600, height: 900 }} />
-        ) : !cachedInDisplay && !playing ? (
+        ) : !cachedInDisplay && !playing && !video ? (
           <Box w={1600} h={900} style={{ alignItems: "center", justifyContent: "center" }}>
             <Label size={22} color="#B7C9DD">
               {original.pending ? "Carregando imagem" : "Imagem indisponível nesta leitura"}

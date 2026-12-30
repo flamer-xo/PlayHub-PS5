@@ -246,7 +246,7 @@ if args.local_reader:
     for source in (ROOT/'native/collector.cpp',ROOT/'native/reader_payload.cpp',ROOT/'native/payload_barriers.c',ROOT/'native/artwork.cpp',ROOT/'native/persistent_store.cpp',ROOT/'native/store_syscalls.c',ROOT/'native/web_service.cpp',web_assets):
         obj=build/('payload-'+source.name+'.o');cpp=source.suffix=='.cpp'
         run(['sh',hui/'tooling/prospero-clang18',*(['-std=c++20','-fno-exceptions','-fno-rtti'] if cpp else ['-std=c11']),
-             '-O2','-Wall','-Wextra','-Werror','-DTROFY_READER_PAYLOAD=1','-DTROFY_DISK_HELPER=1','-DTROFY_WEB_HELPER=1','-DJSON_NOEXCEPTION=1',
+             '-O2','-ffunction-sections','-fdata-sections','-fstack-usage','-Wall','-Wextra','-Werror','-DTROFY_READER_PAYLOAD=1','-DTROFY_DISK_HELPER=1','-DTROFY_WEB_HELPER=1','-DJSON_NOEXCEPTION=1',
              '-I',reader,'-I',ROOT/'native','-c',source,'-o',obj],'payload-'+source.name)
         payload_objects.append(obj)
     image_lock=json.loads((ROOT/'scripts/image-dependencies.json').read_text())
@@ -282,6 +282,8 @@ if args.local_reader:
         raise RuntimeError('Language dependency escaped into the reader helper')
     (build/'payload-audit.log').write_text(payload_symbols)
     (build/'payload-review.json').write_text(json.dumps(payload_review,indent=2))
+    # Audit full symbols first, then omit non-runtime symbol/string tables from every upload.
+    run([llvm/'llvm-strip','--strip-all',payload],'payload-strip')
     raw_payload=payload.read_bytes()
     if len(raw_payload)>6*1024*1024:raise RuntimeError('Reader payload exceeds upload budget')
     embedded=build/'reader-embedded.c'

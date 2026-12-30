@@ -54,7 +54,9 @@ with tempfile.TemporaryDirectory(prefix="web-native-", dir=output) as folder:
     (fixture/"cover").write_bytes(original_cover)
     preferences(hidden=["CUSA12345"])
     (fixture/"network").write_text("offline")
-    process = subprocess.Popen([executable, fixture, str(port)], stdout=subprocess.PIPE, text=True)
+    control, child = socket.socketpair()
+    control.settimeout(3)
+    process = subprocess.Popen([executable, fixture, str(port)], stdin=child, stdout=subprocess.PIPE, text=True)
 
     def request(path, method="GET", body=None, **headers):
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
@@ -193,11 +195,29 @@ with tempfile.TemporaryDirectory(prefix="web-native-", dir=output) as folder:
         conn.request("POST", "/api/profile-avatar", fake_jpg, {"Host": authority, "Origin": origin, "Cookie": cookie, "Content-Type": "image/jpeg"})
         av_res = conn.getresponse(); av_body = json.loads(av_res.read()); conn.close()
         assert av_res.status == 200 and av_body["hasAvatar"] is True and av_body["filename"].endswith(".jpg")
+        assert control.recv(1)==b"A"
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=4)
+        conn.request("PUT", "/api/profile-avatar", fake_jpg, {"Host": authority, "Origin": origin, "Cookie": cookie, "Content-Type": "image/jpeg"})
+        updated = conn.getresponse()
+        assert updated.status == 200 and json.loads(updated.read())["hasAvatar"]
+        conn.close()
+        assert control.recv(1)==b"A"
+        control.sendall(b"GET /clip HTTP/1.1\r\nHost: localhost\r\nX-Clip: video/NPXS40087/PPSA12345/123/synthetic.mp4\r\nRange: bytes=50-59\r\n\r\n")
+        expected=b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 50-59/100\r\nContent-Length: 10\r\n\r\n"+bytes(range(50,60))
+        # Header and body are independent writes. With a socket timeout,
+        # MSG_WAITALL may still return a short read on the nonblocking fd.
+        response=bytearray()
+        while len(response)<len(expected):
+            part=control.recv(len(expected)-len(response))
+            assert part, "Web helper closed during Range reply"
+            response.extend(part)
+        assert response==expected, response
         av_get, av_hdrs, av_data = request("/api/profile-avatar", Cookie=cookie)
         assert av_get == 200 and av_data == fake_jpg and av_hdrs["Content-Type"] == "image/jpeg" and "X-Avatar-Rev" in av_hdrs
         assert request("/api/profile-avatar", "HEAD", Cookie=cookie)[0] == 200
         assert request("/api/profile-avatar", "DELETE", Cookie=cookie)[0] == 403
         av_del, _, av_del_body = request("/api/profile-avatar", "DELETE", Origin=origin, Cookie=cookie)
+        assert control.recv(1)==b"D"
         assert av_del == 200 and json.loads(av_del_body)["removed"] is True
         assert request("/api/profile-avatar", Cookie=cookie)[0] == 404
         ticket = "05" * 16
@@ -255,6 +275,7 @@ with tempfile.TemporaryDirectory(prefix="web-native-", dir=output) as folder:
         assert process.wait(timeout=5) == 0
         print("Native Web: sessions, transient failures, nonblocking cached images, ETags, offline recovery, PIN, QR, original JXR, range and revocation passed.")
     finally:
+        child.close(); control.close()
         if process.poll() is None:
             process.terminate()
             process.wait(timeout=5)

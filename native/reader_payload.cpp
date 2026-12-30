@@ -38,6 +38,14 @@ const char* trofy_store_test_root=nullptr;
 #endif
 namespace {
 using Clock=std::chrono::steady_clock;
+#ifdef TROFY_DISK_HELPER
+unsigned load_avatar(unsigned profile,trofy::OriginalImage& image){
+    std::vector<unsigned char> bytes;
+    std::string format,revision;
+    if(!trofy::read_profile_avatar(trofy::profile_avatar_key(profile),bytes,format,revision))return 1;
+    return trofy::original_raster(bytes,image,512*512)&&!image.argb.empty()?0:2;
+}
+#endif
 std::mutex connected_mutex;
 auto last_probe=Clock::time_point{};
 bool connected=true;
@@ -72,6 +80,7 @@ int main(int argc,char** argv){
     while(left&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;
         auto n=read(STDIN_FILENO,p,left);if(n<=0)return 1;p+=n;left-=n;}
     if(left||(!trofy::reader_request_frame(request,"TFQ2",2400)
+        &&!trofy::reader_request_frame(request,"TFQ3",2400)
         &&!trofy::reader_request_frame(request,"TFA3",sizeof(trofy::ArtWireBatch))
         &&!trofy::reader_request_frame(request,"TFD3",sizeof(trofy::PageWireRequest))
         &&!trofy::reader_request_frame(request,"TFV1",sizeof(trofy::VideoStreamOpen))
@@ -124,9 +133,8 @@ int main(int argc,char** argv){
         trofy::serve_web(request.profile,roots,[&](const std::string& status){
             trofy::ReaderFrame frame{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(status.size()),0};
             const bool sent=send(&frame,sizeof frame)&&send(status.data(),status.size());
-            shutdown(STDOUT_FILENO,SHUT_RDWR);
             return sent;
-        });
+        },STDIN_FILENO);
         return 0;
     }
 #endif
@@ -231,7 +239,7 @@ int main(int argc,char** argv){
                 int pr=poll(&pfd,1,200);
                 if(pr<0){if(errno==EINTR)continue;break;}
                 if(pr==0){
-                    if(!trofy_payload_connected())break;
+                    // A readable TFV1 socket can mean the next seek, not a disconnect.
                     if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile){left_cmd=1;break;}
                     alarm(15); // Keep session alive during long pauses while client socket remains connected.
                     continue;
@@ -321,18 +329,7 @@ int main(int argc,char** argv){
             if(remaining>0&&trofy_payload_connected()){
 #ifdef TROFY_DISK_HELPER
                 if(kind=="avatar"){
-                    const std::string pkey=trofy::profile_avatar_key(pool.profile);
-                    std::vector<unsigned char> av_bytes;std::string av_fmt,av_rev;
-                    failure=1;
-                    if(pool.disk&&trofy::read_profile_avatar(pkey,av_bytes,av_fmt,av_rev)&&!av_bytes.empty()){
-                        trofy::OriginalImage decoded;
-                        if(trofy::original_raster(av_bytes,decoded,std::min<std::size_t>(item_budget/4,512*512))&&!decoded.argb.empty()){
-                            image=std::move(decoded);
-                            failure=0;
-                        }else{
-                            failure=2;
-                        }
-                    }
+                    failure=pool.disk?load_avatar(pool.profile,image):1;
                     if(!image.argb.empty()){
                         const std::size_t need=image.argb.size()*4;
                         std::lock_guard<std::mutex> lock(pool.budget_mutex);
@@ -492,19 +489,7 @@ int main(int argc,char** argv){
         while(remaining&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;
             auto n=read(STDIN_FILENO,q,remaining);if(n<=0)return 1;q+=n;remaining-=n;}
         if(remaining||!memchr(wire.game,0,sizeof wire.game)||!memchr(wire.cursor,0,sizeof wire.cursor)
-           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3&&wire.kind!=4&&wire.kind!=5))return 1;
-        if(wire.kind==5){
-#ifdef TROFY_DISK_HELPER
-            const bool disk_av=trofy::initialize_store(request.profile);
-            const std::string rev=disk_av?trofy::profile_avatar_revision(trofy::profile_avatar_key(request.profile)):std::string{};
-            trofy::CatalogJson reply={{"hasAvatar",!rev.empty()},{"rev",rev}};
-            const std::string answer=reply.dump();
-#else
-            const std::string answer="{\"hasAvatar\":false,\"rev\":\"\"}";
-#endif
-            trofy::ReaderFrame response{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(answer.size()),0};
-            return send(&response,sizeof response)&&send(answer.data(),answer.size())?0:1;
-        }
+           ||!wire.budget_ms||wire.budget_ms>2400||(wire.kind!=1&&wire.kind!=2&&wire.kind!=3&&wire.kind!=4))return 1;
         if(wire.kind==4){
             page={"","media-index",""};
         }else{
@@ -516,6 +501,33 @@ int main(int argc,char** argv){
     }
 #ifdef TROFY_DISK_HELPER
     const bool disk=trofy::initialize_store(request.profile);
+    // Send the last good profile index before touching live data. Both replies
+    // share one upload and nonce. A timeout during collection leaves a usable index.
+    if(disk&&!memcmp(request.magic,"TFQ3",4)){
+        auto saved=trofy::parse_catalog(trofy::public_catalog(trofy::cached_catalog(request.profile)));
+        if(trofy::valid_catalog(saved)&&!saved["games"].empty()){
+            saved["_store"]={{"disk",true},{"preferences",trofy::cached_preferences(request.profile)}};
+            saved["diagnostics"]=trofy::CatalogJson::array({"CACHE:DISK","CACHE:REFRESH_FAILED"});
+            auto bytes=saved.dump();
+            if(bytes.size()>trofy::reader_max_bytes){
+                saved["trophies"]=trofy::CatalogJson::array();
+                for(auto& game:saved["games"])game["detailLoaded"]=false;
+                saved["detailsDeferred"]=true;bytes=saved.dump();
+            }
+            if(bytes.size()<=trofy::reader_max_bytes){
+                trofy::ReaderFrame frame{{'T','F','C','3'},request.profile,request.nonce,static_cast<unsigned>(bytes.size()),0};
+                if(!send(&frame,sizeof frame)||!send(bytes.data(),bytes.size()))return 1;
+            }
+        }
+        // Optional startup avatar travels on the catalog socket, outside JSON.
+        trofy::OriginalImage avatar;
+        if(!load_avatar(request.profile,avatar)){
+            trofy::ArtWireImage info{0,avatar.width,avatar.height,0};
+            auto bytes=static_cast<unsigned>(avatar.argb.size()*4);
+            trofy::ReaderFrame frame{{'T','F','I','3'},request.profile,request.nonce,bytes+static_cast<unsigned>(sizeof info),0};
+            if(!send(&frame,sizeof frame)||!send(&info,sizeof info)||!send(avatar.argb.data(),bytes))return 1;
+        }
+    }
 #endif
     auto data=trofy::collect(roots,request.profile,canceled,budget,page);
 #ifdef TROFY_DISK_HELPER

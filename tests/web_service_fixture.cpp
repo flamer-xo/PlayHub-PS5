@@ -166,5 +166,5 @@ int open_web_capture(const Roots&,unsigned profile,const std::string& key,std::u
 int main(int argc,char** argv){
     if(argc!=3)return 1;
     directory=argv[1];test_port=static_cast<unsigned>(std::stoi(argv[2]));
-    trofy::serve_web(7,{},[](const std::string& value){std::cout<<value<<std::endl;return true;});
+    trofy::serve_web(7,{},[](const std::string& value){std::cout<<value<<std::endl;return true;},STDIN_FILENO);
 }

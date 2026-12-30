@@ -65,6 +65,7 @@ export function LibraryShowcaseLayout(props: LibraryShowcaseProps) {
     layoutId, p, list, visible, start, pos, selected, platinum, trophies,
     shape, playFmt, libFilter, focusedKey, holdProgress, stageW, stageH, select, open,
   } = props;
+  if (!visible.length || !selected) return null;
   const rTile = cardRadius(shape, 14);
   const rCover = cardRadius(shape, 10);
   const rBadge = cardRadius(shape, 7);
@@ -72,7 +73,7 @@ export function LibraryShowcaseLayout(props: LibraryShowcaseProps) {
   const isCoverFocused = !!focusedKey?.startsWith("library-cover-");
 
   const tierCount = (g: Game, tier: "platinum" | "gold" | "silver" | "bronze") =>
-    g.trophyCounts?.[tier] ?? trophies.filter(t => t.gameId === g.id && t.earned && t.stateKnown !== false && t.tier === tier).length;
+    g.trophyCounts?.[tier] ?? trophies.reduce((n,t) => n + Number(t.gameId === g.id && t.earned && t.stateKnown !== false && t.tier === tier), 0);
 
   // 2. PS5 Horizon Ribbon: horizontal top ribbon + expansive lower Hero Spotlight Deck
   if (layoutId === "ps5_horizon") {
@@ -455,6 +456,7 @@ export function LibraryShowcaseLayout(props: LibraryShowcaseProps) {
           const n = pos + off;
           if (n < 0 || n >= list.length) return null;
           const entry = list[n];
+          if (!entry) return null;
           const g = selected && entry.id === selected.id ? selected : entry;
           const sp = stageSpec[off];
           const isSel = off === 0;

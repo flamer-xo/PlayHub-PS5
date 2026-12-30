@@ -38,7 +38,10 @@ const char* store_mode(){std::lock_guard<std::mutex> lock(remote_mutex);return r
 bool store_ready(){std::lock_guard<std::mutex> lock(remote_mutex);return remote_ready;}
 int preferences_state(){std::lock_guard<std::mutex> lock(remote_mutex);return pref_state;}
 void store_startup_failed(){std::lock_guard<std::mutex> lock(remote_mutex);if(!remote_ready){remote_ready=true;remote_disk=false;}}
-std::string cached_catalog(unsigned){return {};}
+std::string cached_catalog(unsigned profile){
+ std::lock_guard<std::mutex> lock(remote_mutex);
+ return remote_profile==profile?remote_catalog:std::string{};
+}
 std::string cached_preferences(unsigned profile){std::lock_guard<std::mutex> lock(remote_mutex);return remote_profile==profile?remote_preferences:std::string{};}
 bool save_preferences(unsigned profile,const std::string& value){
  if(value.empty()||value.size()>4096)return false;
@@ -82,7 +85,7 @@ std::string update_catalog(unsigned profile,const std::string& fresh){
  auto value=parse_catalog(fresh);
  std::lock_guard<std::mutex> lock(remote_mutex);
  if(remote_profile!=profile){remote_catalog.clear();remote_preferences.clear();pending_preferences.clear();pref_state=0;remote_profile=profile;remote_ready=false;remote_disk=false;}
- if(!remote_ready){
+ if(!remote_ready||(!remote_disk&&value.contains("_store"))){
   remote_ready=true;
   auto store=value.find("_store");
   if(store!=value.end()&&store->is_object()){
@@ -93,9 +96,11 @@ std::string update_catalog(unsigned profile,const std::string& fresh){
   }
  }
  auto old=parse_catalog(remote_catalog);
- if(!valid_catalog(value)){
+ if(!valid_catalog(value)||value.value("mode","")=="unavailable"){
   if(!valid_catalog(old))return fresh;
-  old["partial"]=true;old["diagnostics"]=CatalogJson::array({"CACHE:REFRESH_INVALID"});return old.dump();
+  old["partial"]=true;old["fromCache"]=true;
+  old["diagnostics"]=value.is_object()&&value.contains("diagnostics")&&value["diagnostics"].is_array()?value["diagnostics"]:CatalogJson::array();
+  old["diagnostics"].push_back("CACHE:REFRESH_INVALID");return old.dump();
  }
  value.erase("_store");
  auto merged=merge_catalog(old,value,profile);

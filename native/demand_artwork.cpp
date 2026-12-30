@@ -1,6 +1,7 @@
 // GPL-3.0-or-later. Originals remain at native resolution. Only Trofy-owned covers persist.
 #include "demand_artwork.hpp"
 #include "reader_broker.hpp"
+#include "reader_socket.hpp"
 #include "reader_protocol.hpp"
 #include "persistent_store.hpp"
 #include "card_backdrop.hpp"
@@ -48,6 +49,7 @@ struct Asset {
     bool warming=false;
     bool large_reservation=false;
     unsigned budget_waits=0;
+    bool needs_keyframe=false;
     unsigned recovery_attempts=0;
 };
 std::map<std::string,Asset> assets;
@@ -72,9 +74,9 @@ std::uint64_t frame=0,touch=0;
 std::string avatar_source,avatar_rev,avatar_pending_rev;
 trofy::OriginalImage avatar_image;
 unsigned avatar_w=0,avatar_h=0;
-bool avatar_check_pending=false,avatar_check_running=false;
+bool gallery=false,video=false;
 bool avatar_fetch_pending=false,avatar_fetch_running=false;
-Clock::time_point avatar_next_check{};
+
 std::vector<std::uint32_t> card_pixels;
 std::string card_source,card_asset_key;
 std::uint64_t card_retire=0,card_gen=0;
@@ -106,13 +108,13 @@ std::atomic<bool> canceled{false},ready{false};
 std::vector<trofy::ArtRequest> requests;
 std::vector<trofy::ArtReply> replies;
 std::size_t receive_budget=0;
-bool batch_is_warming=false;
+bool batch_is_warming=false,decode_keyframe=false;
 trofy::PageRequest page_request;
 std::string page_reply;
 bool page_pending=false,page_running=false,page_ready=false,page_cancel_requested=false,last_job_was_page=false;
 std::string media_index_reply;
 bool media_index_pending=false,media_index_running=false,media_index_ready=false;
-std::string avatar_rev_reply;
+
 trofy::OriginalImage avatar_fetch_image;
 std::string avatar_fetch_error;
 Clock::time_point next_batch{},profile_due{};
@@ -210,12 +212,14 @@ bool reserve_requests(std::vector<trofy::ArtRequest>& batch){
 }
 std::string js_string(JSContext* ctx,JSValueConst value){
     std::size_t size=0;auto p=JS_ToCStringLen(ctx,&size,value);std::string s;
-    if(p&&size<160)s.assign(p,size);JS_FreeCString(ctx,p);return s;
+    if(p&&size<=240)s.assign(p,size);JS_FreeCString(ctx,p);return s;
 }
 bool valid(const std::string& kind,const std::string& key){
     if(kind!="cover"&&kind!="background"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="photo")return false;
-    return !key.empty()&&key.size()<160&&key.find("..") == std::string::npos
-        &&key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")==std::string::npos;
+    // Longer edited clip names fit TFV1 but cannot be packed into a TFA3 key.
+    if(kind=="mediaThumb"&&key.size()>=sizeof(trofy::ArtWireRequest::key))
+        return trofy::valid_video_stream_key(key.data(),key.size());
+    return trofy::valid_art_key(kind,key);
 }
 JSValue state(JSContext* ctx,unsigned token,const Asset* asset){
     auto value=JS_NewObject(ctx);JS_SetPropertyStr(ctx,value,"token",JS_NewUint32(ctx,token));
@@ -245,12 +249,12 @@ JSValue retain(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
         }else{
             if(!evict(0))return JS_NULL;
         }
-        Asset asset;asset.request={kind,key};found=assets.emplace(id,std::move(asset)).first;
+        Asset asset;asset.request={kind,key};asset.needs_keyframe=key.size()>=sizeof(trofy::ArtWireRequest::key);found=assets.emplace(id,std::move(asset)).first;
         next_batch=Clock::time_point{};
     }
     auto& asset=found->second;recover_on_revisit(asset);asset.visited=true;asset.refs++;asset.touched=++touch;
     if(asset.warming){asset.warming=false;next_batch=Clock::time_point{};}
-    if(kind=="photo"&&asset.pending&&!asset.loading&&started&&batch_is_warming&&!page_running&&!media_index_running){
+    if((kind=="photo"||kind=="mediaThumb")&&asset.pending&&!asset.loading&&started&&batch_is_warming&&!page_running&&!media_index_running){
         canceled.store(true);
     }
     if(kind=="background")asset.background_viewed=asset.touched;
@@ -287,8 +291,11 @@ JSValue get_avatar(JSContext* ctx,JSValueConst,int,JSValueConst*){
     JS_SetPropertyStr(ctx,obj,"height",JS_NewUint32(ctx,avatar_h));
     return obj;
 }
-JSValue refresh_avatar(JSContext*,JSValueConst,int,JSValueConst*){
-    if(same_profile()){avatar_check_pending=true;avatar_next_check=Clock::time_point{};}
+JSValue media_priority(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
+    gallery=argc>0&&JS_ToBool(ctx,argv[0])>0;
+    video=argc>1&&JS_ToBool(ctx,argv[1])>0;
+    if(started&&!requests.empty()&&(video||(gallery&&batch_is_warming)))canceled=true;
+    next_batch={};
     return JS_UNDEFINED;
 }
 JSValue blur_asset(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
@@ -320,6 +327,7 @@ JSValue warm_covers(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
 }
 // Warm up to 8 covers per batch into the dedicated non-evicting cover pool.
 void fill_library(){
+    if(gallery||video)return;
     unsigned count=0;
     while(!library.empty()&&count<8){
         auto key=library.front();
@@ -367,7 +375,7 @@ JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(waiting>=warming_queue_limit)return JS_UNDEFINED;
     auto id=kind+":"+key;
     if(auto existing=assets.find(id);existing!=assets.end()){existing->second.touched=++touch;return JS_UNDEFINED;}
-    Asset asset;asset.request={kind,key};asset.warming=true;asset.touched=++touch;assets.emplace(id,std::move(asset));
+    Asset asset;asset.request={kind,key};asset.needs_keyframe=key.size()>=sizeof(trofy::ArtWireRequest::key);asset.warming=true;asset.touched=++touch;assets.emplace(id,std::move(asset));
     next_batch=Clock::time_point{};return JS_UNDEFINED;
 }
 JSValue cancel_prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
@@ -401,6 +409,10 @@ JSValue release(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
         if(found->second.loading)canceled.store(true);
         else trim_photo_lru();
     }
+    if(found!=assets.end()&&found->second.loading&&found->second.request.kind=="mediaThumb"&&
+       std::none_of(requests.begin(),requests.end(),[](const auto& r){
+           auto it=assets.find(r.kind+":"+r.key);return it!=assets.end()&&it->second.refs;
+       }))canceled=true;
     leases.erase(lease);return JS_UNDEFINED;
 }
 JSValue poll(JSContext* ctx,JSValueConst,int,JSValueConst*){
@@ -488,10 +500,18 @@ JSValue poll_media_index(JSContext* ctx,JSValueConst,int,JSValueConst*){
     media_index_reply.clear();
     return result;
 }
+void install_avatar(trofy::OriginalImage&& image){
+    if(image.argb.empty())return;
+    auto next="trofy-profile-avatar-"+std::to_string(++touch);
+    if(!er_image_load_argb(next.c_str(),image.argb.data(),image.width,image.height,image.opaque))return;
+    if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
+    avatar_source=std::move(next);avatar_rev=avatar_pending_rev;
+    avatar_w=image.width;avatar_h=image.height;
+    avatar_image=std::move(image);
+    trofy::avatar_updated=true;
+}
 void* work(void*){
-    if(avatar_check_running){
-        avatar_rev_reply=trofy::read_through_loader(profile,canceled,2000,{"","avatar-rev",""});
-    }else if(avatar_fetch_running){
+    if(avatar_fetch_running){
         avatar_fetch_image={};avatar_fetch_error.clear();
         auto loaded=trofy::read_original_batch(profile,canceled,3000,{{"avatar","profile"}},4*1024*1024);
         if(!loaded.empty()){
@@ -512,13 +532,20 @@ void* work(void*){
             }else missing.push_back(request);
         }
         if(!missing.empty()){
-            auto loaded=trofy::read_original_batch(profile,canceled,5500,missing,remaining);
+            // Publish cached thumbnails and photos before decoding missing
+            // video frames. Each decode is separately cancelable on navigation.
+            auto loaded=decode_keyframe?std::vector<trofy::ArtReply>{{missing.front(),{},"ART:KEYFRAME"}}
+                                       :trofy::read_original_batch(profile,canceled,5500,missing,remaining);
+            for(const auto& item:loaded)remaining-=item.image.argb.size()*4;
             for(auto& reply:loaded){
 #ifdef TROFY_HAVE_FFMPEG
                 if(!canceled.load()&&same_profile()&&reply.image.argb.empty()&&reply.request.kind=="mediaThumb"
                    &&trofy::valid_video_stream_key(reply.request.key.data(),reply.request.key.size())){
+                    if(!decode_keyframe){
+                        reply.error="ART:NEEDS_FRAME";replies.push_back(std::move(reply));continue;
+                    }
                     trofy::VideoStreamClient client;
-                    if(client.open(profile,reply.request.key,canceled)){
+                    if(client.open(profile,reply.request.key,canceled,nullptr,true)){
                         struct StreamCtx{trofy::VideoStreamClient* client;std::atomic<bool>* canceled;} sctx{&client,&canceled};
                         trofy::CustomVideoIO io{
                             &sctx,
@@ -535,6 +562,7 @@ void* work(void*){
                         if(trofy::extract_video_keyframe_io(io,keyframe,trofy::thumb_cache_max_w,trofy::thumb_cache_max_h)
                            &&!keyframe.argb.empty()&&keyframe.argb.size()*4<=remaining){
                             remaining-=keyframe.argb.size()*4;
+                            client.close();
                             (void)trofy::VideoStreamClient::save_video_thumb(profile,reply.request.key,keyframe.width,keyframe.height,keyframe.argb.data(),canceled);
                             reply.image=std::move(keyframe);
                             reply.error.clear();
@@ -556,18 +584,29 @@ void trofy_set_artwork_profile(unsigned user){
         if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
         avatar_source.clear();avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;
     }
-    profile=user;configured=true;avatar_check_pending=true;avatar_next_check=Clock::time_point{};
+    profile=user;configured=true;
 }
 void trofy_artwork_tick(){
     frame++;
     if(card_loaded&&card_retire&&frame>=card_retire)unload_card_backdrop();
     if(!configured)return;
-    if(!avatar_check_pending&&!avatar_check_running&&!avatar_fetch_pending&&!avatar_fetch_running){
-        if(avatar_next_check==Clock::time_point{})avatar_next_check=Clock::now()+std::chrono::seconds(4);
-        else if(Clock::now()>=avatar_next_check)avatar_check_pending=true;
+    const int change=trofy::avatar_change.exchange(0);
+    if(change){
+        if(avatar_fetch_running)canceled=true;
+        avatar_fetch_pending=change==1;
+        avatar_pending_rev=std::to_string(++touch);
+        if(change==2){
+            std::lock_guard<std::mutex> lock(trofy::avatar_mutex);
+            if(trofy::avatar_profile==profile&&same_profile())install_avatar(std::move(trofy::startup_avatar));
+            trofy::startup_avatar={};
+        }else if(change<0){
+            trofy::avatar_updated=true;
+            if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
+            avatar_source.clear();avatar_rev.clear();avatar_image={};avatar_w=avatar_h=0;
+        }
     }
     // Poll the user service only while servicing foreground work.
-    bool needed=(!library.empty()&&frame>=warm_after)||started||page_pending||media_index_pending||avatar_check_pending||avatar_fetch_pending;
+    bool needed=(!library.empty()&&frame>=warm_after)||started||page_pending||media_index_pending||avatar_fetch_pending;
     for(const auto& entry:assets)needed=needed||((entry.second.refs||entry.second.warming)&&entry.second.pending);
     if(!needed)return;
     if(Clock::now()>=profile_due||(started&&ready.load(std::memory_order_acquire))){
@@ -576,41 +615,9 @@ void trofy_artwork_tick(){
     }
     if(started&&ready.load(std::memory_order_acquire)){
         pthread_join(worker,nullptr);started=false;batch_is_warming=false;
-        if(avatar_check_running){
-            avatar_check_running=false;
-            avatar_next_check=Clock::now()+std::chrono::seconds(4);
-            if(!canceled.load()&&!avatar_rev_reply.empty()){
-                auto has_pos=avatar_rev_reply.find("\"hasAvatar\":");
-                const bool has_av=has_pos!=std::string::npos&&avatar_rev_reply.compare(has_pos+12,4,"true")==0;
-                std::string rev;
-                auto rpos=avatar_rev_reply.find("\"rev\":\"");
-                if(rpos!=std::string::npos){
-                    auto start_r=rpos+7;
-                    auto end_r=avatar_rev_reply.find('"',start_r);
-                    if(end_r!=std::string::npos&&end_r>start_r)rev=avatar_rev_reply.substr(start_r,end_r-start_r);
-                }
-                if(!has_av||rev.empty()){
-                    if(!avatar_source.empty()){er_image_unload(avatar_source.c_str());avatar_source.clear();}
-                    avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;
-                }else if(rev!=avatar_rev){
-                    avatar_pending_rev=rev;
-                    avatar_fetch_pending=true;
-                }
-            }
-            avatar_rev_reply.clear();
-        }else if(avatar_fetch_running){
+        if(avatar_fetch_running){
             avatar_fetch_running=false;
-            if(!canceled.load()&&!avatar_fetch_image.argb.empty()){
-                std::string next="trofy-profile-avatar-"+std::to_string(++touch);
-                if(er_image_load_argb(next.c_str(),avatar_fetch_image.argb.data(),avatar_fetch_image.width,avatar_fetch_image.height,avatar_fetch_image.opaque)){
-                    if(!avatar_source.empty())er_image_unload(avatar_source.c_str());
-                    avatar_source=std::move(next);
-                    avatar_rev=avatar_pending_rev;
-                    avatar_w=avatar_fetch_image.width;
-                    avatar_h=avatar_fetch_image.height;
-                    avatar_image=std::move(avatar_fetch_image);
-                }
-            }
+            if(!canceled.load())install_avatar(std::move(avatar_fetch_image));
             avatar_fetch_image={};avatar_fetch_error.clear();
         }else if(media_index_running){
             media_index_running=false;
@@ -629,6 +636,9 @@ void trofy_artwork_tick(){
             if(canceled.load()&&!asset.refs){
                 // Stale speculative batch canceled during fast scrolling: remove quietly without recording an error.
                 assets.erase(found);continue;
+            }
+            if(asset.error=="ART:NEEDS_FRAME"){
+                asset.needs_keyframe=true;asset.pending=true;asset.error.clear();continue;
             }
             if(asset.error=="ART:ERROR:3"&&!asset.large_reservation){
                 asset.large_reservation=true;asset.error.clear();asset.pending=true;
@@ -654,21 +664,22 @@ void trofy_artwork_tick(){
     }
     if(started||Clock::now()<next_batch)return;
     const bool visible_art=std::any_of(assets.begin(),assets.end(),[](const auto& item){const auto& a=item.second;return a.refs&&a.pending&&!a.loading;});
-    const bool cover_warming=std::any_of(assets.begin(),assets.end(),[](const auto& item){const auto& a=item.second;return a.warming&&a.request.kind=="cover"&&a.pending&&!a.loading;});
-    // Interleave metadata with visible originals. Keep cover pre-warm ahead of heavy
-    // media indexing so sidebar and library covers never wait behind Gallery scans.
+    if(video)return;
+    const bool visible_media=std::any_of(assets.begin(),assets.end(),[](const auto& item){
+        const auto& a=item.second;
+        return a.refs&&a.pending&&(a.request.kind=="mediaThumb"||a.request.kind=="photo");
+    });
     if(avatar_fetch_pending&&!visible_art){avatar_fetch_pending=false;avatar_fetch_running=true;}
-    else if(page_pending&&(!visible_art||!last_job_was_page)){page_pending=false;page_running=true;}
-    else if(avatar_check_pending&&!visible_art&&!cover_warming){avatar_check_pending=false;avatar_check_running=true;}
-    else if(media_index_pending&&!visible_art&&!cover_warming&&library.empty()){media_index_pending=false;media_index_running=true;}
+    else if(page_pending&&!visible_media&&(!visible_art||!last_job_was_page)){page_pending=false;page_running=true;}
+    else if(media_index_pending&&!visible_art){media_index_pending=false;media_index_running=true;}
     last_job_was_page=page_running;
-    if(!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running){
+    if(!page_running&&!media_index_running&&!avatar_fetch_running){
         if(!visible_art&&!library.empty()&&frame>=warm_after&&std::none_of(assets.begin(),assets.end(),[](const auto& e){return e.second.warming&&e.second.request.kind=="cover";}))fill_library();
         std::vector<Asset*> waiting;
-        for(auto& [id,asset]:assets){(void)id;if((asset.refs||asset.warming)&&asset.pending&&!asset.loading)waiting.push_back(&asset);}
+        for(auto& [id,asset]:assets){(void)id;if((asset.refs||(asset.warming&&!(gallery&&asset.request.kind=="cover")))&&asset.pending&&!asset.loading)waiting.push_back(&asset);}
         if(waiting.empty())return;
         auto priority=[](const Asset* a){
-            if(a->refs)return a->request.kind=="photo"?-1:a->request.kind=="cover"?0:a->request.kind=="mediaThumb"?1:a->request.kind=="background"?2:3;
+            if(a->refs)return a->request.kind=="photo"?-3:a->request.kind=="mediaThumb"?(a->needs_keyframe?-1:-2):a->request.kind=="cover"?0:a->request.kind=="background"?2:3;
             return a->request.kind=="cover"?4:a->request.kind=="photo"?5:6;
         };
         std::stable_sort(waiting.begin(),waiting.end(),[&](auto a,auto b){
@@ -677,8 +688,12 @@ void trofy_artwork_tick(){
         });
         const bool want_visible=waiting[0]->refs>0;
         batch_is_warming=!want_visible;
+        decode_keyframe=waiting.front()->needs_keyframe;
         for(auto asset:waiting){
             if(want_visible&&!asset->refs)continue;
+            if(asset->needs_keyframe!=decode_keyframe)continue;
+            if(decode_keyframe&&!requests.empty())break;
+            if(visible_media&&asset->request.kind!=waiting.front()->request.kind)continue;
             if(!requests.empty()&&requests.front().kind=="photo")break;
             auto proposed=requests;proposed.push_back(asset->request);
             const bool compact=std::all_of(proposed.begin(),proposed.end(),[](const auto& r){return r.kind=="cover"||r.kind=="trophy"||r.kind=="mediaThumb";});
@@ -704,8 +719,8 @@ void trofy_artwork_tick(){
             }
         }
     }
-    if(requests.empty()&&!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running)return;
-    bool reserved=page_running||media_index_running||avatar_check_running||avatar_fetch_running||reserve_requests(requests);
+    if(requests.empty()&&!page_running&&!media_index_running&&!avatar_fetch_running)return;
+    bool reserved=page_running||media_index_running||avatar_fetch_running||reserve_requests(requests);
     if(!reserved){
         for(const auto& request:requests){
             auto& asset=assets[request.kind+":"+request.key];asset.loading=false;
@@ -714,7 +729,7 @@ void trofy_artwork_tick(){
         requests.clear();batch_is_warming=false;next_batch=Clock::now()+std::chrono::milliseconds(100);return;
     }
     receive_budget=std::min(trofy::original_transport_budget,cache_budget-bytes());
-    if(!page_running&&!media_index_running&&!avatar_check_running&&!avatar_fetch_running&&receive_budget<4){
+    if(!page_running&&!media_index_running&&!avatar_fetch_running&&receive_budget<4){
         for(const auto& request:requests){auto& asset=assets[request.kind+":"+request.key];asset.loading=false;asset.pending=false;asset.warming=false;asset.error="ART:MEMORY_BUDGET";}
         for(const auto& request:requests)record_failure(request.kind+":"+request.key,"ART:MEMORY_BUDGET");
         requests.clear();batch_is_warming=false;return;
@@ -724,7 +739,6 @@ void trofy_artwork_tick(){
     if(!rc){rc=pthread_attr_setstacksize(&attr,2*1024*1024);if(!rc)rc=pthread_create(&worker,&attr,work,nullptr);pthread_attr_destroy(&attr);}
     started=!rc;
     if(rc){
-        if(avatar_check_running){avatar_check_running=false;avatar_next_check=Clock::now()+std::chrono::seconds(5);}
         if(avatar_fetch_running){avatar_fetch_running=false;}
         if(media_index_running){media_index_reply="{}";media_index_ready=true;media_index_running=false;}
         if(page_running){page_reply="{}";page_ready=true;page_running=false;}
@@ -732,7 +746,7 @@ void trofy_artwork_tick(){
         requests.clear();batch_is_warming=false;
     }
 }
-void trofy_stop_artwork(){library.clear();ready_photos.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();avatar_check_pending=avatar_check_running=avatar_fetch_pending=avatar_fetch_running=false;avatar_rev_reply.clear();avatar_fetch_image={};}
+void trofy_stop_artwork(){library.clear();ready_photos.clear();canceled=true;if(started){pthread_join(worker,nullptr);started=false;}replies.clear();requests.clear();batch_is_warming=false;page_pending=page_running=page_ready=page_cancel_requested=false;page_reply.clear();media_index_pending=media_index_running=media_index_ready=false;media_index_reply.clear();avatar_fetch_pending=avatar_fetch_running=false;avatar_fetch_image={};}
 void trofy_release_artwork(){library.clear();ready_photos.clear();unload_card_backdrop();if(!avatar_source.empty()){er_image_unload(avatar_source.c_str());avatar_source.clear();}avatar_rev.clear();avatar_pending_rev.clear();avatar_image={};avatar_w=avatar_h=0;for(auto& entry:assets)if(!entry.second.source.empty())er_image_unload(entry.second.source.c_str());assets.clear();leases.clear();failure_history.clear();peak_pixels=0;}
 const trofy::OriginalImage* trofy_active_photo(const std::string& key){
     auto it=assets.find("photo:"+key);
@@ -784,7 +798,7 @@ void trofy_install_artwork_api(JSContext* ctx,JSValueConst global){
     JS_SetPropertyStr(ctx,api,"peek",JS_NewCFunction(ctx,peek,"peek",2));
     JS_SetPropertyStr(ctx,api,"hasCover",JS_NewCFunction(ctx,has_cover,"hasCover",1));
     JS_SetPropertyStr(ctx,api,"avatar",JS_NewCFunction(ctx,get_avatar,"avatar",0));
-    JS_SetPropertyStr(ctx,api,"refreshAvatar",JS_NewCFunction(ctx,refresh_avatar,"refreshAvatar",0));
+    JS_SetPropertyStr(ctx,api,"mediaPriority",JS_NewCFunction(ctx,media_priority,"mediaPriority",2));
     JS_SetPropertyStr(ctx,api,"warmCovers",JS_NewCFunction(ctx,warm_covers,"warmCovers",1));
     JS_SetPropertyStr(ctx,api,"prefetch",JS_NewCFunction(ctx,prefetch,"prefetch",2));
     JS_SetPropertyStr(ctx,api,"cancelPrefetch",JS_NewCFunction(ctx,cancel_prefetch,"cancelPrefetch",1));

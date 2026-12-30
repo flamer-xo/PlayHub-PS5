@@ -21,7 +21,7 @@ import {
   type LibraryFilter,
   type LibrarySort,
 } from "./ui-config";
-import { computeLibraryWindow, resolveLibraryMove } from "./library-layout-math";
+import { computeLibraryWindow, libraryIndex, resolveLibraryMove } from "./library-layout-math";
 import { LibraryShowcaseLayout } from "./library-layouts";
 import type {ScreenProps} from "./screens";
 import {useCollectionPage} from "./collection-pages";
@@ -48,7 +48,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  const {focus,focusedKey}=useFocus();
  const {preferences,update}=useExperience();
  const cfg=getUiLayout(preferences.uiLayout);
- const libLayoutId=preferences.libraryLayout;
+ const libLayoutId=getLibraryLayout(preferences.libraryLayout).id;
  const useShowcase=libLayoutId!=="classic_grid";
  const libCfg=getLibraryLayout(libLayoutId);
  const playFmt=preferences.playtimeFormat;
@@ -97,14 +97,14 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
   }else if(sortMode==="highest_pct"){
    copy.sort((a,b)=>percent(b)-percent(a)||b.earned-a.earned);
   }else if(sortMode==="alpha"){
-   copy.sort((a,b)=>a.title.localeCompare(b.title));
+   copy.sort((a,b)=>(a.title??"").localeCompare(b.title??""));
   }
   return copy;
  },[s.games,query,libFilter,sortMode,platinum]);
 
- const pos=Math.max(0,Math.min(index,list.length-1)),current=list[pos];
+ const pos=libraryIndex(index,list.length),current=list[pos];
  const detail=useCollectionPage("game",current?.id??"","",s.mode==="live"&&(!current?.custom||current.hasTrophies===true)&&current?.detailLoaded===false);
- const found=detail.value?.games.find(g=>g.id===current?.id);
+ const found=detail.value?.games?.find(g=>g.id===current?.id);
  const selected=current&&found?{...current,...found,minutes:current.minutes,timeKnown:current.timeKnown,lastPlayed:current.lastPlayed}:current;
  useOriginalArtState("background",selected?.id??"",holdProgress!==null&&!photo&&!actions&&(!selected?.custom||selected.hasBackground!==false));
 
@@ -127,7 +127,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  const focusCover=useRef(true);
  const feedbackSelection=useRef(selected?.id);
  function select(next:number){
-  const n=Math.max(0,Math.min(next,list.length-1)),g=list[n];
+  const n=libraryIndex(next,list.length),g=list[n];
   if(g&&feedbackSelection.current!==g.id){
    if(feedbackSelection.current){playTone(preferences.sound);pulsePad(preferences.haptic);}
    feedbackSelection.current=g.id;
@@ -136,6 +136,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
  }
  useEffect(()=>{feedbackSelection.current=selected?.id;},[selected?.id]);
  useLayoutEffect(()=>{
+  if(index!==pos)setIndex(pos);
   if(!focusCover.current||actions||photo)return;
   if(selected){
    if(focus(`library-cover-${pos}`))focusCover.current=false;
@@ -143,14 +144,14 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
    const fallback=query?"library-clear-search":`library-${libFilter}`;
    if(focus(fallback)||focus("nav-games"))focusCover.current=false;
   }
- },[pos,selected?.id,actions,photo,query,libFilter,cfg.id,focus]);
+ },[pos,index,selected?.id,actions,photo,query,libFilter,cfg.id,libLayoutId,focus]);
  useEffect(()=>{
+  const peek=list.slice(start+visible.length,start+visible.length+6).map(item=>item.id);
   const timer=setTimeout(()=>{
-   const peek=list.slice(start+visible.length,start+visible.length+6);
-   for(const item of peek)prefetchArtwork("cover",item.id);
+   for(const id of peek)prefetchArtwork("cover",id);
   },120);
   return()=>clearTimeout(timer);
- },[start,visible.length,list.length,query,libFilter,sortMode]);
+ },[start,visible.length,list]);
  useEffect(()=>{
   if(photo||!selected||(selected.custom&&selected.hasBackground===false))return;
   const timer=setTimeout(()=>prefetchArtwork("background",selected.id),400);
@@ -275,7 +276,7 @@ export function LibraryCarousel({p,s,go,open,openTrophies,homeArt: _homeArt,inde
    if(a==="left"){if(pos%cols>0)move(pos-1);return true;}
    if(a==="down"){if(Math.floor(pos/cols)<Math.floor((list.length-1)/cols))move(Math.min(pos+cols,list.length-1));return true;}
    if(a==="up"){if(pos>=cols)move(pos-cols);else focus(`library-${libFilter}`);return true;}
-  }else if(a==="down"&&focusedKey?.startsWith("library-")){
+  }else if(list.length&&a==="down"&&focusedKey?.startsWith("library-")){
    focusCover.current=true;
    focus(`library-cover-${pos}`);
    return true;

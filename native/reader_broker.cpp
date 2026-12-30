@@ -1,5 +1,6 @@
 // GPL-3.0-or-later. Fixed-loopback client; bounded foreground requests only.
 #include "reader_broker.hpp"
+#include "reader_socket.hpp"
 #include "reader_protocol.hpp"
 #include "system_language.hpp"
 #include <chrono>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cerrno>
+#include <charconv>
 #include <mutex>
 #include <thread>
 extern "C" {
@@ -25,66 +27,163 @@ namespace trofy {
 namespace {
 using Clock=std::chrono::steady_clock;
 std::mutex broker_mutex;
-struct Network {
-    int initialized=sceNetInit(),pool=sceNetPoolCreate("trofy-local-reader",65536,0),socket=-1;
-    ~Network(){if(socket>=0)sceNetSocketClose(socket);if(pool>=0)sceNetPoolDestroy(pool);if(initialized==0)sceNetTerm();}
-};
+// sceNetInit/Term are process-wide. A short artwork request must never tear
+// down networking underneath a playing clip or the web notification stream.
+std::mutex network_mutex,web_mutex;
+unsigned clients=0,web_profile=0;
+bool owns_network=false;
+ReaderSocket web;
+constexpr int no_signal=0x20000; // FreeBSD MSG_NOSIGNAL
+int net_error(){
+    auto e=static_cast<unsigned>(*sceNetErrnoLoc());
+    return static_cast<int>((e&0xffffff00u)==0x80410100u?e&255:e);
+}
+bool transient(int e){return e==54||e==ECONNRESET||e==EPIPE||e==35||e==EAGAIN;}
 struct Address {std::uint8_t length,family;std::uint16_t port;std::uint32_t ip;std::uint16_t vport;std::uint8_t zero[6];};
 std::string failure(const char* code){return std::string("{\"mode\":\"unavailable\",\"games\":[],\"trophies\":[],\"memories\":[],\"diagnostics\":[\"")+code+"\"]}";}
+}
+void ReaderSocket::close(){
+    if(fd>=0){sceNetSocketClose(fd);fd=-1;}
+    if(pool>=0){
+        std::lock_guard<std::mutex> lock(network_mutex);
+        sceNetPoolDestroy(pool);pool=-1;
+        if(!--clients&&owns_network)sceNetTerm();
+    }
+}
+bool ReaderSocket::transfer(void* data,std::size_t size,bool sending,const std::atomic<bool>& cancel,Clock::time_point until){
+    auto p=static_cast<unsigned char*>(data);
+    while(size){
+        if(cancel||Clock::now()>=until){error=cancel?ECANCELED:ETIMEDOUT;return false;}
+        auto chunk=std::min<std::size_t>(size,32768);
+        int n=sending?sceNetSend(fd,p,chunk,no_signal):sceNetRecv(fd,p,chunk,0);
+        if(n<0){
+            error=net_error();
+            if(error==EINTR||(!sending&&(error==EAGAIN||error==35||error==ETIMEDOUT||error==60)))continue;
+            return false;
+        }
+        if(!n||static_cast<std::size_t>(n)>chunk){error=n?EIO:ECONNRESET;return false;}
+        p+=n;size-=n;
+    }
+    error=0;return true;
+}
+bool ReaderSocket::start(const std::atomic<bool>& cancel,Clock::time_point until,
+                         std::unique_lock<std::mutex>& gate,std::string& stage){
+    error=0;
+    if(trofy_reader_elf_size<64||trofy_reader_elf_size>6*1024*1024){stage="LOADER:PAYLOAD_SIZE";return false;}
+    auto alive=[&]{return !cancel&&Clock::now()<until;};
+    gate=std::unique_lock<std::mutex>(broker_mutex,std::defer_lock);
+    stage="LOADER:BUSY";
+    while(!gate.try_lock()){
+        if(!alive())return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    for(unsigned attempt=0;attempt<4&&alive();++attempt){
+        if(attempt){
+            close();
+            for(unsigned i=0;i<(5u<<(attempt-1))&&alive();++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            if(!alive())break;
+        }
+        {
+            std::lock_guard<std::mutex> lock(network_mutex);
+            if(!clients)owns_network=sceNetInit()==0;
+            pool=sceNetPoolCreate("trofy-local-reader",65536,0);
+            if(pool<0){if(!clients&&owns_network)sceNetTerm();stage="LOADER:NETWORK_INIT";return false;}
+            ++clients;
+        }
+        fd=sceNetSocket("trofy-loopback",2,1,6);
+        if(fd<0){stage="LOADER:SOCKET";error=net_error();return false;}
+        int yes=1;
+        (void)sceNetSetsockopt(fd,0xffff,0x0800,&yes,sizeof yes); // SO_NOSIGPIPE
+        for(int option:{0x1105,0x1106,0x1109}){
+            int value=option==0x1109?300000:100000;
+            if(sceNetSetsockopt(fd,0xffff,option,&value,sizeof value)<0){stage="LOADER:TIMEOUT_OPTION";error=net_error();return false;}
+        }
+        Address address{16,2,0x3d23,0x0100007f,0,{}};
+        if(sceNetConnect(fd,&address,sizeof address)<0){stage="LOADER:CONNECT";error=net_error();}
+        else if(!transfer(const_cast<unsigned char*>(trofy_reader_elf),trofy_reader_elf_size,true,cancel,until))stage="LOADER:SEND_ELF";
+        else{
+            char ready[4];
+            if(transfer(ready,sizeof ready,false,cancel,until)){
+                if(!std::memcmp(ready,reader_ready,4))return true;
+                char code[64];std::snprintf(code,sizeof code,"LOADER:UNSUPPORTED_PROTOCOL:RX_%02X%02X%02X%02X",
+                    static_cast<unsigned char>(ready[0]),static_cast<unsigned char>(ready[1]),
+                    static_cast<unsigned char>(ready[2]),static_cast<unsigned char>(ready[3]));
+                stage=code;return false;
+            }
+            stage="LOADER:NOT_READY";
+        }
+        // Never replay a request after the peer could have acted on it.
+        if(!transient(error))break;
+    }
+    close();return false;
+}
+// TFW1 is a separate process. Keep its inherited, profile-bound socket for
+// change notifications and private Range reads. No additional listener.
+void close_web_session(){
+    std::lock_guard<std::mutex> lock(web_mutex);
+    web.close();
+}
+void receive_web_events(){
+    std::unique_lock<std::mutex> lock(web_mutex,std::try_to_lock);
+    if(!lock||web.fd<0)return;
+    char event;
+    int n=sceNetRecv(web.fd,&event,1,0x80); // MSG_DONTWAIT
+    if(n==1&&(event=='A'||event=='D'))avatar_change=event=='A'?1:-1;
+    else if(n==0)web.close();
+}
+bool web_range(unsigned profile,const std::string& key,const std::atomic<bool>& cancel,
+               std::uint64_t first,std::uint64_t last,std::uint64_t& total,int& status,std::string& body){
+    if(!valid_video_stream_key(key.data(),key.size())||last<first||last-first>=256*1024)return false;
+    std::unique_lock<std::mutex> lock(web_mutex,std::defer_lock);
+    const auto until=Clock::now()+std::chrono::seconds(3);
+    while(!lock.try_lock()){
+        if(cancel||Clock::now()>=until)return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if(web.fd<0||profile!=web_profile||cancel)return false;
+    auto query="GET /clip HTTP/1.1\r\nHost: localhost\r\nX-Clip: "+key+"\r\nRange: bytes="+
+        std::to_string(first)+"-"+std::to_string(last)+"\r\n\r\n";
+    auto fail=[](){web.close();return false;};
+    // Drain a single bounded reply even on cancellation. Leaving a partial
+    // response would desynchronize the Web helper's notification channel.
+    static const std::atomic<bool> drain{false};
+    if(!web.transfer(query.data(),query.size(),true,drain,until))return fail();
+    std::string header;
+    while(header.size()<256&&!header.ends_with("\r\n\r\n")){
+        char ch;
+        if(!web.transfer(&ch,1,false,drain,until))return fail();
+        if(header.empty()&&(ch=='A'||ch=='D')){avatar_change=ch=='A'?1:-1;continue;}
+        header+=ch;
+    }
+    if(!header.starts_with("HTTP/1.1 206 ")){
+        if(header=="HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"){status=404;return false;}
+        return fail();
+    }
+    std::string_view tail(header);
+    auto field=[&](std::string_view prefix,std::uint64_t& value){
+        if(!tail.starts_with(prefix))return false;
+        tail.remove_prefix(prefix.size());
+        auto parsed=std::from_chars(tail.data(),tail.data()+tail.size(),value);
+        if(parsed.ec!=std::errc{})return false;
+        tail.remove_prefix(parsed.ptr-tail.data());return true;
+    };
+    std::uint64_t start=0,end=0,size=0,length=0;
+    if(!field("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ",start)||!field("-",end)||
+       !field("/",size)||!field("\r\nContent-Length: ",length)||tail!="\r\n\r\n"||
+       start!=first||end>last||end<first||end>=size||length!=end-first+1||size>INT64_MAX)return fail();
+    body.resize(length);
+    if(!web.transfer(body.data(),length,false,drain,until))return fail();
+    status=206;total=size;return !cancel;
 }
 std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int budget_ms,const PageRequest& page) {
     auto deadline=Clock::now()+std::chrono::milliseconds(std::min(budget_ms,3000));
     auto alive=[&]{return !cancel.load()&&Clock::now()<deadline;};
     if(!alive()||budget_ms<500)return failure("LOADER:DEADLINE");
-    if(trofy_reader_elf_size<64||trofy_reader_elf_size>6*1024*1024)return failure("LOADER:PAYLOAD_SIZE");
-    std::unique_lock<std::mutex> gate(broker_mutex,std::defer_lock);
-    while(!gate.try_lock()){if(!alive())return failure("LOADER:BUSY");std::this_thread::sleep_for(std::chrono::milliseconds(5));}
-    if(!alive())return failure("LOADER:DEADLINE");
-    Network net;if(net.pool<0)return failure("LOADER:NETWORK_INIT");
-    net.socket=sceNetSocket("trofy-loopback",2,1,6);if(net.socket<0)return failure("LOADER:SOCKET");
-    int timeout=100000,connect=300000;
-    for(int option:{0x1105,0x1106,0x1109}){
-        int value=option==0x1109?connect:timeout;
-        if(sceNetSetsockopt(net.socket,0xffff,option,&value,sizeof value)<0)return failure("LOADER:TIMEOUT_OPTION");
-    }
-    // Fixed 127.0.0.1:9021; no configurable destinations or external network.
-    Address address{16,2,0x3d23,0x0100007f,0,{}};
-    if(sceNetConnect(net.socket,&address,sizeof address)<0)return failure("LOADER:CONNECT");
-    auto transfer=[&](void* data,std::size_t size,bool send){
-        auto p=static_cast<unsigned char*>(data);
-        while(size&&alive()){
-            int n=send?sceNetSend(net.socket,p,std::min<std::size_t>(size,32768),0):sceNetRecv(net.socket,p,std::min<std::size_t>(size,32768),0);
-            if(n<=0||static_cast<std::size_t>(n)>size)return false;
-            p+=n;size-=n;
-        }return !size;
-    };
-    if(!transfer(const_cast<unsigned char*>(trofy_reader_elf),trofy_reader_elf_size,true))return failure("LOADER:SEND_ELF");
-    // The trusted loader may need time to create the child. All waits still
-    // stop at the launch deadline; EAGAIN is handled only on receives.
-    auto receive=[&](void* bytes,std::size_t count){
-        auto p=static_cast<unsigned char*>(bytes);
-        while(count&&alive()){
-            int n=sceNetRecv(net.socket,p,std::min<std::size_t>(count,32768),0);
-            if(n==0)return false;
-            if(n<0){auto error=static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                if(error==EAGAIN||error==ETIMEDOUT||error==0x80410123u||error==0x8041013cu)continue;
-                return false;}
-            if(static_cast<std::size_t>(n)>count)return false;
-            p+=n;count-=n;
-        }return !count;
-    };
-    // Wait until the SDK and user service have initialized, then budget the
-    // query from the actual remaining time, not from before process startup.
-    char ready[4];
-    if(!receive(ready,sizeof ready))return failure("LOADER:NOT_READY");
-    if(std::memcmp(ready,reader_ready,4)){
-        // Four bounded hexadecimal bytes distinguish loader output/startup
-        // errors without exposing arbitrary text or accepting a wrong peer.
-        char code[64];std::snprintf(code,sizeof code,"LOADER:UNSUPPORTED_PROTOCOL:RX_%02X%02X%02X%02X",
-            static_cast<unsigned char>(ready[0]),static_cast<unsigned char>(ready[1]),
-            static_cast<unsigned char>(ready[2]),static_cast<unsigned char>(ready[3]));
-        return failure(code);
-    }
+    std::unique_lock<std::mutex> gate;
+    ReaderSocket net;std::string stage;
+    if(!net.start(cancel,deadline,gate,stage))return failure(stage.c_str());
+    auto transfer=[&](void* data,std::size_t size,bool send){return net.transfer(data,size,send,cancel,deadline);};
+    auto receive=[&](void* data,std::size_t size){return transfer(data,size,false);};
     auto nonce=static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());if(!nonce)nonce=1;
     int remaining=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count());
     if(remaining<400)return failure("LOADER:DEADLINE");
@@ -93,8 +192,9 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
     PageWireRequest query{};
     const bool preferences=page.kind=="preferences";
     const bool playtime=page.kind=="playtime";
-    const bool web=page.kind=="web"||page.kind=="web-entropy";
-    if(web){
+    const bool web_request=page.kind=="web"||page.kind=="web-entropy";
+    if(page.kind=="startup")std::memcpy(request.magic,"TFQ3",4);
+    else if(web_request){
         if(!page.game.empty()||!page.cursor.empty())return failure("WEB:INVALID");
         std::memcpy(request.magic,page.kind=="web"?"TFW1":"TFW2",4);request.amount=1;
     }else if(preferences){
@@ -108,11 +208,6 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
         query.budget_ms=request.amount;query.kind=4;
         std::memcpy(query.game,"ALLGAMES0",10);query.cursor[0]='\0';
         std::memcpy(request.magic,"TFD3",4);request.amount=sizeof query;
-    }else if(page.kind=="avatar-rev"){
-        if(!page.game.empty()||!page.cursor.empty())return failure("PAGE:INVALID");
-        query.budget_ms=request.amount;query.kind=5;
-        std::memcpy(query.game,"AVATARREV",10);query.cursor[0]='\0';
-        std::memcpy(request.magic,"TFD3",4);request.amount=sizeof query;
     }else if(!page.game.empty()){
         if(page.game.size()!=9||page.cursor.size()>100||(page.kind!="game"&&page.kind!="media"&&!(page.kind.size()==11&&page.kind.substr(0,7)=="trophy:"&&page.kind.find_first_not_of("0123456789",7)==std::string::npos)))return failure("PAGE:INVALID");
         query.budget_ms=request.amount;query.kind=page.kind=="media"?2:page.kind=="game"?1:3;
@@ -121,14 +216,40 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
         std::memcpy(query.game,page.game.c_str(),10);std::memcpy(query.cursor,cursor.c_str(),cursor.size()+1);
         std::memcpy(request.magic,"TFD3",4);request.amount=sizeof query;
     }
-    if(!transfer(&request,sizeof request,true)||((preferences||playtime)&&!transfer(const_cast<char*>(page.cursor.data()),page.cursor.size(),true))||((!page.game.empty()||page.kind=="media-index"||page.kind=="avatar-rev")&&!transfer(&query,sizeof query,true)))return failure("LOADER:SEND_REQUEST");
+    if(!transfer(&request,sizeof request,true)||((preferences||playtime)&&!transfer(const_cast<char*>(page.cursor.data()),page.cursor.size(),true))||((!page.game.empty()||page.kind=="media-index")&&!transfer(&query,sizeof query,true)))return failure("LOADER:SEND_REQUEST");
     ReaderFrame response{};
     if(!receive(&response,sizeof response))return failure("LOADER:REPLY");
-    if(!reader_frame(response,"TFR2",profile,nonce,web?128:reader_max_bytes))return failure("LOADER:INVALID_FRAME");
+    std::string cached;
+    if(page.kind=="startup"&&reader_frame(response,"TFC3",profile,nonce,reader_max_bytes)){
+        cached.resize(response.amount);
+        if(!receive(cached.data(),cached.size()))return failure("LOADER:SHORT_CACHE");
+        if(!receive(&response,sizeof response))return cached;
+    }
+    if(page.kind=="startup"&&reader_frame(response,"TFI3",profile,nonce,512*512*4+sizeof(ArtWireImage))){
+        ArtWireImage info{};
+        if(!receive(&info,sizeof info)||info.status||info.index||!info.width||!info.height||
+           std::uint64_t(info.width)*info.height>512*512||response.amount!=sizeof info+info.width*info.height*4)
+            return cached.empty()?failure("LOADER:INVALID_AVATAR"):cached;
+        OriginalImage image;
+        image.width=info.width;image.height=info.height;image.argb.resize(info.width*info.height);
+        if(!receive(image.argb.data(),image.argb.size()*4))return cached.empty()?failure("LOADER:SHORT_AVATAR"):cached;
+        {
+            std::lock_guard<std::mutex> lock(avatar_mutex);
+            startup_avatar=std::move(image);avatar_profile=profile;avatar_change=2;
+        }
+        if(!receive(&response,sizeof response))return cached.empty()?failure("LOADER:REPLY"):cached;
+    }
+    if(!reader_frame(response,"TFR2",profile,nonce,web_request?128:reader_max_bytes))
+        return cached.empty()?failure("LOADER:INVALID_FRAME"):cached;
     std::string result(response.amount,'\0');
-    timeout=100000;
-    if(sceNetSetsockopt(net.socket,0xffff,0x1106,&timeout,sizeof timeout)<0)return failure("LOADER:TIMEOUT_OPTION");
-    return receive(result.data(),result.size())?result:failure("LOADER:SHORT_RESULT");
+    if(!receive(result.data(),result.size()))return cached.empty()?failure("LOADER:SHORT_RESULT"):cached;
+    if(page.kind=="web"){
+        std::lock_guard<std::mutex> lock(web_mutex);
+        if(web.fd>=0&&web_profile==profile)return result;
+        web.close();web_profile=profile;
+        std::swap(net.fd,web.fd);std::swap(net.pool,web.pool);
+    }
+    return result;
 }
 std::vector<ArtReply> read_original_batch(unsigned profile,std::atomic<bool>& cancel,int budget_ms,
                                          const std::vector<ArtRequest>& requests,std::size_t pixel_budget){
@@ -143,34 +264,13 @@ std::vector<ArtReply> read_original_batch(unsigned profile,std::atomic<bool>& ca
         out.kind=request.kind=="cover"?1:request.kind=="background"?2:request.kind=="trophy"?3
             :request.kind=="mediaThumb"?4:request.kind=="photo"?5:request.kind=="avatar"?6:0;
         if(!out.kind||request.key.empty()||request.key.size()>=sizeof out.key
-           ||request.key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")!=std::string::npos)return results;
+           ||!valid_art_key(request.kind,request.key))return results;
         std::memcpy(out.key,request.key.data(),request.key.size());
     }
-    std::unique_lock<std::mutex> gate(broker_mutex,std::defer_lock);
-    while(!gate.try_lock()){if(!alive())return results;std::this_thread::sleep_for(std::chrono::milliseconds(5));}
-    if(!alive())return results;
-    Network net;if(net.pool<0)return results;
-    net.socket=sceNetSocket("trofy-art-reader",2,1,6);if(net.socket<0)return results;
-    for(int option:{0x1105,0x1106,0x1109}){
-        int timeout=option==0x1109?300000:100000;
-        if(sceNetSetsockopt(net.socket,0xffff,option,&timeout,sizeof timeout)<0)return results;
-    }
-    Address address{16,2,0x3d23,0x0100007f,0,{}};
-    if(sceNetConnect(net.socket,&address,sizeof address)<0)return results;
-    auto transfer=[&](void* bytes,std::size_t count,bool send){
-        auto p=static_cast<unsigned char*>(bytes);
-        while(count&&alive()){
-            int n=send?sceNetSend(net.socket,p,std::min<std::size_t>(count,32768),0)
-                      :sceNetRecv(net.socket,p,std::min<std::size_t>(count,32768),0);
-            if(n==0)return false;
-            if(n<0){auto error=static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                if(!send&&(error==EAGAIN||error==ETIMEDOUT||error==0x80410123u||error==0x8041013cu))continue;
-                return false;}
-            if(static_cast<std::size_t>(n)>count)return false;p+=n;count-=n;
-        }return !count;
-    };
-    if(!transfer(const_cast<unsigned char*>(trofy_reader_elf),trofy_reader_elf_size,true))return results;
-    char ready[4];if(!transfer(ready,4,false)||std::memcmp(ready,reader_ready,4))return results;
+    std::unique_lock<std::mutex> gate;
+    ReaderSocket net;std::string stage;
+    if(!net.start(cancel,deadline,gate,stage))return results;
+    auto transfer=[&](void* data,std::size_t size,bool send){return net.transfer(data,size,send,cancel,deadline);};
     int remaining=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count());
     if(remaining<400)return results;
     batch.budget_ms=std::min(4000,remaining-200);

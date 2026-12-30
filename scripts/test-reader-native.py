@@ -1,6 +1,6 @@
 """Compile and test the one-shot reader on Linux, never on the console."""
 from pathlib import Path
-import hashlib, shutil
+import hashlib, shutil, os
 import tempfile
 import subprocess
 import sys
@@ -24,9 +24,10 @@ run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/p
 run([out/"photo-blup-host"])
 run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/feedback_pulse.cpp","-o",out/"feedback-pulse-host"])
 run([out/"feedback-pulse-host"])
-if shutil.which("ffmpeg") and (Path("/usr/include/x86_64-linux-gnu/libavformat/avformat.h").exists() or Path("/usr/include/libavformat/avformat.h").exists()):
+if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/usr/include/x86_64-linux-gnu/libavformat/avformat.h").exists() or Path("/usr/include/libavformat/avformat.h").exists()):
     run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror","-DTROFY_HAVE_FFMPEG=1",
-         root/"tests/video_player_e2e.cpp","-lavformat","-lavcodec","-lswresample","-lswscale","-lavutil","-lpthread","-lm",
+         *(["-I",os.environ["FFMPEG_INCLUDE_DIR"]] if os.environ.get("FFMPEG_INCLUDE_DIR") else []),
+         root/"native/reader_broker.cpp",root/"tests/video_player_e2e.cpp","-lavformat","-lavcodec","-lswresample","-lswscale","-lavutil","-lpthread","-lm",
          "-o",out/"video-player-e2e-host"])
     with tempfile.TemporaryDirectory() as vdir:
         vroot=Path(vdir)
@@ -44,7 +45,10 @@ if shutil.which("ffmpeg") and (Path("/usr/include/x86_64-linux-gnu/libavformat/a
         run([*ff_base,"-c:v","libvpx-vp9","-profile:v","2","-pix_fmt","yuv420p10le",
              "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc",
              "-b:v","400k","-deadline","realtime","-cpu-used","8",
-             "-c:a","libopus","-b:a","64k",vroot/vp9_10_key])
+             "-c:a","libopus","-b:a","64k",vroot/"pq-source.webm"])
+        # Some libvpx builds discard transfer metadata while encoding. Set it on the WebM track.
+        run(["ffmpeg","-hide_banner","-loglevel","error","-y","-i",vroot/"pq-source.webm","-c","copy",
+             "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc",vroot/vp9_10_key])
         run([*ff_base,"-c:v","libx264","-pix_fmt","yuv420p","-preset","ultrafast","-tune","zerolatency",
              "-c:a","aac","-b:a","64k","-movflags","+faststart",vroot/h264_key])
         run([*ff_base,"-c:v","libx265","-pix_fmt","yuv420p","-preset","ultrafast","-x265-params","log-level=error",

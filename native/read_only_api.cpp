@@ -11,6 +11,7 @@
 #include <cstring>
 #ifdef TROFY_LOCAL_READER
 #include "reader_broker.hpp"
+#include "reader_socket.hpp"
 #include <algorithm>
 #include <array>
 #include <mutex>
@@ -74,16 +75,20 @@ JSValue start_web(JSContext*,JSValueConst,int,JSValueConst*) {
 JSValue web_status(JSContext* ctx,JSValueConst,int,JSValueConst*) {
     std::lock_guard<std::mutex> lock(web_mutex);return JS_NewString(ctx,web_result.c_str());
 }
+JSValue prepare_web_credentials(JSContext*,JSValueConst,int,JSValueConst*) {
+    bool needed;
+    {std::lock_guard<std::mutex> lock(web_mutex);needed=web_pending_ticket.empty();}
+    if(needed)queue_web_job(true);
+    return JS_UNDEFINED;
+}
 JSValue web_ticket(JSContext* ctx,JSValueConst,int,JSValueConst*) {
     std::string value;
     {std::lock_guard<std::mutex> lock(web_mutex);value.swap(web_pending_ticket);}
-    if(value.empty())queue_web_job(true);
     return JS_NewString(ctx,value.c_str());
 }
 JSValue web_pin(JSContext* ctx,JSValueConst,int,JSValueConst*) {
     std::string value;
     {std::lock_guard<std::mutex> lock(web_mutex);value=web_pending_pin;}
-    if(value.empty())queue_web_job(true);
     return JS_NewString(ctx,value.c_str());
 }
 JSValue web_qr_image(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv) {
@@ -258,6 +263,7 @@ void ps5_react_install_host_api(JSContext* ctx) {
     JSValue web=JS_NewObject(ctx);
     JS_SetPropertyStr(ctx,web,"start",JS_NewCFunction(ctx,start_web,"start",0));
     JS_SetPropertyStr(ctx,web,"status",JS_NewCFunction(ctx,web_status,"status",0));
+    JS_SetPropertyStr(ctx,web,"prepare",JS_NewCFunction(ctx,prepare_web_credentials,"prepare",0));
     JS_SetPropertyStr(ctx,web,"ticket",JS_NewCFunction(ctx,web_ticket,"ticket",0));
     JS_SetPropertyStr(ctx,web,"pin",JS_NewCFunction(ctx,web_pin,"pin",0));
     JS_SetPropertyStr(ctx,web,"qrImage",JS_NewCFunction(ctx,web_qr_image,"qrImage",2));
@@ -275,12 +281,16 @@ void ps5_react_install_host_api(JSContext* ctx) {
 void trofy_stop_web_launch() {
 #ifdef TROFY_LOCAL_READER
     web_cancel=true;if(web_joinable){pthread_join(web_worker,nullptr);web_joinable=false;}
+    trofy::close_web_session();
     playtime_cancel=true;if(playtime_joinable){pthread_join(playtime_worker,nullptr);playtime_joinable=false;}
 #endif
 }
 bool ps5_react_exit_requested() { return exit_requested; }
 void ps5_react_set_gamepad(const GamepadState& value) { state = value; }
 bool ps5_react_frame(JSContext* ctx, double elapsed_ms) {
+#ifdef TROFY_LOCAL_READER
+    trofy::receive_web_events();
+#endif
     static double profile_elapsed=0;profile_elapsed+=elapsed_ms;
     if(startup_user!=-1&&profile_elapsed>=500){
         profile_elapsed=0;int current=-1;
@@ -289,6 +299,18 @@ bool ps5_react_frame(JSContext* ctx, double elapsed_ms) {
         }
     }
     JSValue global = JS_GetGlobalObject(ctx);
+#ifdef TROFY_LOCAL_READER
+    if(trofy::avatar_updated){
+        trofy::avatar_updated=false;
+        JSValue notify=JS_GetPropertyStr(ctx,global,"__trofyAvatarUpdated");
+        if(JS_IsFunction(ctx,notify)){
+            auto result=JS_Call(ctx,notify,global,0,nullptr);
+            if(JS_IsException(result))JS_FreeValue(ctx,JS_GetException(ctx));
+            JS_FreeValue(ctx,result);
+        }
+        JS_FreeValue(ctx,notify);
+    }
+#endif
     JSValue fn = JS_GetPropertyStr(ctx, global, "__ps5ReactFrame");
     bool ok = true;
     if (JS_IsFunction(ctx, fn)) {

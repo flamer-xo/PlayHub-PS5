@@ -1,6 +1,7 @@
 // Host-only transport faults; never linked into the PS5 package.
 #include "../native/reader_broker.hpp"
 #include "../native/reader_protocol.hpp"
+#include "../native/reader_socket.hpp"
 #include "../native/system_language.hpp"
 #include <algorithm>
 #include <cassert>
@@ -23,20 +24,32 @@ int* sceNetErrnoLoc(){return &error;}
 int sceNetConnect(int,const void* address,unsigned size){
     const auto p=static_cast<const unsigned char*>(address);
     assert(size==16&&p[0]==16&&p[1]==2&&p[2]==0x23&&p[3]==0x3d&&p[4]==127&&p[5]==0&&p[6]==0&&p[7]==1);
-    return mode==1?-1:0;
+    if(mode==1){error=ECONNREFUSED;return -1;}
+    error=EAGAIN;return 0;
 }
 int sceNetSend(int,const void* data,size_t size,int){
+    if(mode==16&&size==64){error=54;return -1;}
     if(size==64){reply=mode==7?"NOPE":"TFY3";offset=0;}
     if(size==24){auto request=*static_cast<const trofy::ReaderFrame*>(data);
         assert(request.reserved==trofy::language_tag(trofy::reader_language_id.load()));
         if(mode>=8&&mode<14){assert(!memcmp(request.magic,"TFA3",4));art_request=request;reply.clear();offset=0;return size;}
-        assert(!memcmp(request.magic,mode==14?"TFS4":"TFQ2",4));
+        assert(!memcmp(request.magic,mode==14?"TFS4":(mode==15||mode==17)?"TFQ3":"TFQ2",4));
         if(mode==6)assert(request.amount<=550&&request.amount>0);
         std::string json="{\"mode\":\"unavailable\",\"games\":[],\"trophies\":[],\"memories\":[]}";
         if(mode==14)json="{\"stored\":true}";
         trofy::ReaderFrame frame{{'T','F','R','2'},request.profile,request.nonce,static_cast<unsigned>(json.size()),0};
+        if(mode==15){
+            json=R"({"mode":"live","games":[{"id":"PPSA00001"}],"fromCache":true})";
+            std::memcpy(frame.magic,"TFC3",4);frame.amount=json.size();
+        }
         if(mode==2)frame.nonce++;if(mode==3)frame.amount=trofy::reader_max_bytes+1;
         reply.assign(reinterpret_cast<const char*>(&frame),sizeof frame);reply+=json;offset=0;
+        if(mode==17){
+            auto avatar=frame;std::memcpy(avatar.magic,"TFI3",4);avatar.amount=20;
+            const unsigned pixels[]={0,1,1,0,0xFF123456};
+            reply=std::string(reinterpret_cast<const char*>(&avatar),sizeof avatar)
+                +std::string(reinterpret_cast<const char*>(pixels),sizeof pixels)+reply;
+        }
         if(mode==4)reply.resize(30);
     }
     if(mode>=8&&mode<14&&size==16+sizeof(trofy::ArtWireRequest)){
@@ -87,5 +100,15 @@ int main(){
     assert(saved=="{\"stored\":true}");
     auto invalid=trofy::read_through_loader(1,stop,1000,{"","preferences",std::string(4097,'x')});
     assert(invalid.find("STORE:INVALID_REQUEST")!=std::string::npos);
+    mode=15;
+    auto cached=trofy::read_through_loader(1,stop,1000,{"","startup",""});
+    assert(cached.find("PPSA00001")!=cached.npos); // Peer closed after sending only the disk snapshot.
+    mode=16;
+    const int before=closed;
+    auto failed=trofy::read_through_loader(1,stop,1000);
+    assert(failed.find("LOADER:SEND_ELF")!=failed.npos&&closed-before==4&&closed==destroyed&&closed==terminated);
+    mode=17;
+    auto live=trofy::read_through_loader(1,stop,1000,{"","startup",""});
+    assert(live.find("games")!=live.npos&&trofy::avatar_change==2&&trofy::startup_avatar.argb.at(0)==0xFF123456);
     puts("PASS: loopback, fragmented replies, startup time budget, protocol/nonce/size rejection, cancellation and cleanup");
 }

@@ -298,7 +298,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
     if (!avio) { av_free(io_buf); return false; }
 
     AVFormatContext* fmt = avformat_alloc_context();
-    if (!fmt) { avio_context_free(&avio); return false; }
+    if (!fmt) { av_freep(&avio->buffer); avio_context_free(&avio); return false; }
     fmt->pb = avio;
     fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
 
@@ -351,7 +351,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
     if (pkt) av_packet_free(&pkt);
     if (vctx) avcodec_free_context(&vctx);
     if (fmt) avformat_close_input(&fmt);
-    if (avio) avio_context_free(&avio);
+    if (avio) { av_freep(&avio->buffer); avio_context_free(&avio); }
     return ok;
 }
 #endif
@@ -362,6 +362,7 @@ class NativeVideoPlayer {
     static constexpr std::size_t kAudioRingSamples = 48000 * 2 * 2; // 2 seconds stereo S16LE
 
     VideoStreamClient stream_;
+    std::string key_;
     CustomVideoIO custom_io_{};
     bool use_custom_io_ = false;
     unsigned profile_ = 0;
@@ -445,10 +446,18 @@ class NativeVideoPlayer {
     void release_audio() {}
 #endif
 
-    void set_error(const std::string& msg) {
+    void set_error(const std::string& msg, [[maybe_unused]] int code=0) {
         std::lock_guard<std::mutex> lock(mutex_);
         error_ = msg;
-        diag_.error = msg;
+#ifdef TROFY_LOCAL_READER
+        if(!msg.empty()&&!use_custom_io_){
+            auto start=key_.size()>42?key_.size()-42:0;
+            while(start<key_.size()&&(static_cast<unsigned char>(key_[start])&0xc0)==0x80)++start;
+            error_+=" errno="+std::to_string(stream_.last_error()?stream_.last_error():code)+" ELF="+std::to_string(trofy_reader_elf_size)
+                +" path="+key_.substr(start);
+        }
+#endif
+        diag_.error = error_;
     }
 
     void reset_diagnostics() {
@@ -608,7 +617,15 @@ class NativeVideoPlayer {
     }
 
     static void* decode_entry(void* arg) {
-        static_cast<NativeVideoPlayer*>(arg)->decode_loop();
+        auto& player=*static_cast<NativeVideoPlayer*>(arg);
+        std::string stage;
+        if(!player.use_custom_io_&&!player.stream_.open(player.profile_,player.key_,player.closing_,&stage)){
+            if(!player.closing_)player.set_error(stage);
+            player.running_=false;
+            return nullptr;
+        }
+        player.decode_loop();
+        player.stream_.close();
         return nullptr;
     }
 
@@ -631,7 +648,7 @@ class NativeVideoPlayer {
         if (!avio) { av_free(io_buf); set_error("AVIOContext init failed"); running_.store(false); return; }
 
         AVFormatContext* fmt = avformat_alloc_context();
-        if (!fmt) { avio_context_free(&avio); set_error("AVFormatContext alloc failed"); running_.store(false); return; }
+        if (!fmt) { av_freep(&avio->buffer); avio_context_free(&avio); set_error("AVFormatContext alloc failed"); running_.store(false); return; }
         fmt->pb = avio;
         fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
         fmt->interrupt_callback.opaque = this;
@@ -658,7 +675,7 @@ class NativeVideoPlayer {
             if (actx) avcodec_free_context(&actx);
             if (vctx) avcodec_free_context(&vctx);
             if (fmt) avformat_close_input(&fmt);
-            if (avio) avio_context_free(&avio);
+            if (avio) { av_freep(&avio->buffer); avio_context_free(&avio); }
         };
 
         if (!pkt || !vframe || !aframe) {
@@ -669,14 +686,14 @@ class NativeVideoPlayer {
         }
         int rc = avformat_open_input(&fmt, nullptr, nullptr, nullptr);
         if (rc < 0) {
-            if (!closing_.load()) set_error(ff_err_str("avformat_open_input", rc));
+            if (!closing_.load()) set_error(ff_err_str("avformat_open_input", rc), AVUNERROR(rc));
             cleanup();
             running_.store(false);
             return;
         }
         rc = avformat_find_stream_info(fmt, nullptr);
         if (rc < 0) {
-            if (!closing_.load()) set_error(ff_err_str("avformat_find_stream_info", rc));
+            if (!closing_.load()) set_error(ff_err_str("avformat_find_stream_info", rc), AVUNERROR(rc));
             cleanup();
             running_.store(false);
             return;
@@ -726,8 +743,9 @@ class NativeVideoPlayer {
         if (aidx >= 0) {
             const AVCodecParameters* apar = fmt->streams[aidx]->codecpar;
             const AVCodec* adec = avcodec_find_decoder(apar->codec_id);
-            if (adec && (actx = avcodec_alloc_context3(adec)) &&
-                avcodec_parameters_to_context(actx, apar) == 0 &&
+            if(adec)actx=avcodec_alloc_context3(adec);
+            if(actx)actx->pkt_timebase=fmt->streams[aidx]->time_base;
+            if (actx && avcodec_parameters_to_context(actx, apar) == 0 &&
                 avcodec_open2(actx, adec, nullptr) == 0) {
                 AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
                 if (swr_alloc_set_opts2(&swr, &out_layout, AV_SAMPLE_FMT_S16, 48000,
@@ -851,6 +869,13 @@ class NativeVideoPlayer {
                 if (pop_audio_grain(audio_grain)) {
                     if (audio_output_(audio_port_, audio_grain) < 0) release_audio();
                     else audio_played_samples_.fetch_add(static_cast<int64_t>(kAudioGrainFrames));
+                }else if(eof){
+                    // The last video frame may outlive the last complete PCM grain.
+                    // Continue from the audio clock so the queue can drain.
+                    base_pts_ms=position_ms_.load();
+                    start_clock=std::chrono::steady_clock::now();
+                    paused_offset_ms=0;
+                    release_audio();
                 }
             }
 #else
@@ -878,13 +903,19 @@ class NativeVideoPlayer {
                 continue;
             }
 
-            if (av_read_frame(fmt, pkt) < 0) {
+            rc=av_read_frame(fmt, pkt);
+            if (rc < 0) {
                 eof = true;
                 (void)avcodec_send_packet(vctx, nullptr);
                 drain_video();
                 if (has_audio && actx && swr) {
                     (void)avcodec_send_packet(actx, nullptr);
                     drain_audio();
+                }
+                if(!closing_ && (rc!=AVERROR_EOF || !got_first_pts)){
+                    if(rc==AVERROR_EOF)set_error("decode: no video frames",EINVAL);
+                    else set_error(ff_err_str("av_read_frame",rc),AVUNERROR(rc));
+                    break;
                 }
                 continue;
             }
@@ -921,12 +952,13 @@ public:
         set_error("Native video decoder not linked");
         return false;
 #else
+        key_=key;
+        use_custom_io_ = false;
         if (!valid_video_stream_key(key.data(), key.size())) {
-            set_error("Unsupported clip path or format");
+            set_error("Unsupported clip path or format",EINVAL);
             return false;
         }
         profile_ = profile;
-        use_custom_io_ = false;
         // CRITICAL: Clear closing_ BEFORE stream_.open(), because shutdown() sets closing_=true!
         closing_.store(false);
         paused_.store(false);
@@ -938,11 +970,6 @@ public:
         reset_diagnostics();
         set_error("");
 
-        std::string stream_err;
-        if (!stream_.open(profile_, key, closing_, &stream_err)) {
-            set_error(stream_err.empty() ? "Unable to open clip stream" : stream_err);
-            return false;
-        }
         running_.store(true);
         pthread_attr_t attr;
         int rc = pthread_attr_init(&attr);
@@ -954,7 +981,7 @@ public:
         if (rc) {
             running_.store(false);
             stream_.close();
-            set_error("Video thread creation failed");
+            set_error("Video thread creation failed",rc);
             return false;
         }
         thread_started_ = true;
@@ -991,7 +1018,7 @@ public:
         }
         if (rc) {
             running_.store(false);
-            set_error("Video thread creation failed");
+            set_error("Video thread creation failed",rc);
             return false;
         }
         thread_started_ = true;

@@ -31,7 +31,22 @@ def main(binary):
     with (legacy_prof/'cover-PPSA00009.argb').open('wb') as f: f.truncate(8*1024*1024)
     first=startup(binary,root)
     assert first['_store']=={'disk':True,'preferences':'{"theme":"blue","sound":3}'}
+    reply,code=run(binary,root,frame(b'TFQ3',2000))
+    assert code==0 and reply[:4]==b'TFC3'
+    end=24+struct.unpack_from('<I',reply,16)[0]
+    cached=json.loads(reply[24:end])
+    assert cached['games'][0]['id']=='PPSA00001' and cached['_store']==first['_store']
+    assert reply[end:end+4]==b'TFR2' and json.loads(reply[end+24:])['games']
     own=root/'own-data/playhub';profile=own/'00000001'
+    avatars=own/'profile_avatars'
+    avatars.mkdir(exist_ok=True)
+    (avatars/'00000001.png').write_bytes(png_fixture())
+    reply,code=run(binary,root,frame(b'TFQ3',2000))
+    assert code==0 and reply[:4]==b'TFC3'
+    offset=24+struct.unpack_from('<I',reply,16)[0]
+    assert reply[offset:offset+4]==b'TFI3'
+    assert struct.unpack_from('<IIII',reply,offset+24)==(0,1,1,0)
+    assert reply[offset+44:offset+48]==b'TFR2'
     assert (own/'owner').read_text()=='TROFY-OWNED-STORE-1\n'
     assert (own/'.migrated_from_trofy').exists()
     assert (own/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
@@ -138,6 +153,23 @@ def main(binary):
     v2_dir=own/'thumb_cache'/'v2'
     assert v2_dir.is_dir() and any(v2_dir.glob('*.tftc')), 'v2 thumb cache should be populated'
 
+    # Actual TFV1 handler and file barriers, with pipelined seeks and a clean stop.
+    # Sparse data keeps the fixture small while exercising offsets beyond 4 GiB.
+    for ext in ("webm","mp4"):
+        key=f"video/_QkVidEdt/Test Game/Clip 01.{ext}"
+        clip=root/"av_contents"/key
+        clip.parent.mkdir(parents=True,exist_ok=True)
+        offset=(1<<32)+17
+        with clip.open("wb") as media:
+            media.write(b"head")
+            media.seek(offset)
+            media.write(b"tail")
+        request=struct.pack("<I248s",0,key.encode())
+        commands=b"".join(struct.pack("<QII",pos,4,op) for pos,op in [(offset,1),(0,1),(0,0)])
+        reply,code=run(binary,root,frame(b"TFV1",len(request)),request+commands)
+        chunk=struct.pack("<QII",offset+4,0,4)
+        assert code==0 and reply==struct.pack("<QII",offset+4,0,0)+chunk+b"tail"+chunk+b"head"
+        clip.unlink()
     # Build 17 captures for CUST00016: 10 profile-2 photos + 5 profile-2 videos + 2 custom_gallery photos.
     av_photo=root/'av_contents/photo/NPXS40087/PPSA13427/001';av_photo.mkdir(parents=True)
     av_video=root/'av_contents/video/NPXS40087/PPSA13427/001';av_video.mkdir(parents=True)
