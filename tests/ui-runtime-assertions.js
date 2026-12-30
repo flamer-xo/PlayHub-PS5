@@ -657,6 +657,7 @@ if(layoutStress){
   focus("nav-gallery");press("confirm");frames(30);
   const card="memory-PPSA00001-3.webm";
   check(__qa.thumbs.has("PPSA00001-3.webm")&&__qa.thumbs.has("PPSA00001-1.png"),"visible thumbnails loaded");
+  focus("gallery-album-PPSA00001");press("right");
   focus(card);press("confirm");check(__qa.videos.includes("PPSA00001-3.webm")&&!__qa.hud,"clip playing");
   press("back");frames(20);
   check(__qa.dismissed&&inspect().some(n=>n.focused&&n.focusKey===card),"return to exact Gallery card");
