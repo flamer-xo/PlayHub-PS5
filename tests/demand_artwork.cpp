@@ -22,11 +22,38 @@ int main(){
 
     assert(reservation({{"background","a"},{"cover","a"}})==12*1024*1024);
     assert(reservation({{"photo","a"}})==32*1024*1024);
+    assets["photo:a"].large_reservation=true;
+    assert(reservation({{"photo","a"}})==64*1024*1024);
+    assets.clear();
+    const std::string name="photo/_QkVidEdt/ASTRO BOT (PS5), L'été: 空 - 01.02_";
+    const auto key=name+std::string(240-name.size()-4,'b')+".jpg";
+    for(auto kind:{"mediaThumb","photo"}){
+        assert(valid(kind,key)&&!valid(kind,"x"+key)&&!valid(kind,key+"a"));
+        assert(!valid(kind,"photo/_QkVidEdt/../bad.jpg"));
+    }
+    Asset clicked;clicked.request={"photo",key};
+    requests={{"mediaThumb",key}};started=true;batch_is_warming=false;
+    prioritize_visible(clicked);
+    assert(canceled);
+    canceled=false;clicked.loading=true;requests={clicked.request};
+    prioritize_visible(clicked);
+    assert(!canceled);
+    requests.clear();started=false;
     assert(reservation({{"mediaThumb","a"},{"mediaThumb","b"},{"mediaThumb","c"},{"mediaThumb","d"}})==32*1024*1024);
     auto add=[](const char* key,unsigned mib,unsigned refs){
         Asset asset;asset.source=key;asset.pending=false;asset.refs=refs;asset.touched=++touch;
         asset.image.argb.resize(mib*1024*1024/4);assets.emplace(key,std::move(asset));
     };
+    trofy_set_artwork_profile(1);
+    for(unsigned i=0;i<1000;++i)trofy_artwork_tick();
+    assert(!started&&reads==0);
+    trofy::avatar_profile=1;
+    trofy::startup_avatar={1,1,{0xffffffff},true};
+    trofy::avatar_change=2;trofy_artwork_tick();
+    assert(!started&&reads==0&&!avatar_source.empty());
+    trofy::avatar_change=-1;trofy_artwork_tick();
+    assert(!started&&reads==0&&avatar_source.empty()&&unloaded==1);
+    unloaded=0;
     configured=true;profile=1;frame=10;
     add("visible",32,1);add("cached",64,0);assets["cached"].retire=13;
     assert(bytes()==cache_budget);
@@ -136,7 +163,8 @@ int main(){
     assert(trofy_cover_color("PPSA00002",rgb)&&rgb==published.accent&&rgb!=0);
     published.visited=true;
     for(int i=0;i<500;i++)library.push_back("PPSA"+std::to_string(i+10000));
-    fill_library();
+    gallery=true;fill_library();assert(library.size()==500);
+    gallery=false;fill_library();
     assert(library.size()==492&&assets.size()==9&&assets.contains("cover:PPSA00002"));
     library.clear();trofy_release_artwork();
     // New normal budget: root hero/previews, all library covers, two 4K

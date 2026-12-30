@@ -1,5 +1,5 @@
 """Real helper IPC and file barriers, exclusively on synthetic PC fixtures."""
-import hashlib,json,struct,sys,tempfile,shutil
+import errno,zlib,hashlib,json,struct,sys,tempfile,shutil
 from pathlib import Path
 from check_reader_payload import run,png_fixture
 
@@ -31,7 +31,22 @@ def main(binary):
     with (legacy_prof/'cover-PPSA00009.argb').open('wb') as f: f.truncate(8*1024*1024)
     first=startup(binary,root)
     assert first['_store']=={'disk':True,'preferences':'{"theme":"blue","sound":3}'}
+    reply,code=run(binary,root,frame(b'TFQ3',2000))
+    assert code==0 and reply[:4]==b'TFC3'
+    end=24+struct.unpack_from('<I',reply,16)[0]
+    cached=json.loads(reply[24:end])
+    assert cached['games'][0]['id']=='PPSA00001' and cached['_store']==first['_store']
+    assert reply[end:end+4]==b'TFR2' and json.loads(reply[end+24:])['games']
     own=root/'own-data/playhub';profile=own/'00000001'
+    avatars=own/'profile_avatars'
+    avatars.mkdir(exist_ok=True)
+    (avatars/'00000001.png').write_bytes(png_fixture())
+    reply,code=run(binary,root,frame(b'TFQ3',2000))
+    assert code==0 and reply[:4]==b'TFC3'
+    offset=24+struct.unpack_from('<I',reply,16)[0]
+    assert reply[offset:offset+4]==b'TFI3'
+    assert struct.unpack_from('<IIII',reply,offset+24)==(0,1,1,0)
+    assert reply[offset+44:offset+48]==b'TFR2'
     assert (own/'owner').read_text()=='TROFY-OWNED-STORE-1\n'
     assert (own/'.migrated_from_trofy').exists()
     assert (own/'custom_games.json').read_text()=='{"schemaVersion":1,"games":[]}'
@@ -52,7 +67,9 @@ def main(binary):
         batch=struct.pack('<IIII',1,2000,1024,0)+wire
         reply,code=run(binary,root,frame(b'TFA3',len(batch),user),batch)
         assert code==0
-        return struct.unpack('<IIII',reply[24:40])[0],reply[40:]
+        info=struct.unpack('<IIII',reply[24:40])
+        assert len(reply)==40+info[1]*info[2]*4
+        return info[0],reply[40:]
     cover, background=art(1),art(2)
     assert cover[0]==background[0]==0
     assert (profile/'cover-PPSA00001.argb').exists()
@@ -125,11 +142,13 @@ def main(binary):
     (own/'preferences.json').write_text(json.dumps({'includeAllProfiles':True}))
 
     def art_info(kind,title):
-        wire=struct.pack('<I160s',kind,title.encode())
-        batch=struct.pack('<IIII',1,3500,48*1024*1024,0)+wire
+        wire=struct.pack('<I244s' if len(title.encode())>=160 else '<I160s',kind,title.encode())
+        batch=struct.pack('<IIII',1,3500,64*1024*1024,0)+wire
         reply,code=run(binary,root,frame(b'TFA3',len(batch)),batch)
         assert code==0
-        return struct.unpack('<IIII',reply[24:40])
+        info=struct.unpack('<IIII',reply[24:40])
+        assert len(reply)==40+info[1]*info[2]*4
+        return info
 
     st_cov,cov_w,cov_h,_=art_info(1,'CUST00016')
     assert (st_cov,cov_w,cov_h)==(0,800,1000), f'Cover was downscaled: {(st_cov,cov_w,cov_h)}'
@@ -138,6 +157,23 @@ def main(binary):
     v2_dir=own/'thumb_cache'/'v2'
     assert v2_dir.is_dir() and any(v2_dir.glob('*.tftc')), 'v2 thumb cache should be populated'
 
+    # Actual TFV1 handler and file barriers, with pipelined seeks and a clean stop.
+    # Sparse data keeps the fixture small while exercising offsets beyond 4 GiB.
+    for ext in ("webm","mp4"):
+        key=f"video/_QkVidEdt/Test Game/Clip 01.{ext}"
+        clip=root/"av_contents"/key
+        clip.parent.mkdir(parents=True,exist_ok=True)
+        offset=(1<<32)+17
+        with clip.open("wb") as media:
+            media.write(b"head")
+            media.seek(offset)
+            media.write(b"tail")
+        request=struct.pack("<I248s",0,key.encode())
+        commands=b"".join(struct.pack("<QII",pos,4,op) for pos,op in [(offset,1),(0,1),(0,0)])
+        reply,code=run(binary,root,frame(b"TFV1",len(request)),request+commands)
+        chunk=struct.pack("<QII",offset+4,0,4)
+        assert code==0 and reply==struct.pack("<QII",offset+4,0,0)+chunk+b"tail"+chunk+b"head"
+        clip.unlink()
     # Build 17 captures for CUST00016: 10 profile-2 photos + 5 profile-2 videos + 2 custom_gallery photos.
     av_photo=root/'av_contents/photo/NPXS40087/PPSA13427/001';av_photo.mkdir(parents=True)
     av_video=root/'av_contents/video/NPXS40087/PPSA13427/001';av_video.mkdir(parents=True)
@@ -218,5 +254,36 @@ def main(binary):
 
     av_hashes_after={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in (root/'av_contents').rglob('*') if p.is_file()}
     assert av_hashes_before==av_hashes_after, 'av_contents must stay strictly read-only'
+    # The catalog counts UTF-8 bytes, including the relative directory.
+    prefix="photo/_QkVidEdt/"+"a"*105+"/ASTRO BOT (PS5), L'été: 空 - 01.02_"
+    key=prefix+'b'*(240-len(prefix.encode())-4)+'.png'
+    assert len(key.encode())==240
+    path=root/'av_contents'/key
+    path.parent.mkdir(parents=True,exist_ok=True)
+    jpg=key[:-3]+'jpg'
+    # Use a real JPEG encoded by the helper, with the same long filename.
+    jpeg=next(blob[24:] for blob in cached if blob[8:16]==struct.pack('<II',1280,720) and blob[24:26]==b'\xff\xd8')
+    (root/'av_contents'/jpg).write_bytes(jpeg)
+    for kind in (4,5):assert art_info(kind,jpg)[:3]==(0,1280,720)
+    raw=png_fixture(3840,2160,compression=0)
+    assert len(raw)>16*1024*1024
+    # Pad with a valid ancillary chunk to test the exact inclusive source limit.
+    limit=64*1024*1024
+    pad=b'phUb'+bytes(limit-len(raw)-12)
+    path.write_bytes(raw[:-12]+struct.pack('>I',len(pad)-4)+pad+struct.pack('>I',zlib.crc32(pad))+raw[-12:])
+    del raw,pad
+    assert path.stat().st_size==limit
+    assert art_info(4,key)[:3]==(0,1280,720)
+    assert art_info(5,key)[:3]==(0,3840,2160)
+    with path.open('ab') as photo:photo.write(b'x')
+    assert art_info(5,key)[0]==(errno.EFBIG<<8)|1
+    path.write_bytes(png_fixture(4096,4096))
+    assert art_info(5,key)[:3]==(0,4096,4096)
+    beyond=key[:-4]+'b.png'
+    path.rename(root/'av_contents'/beyond)
+    for kind in (4,5):
+        assert art_info(kind,beyond)[0]!=0
+        assert art_info(kind,key.replace('ASTRO','..'))[0]!=0
+    print('PASS: 240-byte UTF-8 capture, 64 MiB PNG, full 4K and HD preview, 64 MiB RGBA, bounds and traversal')
  print('PASS: helper creates only own root, saves preferences/index/cover/background, preserves uninstall history, refuses links and invalid owner, purges v1 thumb_cache into v2, preserves crisp cover/banner/lightbox quality, and matches CUST* Gallery captures identically with includeAllProfiles; source hashes unchanged')
 if __name__=='__main__':main(sys.argv[1])

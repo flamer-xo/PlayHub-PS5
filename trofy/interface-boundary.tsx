@@ -3,11 +3,14 @@ import type { ReactNode } from "react";
 import { View } from "@ps5-react/core";
 import { Label } from "./ui";
 
-// A render exception must not stall startup with an unhandled error.
-// This fallback does no reads, retries or writes.
-export class InterfaceBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+// Recover a screen once. The outer boundary remains available if Classic Grid also fails.
+export class InterfaceBoundary extends Component<{ children: ReactNode; onRecover?: () => void }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() {
+    console.error("UI:RENDER");
+    this.props.onRecover?.();
+  }
   render() {
     if (!this.state.failed) return this.props.children;
     return <View style={{ width: 1600, height: 900, backgroundColor: "#112236", alignItems: "center", justifyContent: "center", gap: 22 }}>

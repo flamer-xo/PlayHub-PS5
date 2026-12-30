@@ -7,7 +7,7 @@ import {setLanguagePreference} from "./i18n";
 export const tones=["Plim","Toque","Clique","Estalo","Cristal"];
 export const pulses=[{name:"Pluma",weak:6,ms:35,count:1},{name:"Toque",weak:9,ms:40,count:1},{name:"Pulso",weak:12,ms:45,count:1},{name:"Duplo",weak:10,ms:24,count:2},{name:"Trio",weak:14,ms:20,count:3}];
 declare global {var __trofyFeedback:{tone(index:number):boolean;photoOpen?():boolean;refreshText?():void;pulse(index:number):boolean;vibration?(enabled:boolean):void;volume?(scale:number):void;music?(enabled:boolean):void;holiday?(enabled:boolean):void;takeShake?():number;light(title:string,enabled:boolean):boolean;readPreferences():string;savePreferences(value:string):boolean;storageReady?():boolean;preferencesState?():number;squareHold?(enabled:boolean,haptics?:boolean):void;squareHoldEnabled?():boolean;holdPulse?(progress:number):void}|undefined;}
-declare global {var __trofyWeb:{start():void;status():string;ticket():string;pin():string;qrImage(side:number,modules:string):string|null}|undefined;}
+declare global {var __trofyWeb:{start():void;prepare?():void;status():string;ticket():string;pin():string;qrImage(side:number,modules:string):string|null}|undefined;}
 export const isWebAddress=(value:string)=>/^http:\/\/(\d{1,3}\.){3}\d{1,3}:9111$/.test(value);
 const defaults=normalizePreferences(null);
 function initial(){try{const raw=globalThis.__trofyFeedback?.readPreferences()??(typeof sessionStorage!=="undefined"?sessionStorage.getItem("trofy-experience"):null);return normalizePreferences(JSON.parse(raw??"null"));}catch{return normalizePreferences(null);}}
@@ -40,6 +40,7 @@ export function ExperienceProvider({children}:{children:ReactNode}){
  useEffect(()=>{
   const bridge=globalThis.__trofyWeb;
   if(!hydrated||!bridge||preferences.web)return;
+  bridge.prepare?.();
   let acquired=false;
   const acquire=()=>{
    if(acquired)return;
@@ -75,8 +76,7 @@ export function ExperienceProvider({children}:{children:ReactNode}){
    if(!isWebAddress(status)&&status!=="WEB:RESTART_REQUIRED")bridge.start();
   };
   ensureStarted();
-  const timer=setInterval(ensureStarted,3500);
-  return ()=>clearInterval(timer);
+
  },[hydrated,stored,preferences.web?.pin]);
  return <Context.Provider value={{preferences,hydrated,stored,saving,retrySave:()=>setSaveAttempt(v=>v+1),update:p=>setPreferences(value=>normalizePreferences({...value,...p}))}}>{children}</Context.Provider>;
 }

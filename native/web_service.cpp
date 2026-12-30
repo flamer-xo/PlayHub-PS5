@@ -1,5 +1,6 @@
 // GPL-3.0-or-later. HTTP listener confined to read-only, profile-scoped Trofy data.
 #include "web_service.hpp"
+#include "reader_protocol.hpp"
 #include "persistent_store.hpp"
 #include "jxr_image.hpp"
 #include "web_png.hpp"
@@ -42,8 +43,9 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr auto session_age=2h;
 constexpr std::size_t transfer_chunk=32768;
-constexpr char internal_status[]="TROFY-WEB-BETA/18";
+constexpr char internal_status[]="TROFY-WEB-BETA/19";
 std::mutex web_jxr;
+char avatar_event=0; // Written and consumed on the HTTP dispatcher thread.
 struct FD {
     int n=-1;
     ~FD(){if(n>=0)close(n);}
@@ -967,6 +969,32 @@ bool byte_range(std::string_view range,std::uint64_t size,std::uint64_t& first,s
     }
     return first<=last;
 }
+// The inherited socket is private to the foreground title. These requests
+// are never dispatched from handle(), which serves authenticated LAN clients.
+bool local_range(int fd,const Roots& roots,unsigned profile){
+    Request req;
+    if(!read_request(fd,req)||req.method!="GET"||req.path!="/clip"||!active_profile(profile))return false;
+    const auto key=req.header("x-clip");
+    if(!valid_video_stream_key(key.data(),key.size()))return false;
+    std::uint64_t size=0,first=0,last=0;
+    FD file(open_web_capture(roots,profile,key,size));
+    const auto until=Clock::now()+2s;
+    if(file.n<0||!byte_range(req.header("range"),size,first,last)||last-first>=256*1024){
+        constexpr char failed[]="HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+        return transmit(fd,failed,sizeof failed-1,until);
+    }
+    auto header="HTTP/1.1 206 Partial Content\r\nContent-Range: bytes "+std::to_string(first)+"-"+
+        std::to_string(last)+"/"+std::to_string(size)+"\r\nContent-Length: "+std::to_string(last-first+1)+"\r\n\r\n";
+    if(!transmit(fd,header.data(),header.size(),until))return false;
+    std::array<unsigned char,transfer_chunk> buffer;
+    while(first<=last){
+        auto n=pread(file.n,buffer.data(),std::min<std::uint64_t>(buffer.size(),last-first+1),static_cast<off_t>(first));
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0||!transmit(fd,buffer.data(),n,until))return false;
+        first+=n;
+    }
+    return true;
+}
 void media_reply(int fd,const Request& req,const Roots& roots,unsigned profile,const std::string& key,const std::string& id,bool download,const std::string& pin,const std::atomic<bool>& stop) {
     std::uint64_t size=0;FD file(open_web_capture(roots,profile,key,size));
     if(file.n<0){reply(fd,"404 Not Found");return;}
@@ -1175,6 +1203,7 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
             std::string fname,rev;
             const int rc=save_profile_avatar(pkey,reinterpret_cast<const unsigned char*>(req.body.data()),req.body.size(),fname,rev);
             if(rc==200){
+                if(pkey==profile_avatar_key(profile))avatar_event='A';
                 const auto body=Json{{"profileKey",pkey},{"filename",fname},{"rev",rev},{"hasAvatar",true}}.dump(-1,' ',false,Json::error_handler_t::replace);
                 reply(fd,"200 OK",body,"application/json",cookie_hdr);
             }else{
@@ -1184,6 +1213,7 @@ void handle(FD& client,const sockaddr_in& peer,const LanAddress& lan,const std::
         }
         if(req.method=="DELETE"){
             const int rc=delete_profile_avatar(pkey);
+            if(rc==200&&pkey==profile_avatar_key(profile))avatar_event='D';
             if(rc==200)reply(fd,"200 OK",Json{{"profileKey",pkey},{"removed",true},{"hasAvatar",false}}.dump(-1,' ',false,Json::error_handler_t::replace),"application/json",cookie_hdr);
             else reply(fd,"500 Internal Server Error","{}","application/json",cookie_hdr);
             return;
@@ -1793,7 +1823,7 @@ ServerVersion existing_server(std::uint32_t address) {
                result.ends_with("TROFY-WEB-BETA/9")||result.ends_with("TROFY-WEB-BETA/10")||result.ends_with("TROFY-WEB-BETA/11")||
                result.ends_with("TROFY-WEB-BETA/12")||result.ends_with("TROFY-WEB-BETA/13")||result.ends_with("TROFY-WEB-BETA/14")||
                result.ends_with("TROFY-WEB-BETA/15")||result.ends_with("TROFY-WEB-BETA/16")||
-               result.ends_with("TROFY-WEB-BETA/17"))return ServerVersion::old;
+               result.ends_with("TROFY-WEB-BETA/17")||result.ends_with("TROFY-WEB-BETA/18"))return ServerVersion::old;
         }
     }
     return ServerVersion::absent;
@@ -1823,7 +1853,7 @@ bool request_stop_existing_server(std::uint32_t address) {
 }
 }
 
-void serve_web(unsigned profile,const Roots& roots,const std::function<bool(const std::string&)>& ack) {
+void serve_web(unsigned profile,const Roots& roots,const std::function<bool(const std::string&)>& ack,int control) {
     if(config(profile).availability==Availability::unavailable)(void)initialize_store(profile);
     FD lease(web_profile_lease(profile));
     if(lease.n<0){
@@ -1849,6 +1879,12 @@ void serve_web(unsigned profile,const Roots& roots,const std::function<bool(cons
         }
         if(!replaced){ack("WEB:NOT_READY");return;}
     }
+    auto wait_event=[&](int listener,int timeout){
+        pollfd fds[]={{listener,POLLIN,0},{control,POLLIN,0}};
+        if(poll(fds,2,timeout)<=0)return 0;
+        if(fds[1].revents&&(!(fds[1].revents&POLLIN)||!local_range(control,roots,profile)))return -1;
+        return (fds[0].revents&POLLIN)?1:0;
+    };
     bool acknowledged=false;
     const auto report=[&](const std::string& message){
         if(acknowledged)return true;
@@ -1862,12 +1898,14 @@ void serve_web(unsigned profile,const Roots& roots,const std::function<bool(cons
     while(!stop_requested&&profile_availability(profile)!=Availability::other_profile){
         if(!state.refresh(profile)){
             if(!report("WEB:STANDBY"))return;
-            poll(nullptr,0,500);continue;
+            if(wait_event(-1,500)<0)return;
+            continue;
         }
         const auto lan=local_address();
         if(lan.ip.empty()){
             if(!report("WEB:NO_LAN"))return;
-            poll(nullptr,0,1200);continue;
+            if(wait_event(-1,1200)<0)return;
+            continue;
         }
         const auto authority=lan.ip+":"+std::to_string(web_port);
         FD listener(socket(AF_INET,SOCK_STREAM,0));
@@ -1875,7 +1913,8 @@ void serve_web(unsigned profile,const Roots& roots,const std::function<bool(cons
         sockaddr_in bound{};bound.sin_family=AF_INET;bound.sin_port=htons(web_port);bound.sin_addr.s_addr=lan.address;
         if(listener.n<0||bind(listener.n,reinterpret_cast<sockaddr*>(&bound),sizeof bound)!=0||listen(listener.n,32)!=0){
             if(!report("WEB:PORT_UNAVAILABLE"))return;
-            poll(nullptr,0,1200);continue;
+            if(wait_event(-1,1200)<0)return;
+            continue;
         }
         if(!report("http://"+authority))return;
         TransferPool transfers;
@@ -1887,10 +1926,16 @@ void serve_web(unsigned profile,const Roots& roots,const std::function<bool(cons
                 if(current_lan.address!=lan.address||current_lan.mask!=lan.mask)break;
                 next_lan_check=Clock::now()+1200ms;
             }
-            pollfd wait{listener.n,POLLIN,0};if(poll(&wait,1,400)<=0)continue;
+            int event=wait_event(listener.n,400);
+            if(event<0)return;
+            if(!event)continue;
             sockaddr_in peer{};socklen_t length=sizeof peer;
             FD client(accept(listener.n,reinterpret_cast<sockaddr*>(&peer),&length));
             if(client.n>=0)handle(client,peer,lan,authority,profile,roots,state,transfers,gallery,cache,images,stop_requested);
+            if(avatar_event){
+                if(control>=0&&!transmit(control,&avatar_event,1,Clock::now()+100ms))return;
+                avatar_event=0;
+            }
         }
         close(std::exchange(listener.n,-1));
     }

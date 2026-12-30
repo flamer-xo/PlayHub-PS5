@@ -12,394 +12,11 @@
 
 #ifdef TROFY_LOCAL_READER
 #include <cerrno>
-extern "C" {
-int sceNetInit(void);
-int sceNetTerm(void);
-int sceNetPoolCreate(const char*, int, int);
-int sceNetPoolDestroy(int);
-int sceNetSocket(const char*, int, int, int);
-int sceNetSocketClose(int);
-int sceNetConnect(int, const void*, std::uint32_t);
-int sceNetSend(int, const void*, std::size_t, int);
-int sceNetRecv(int, void*, std::size_t, int);
-int sceNetSetsockopt(int, int, int, const void*, std::uint32_t);
-int* sceNetErrnoLoc(void);
-int sceKernelUsleep(unsigned);
-extern const unsigned char trofy_reader_elf[];
-extern const unsigned long trofy_reader_elf_size;
-}
+#include "reader_socket.hpp"
+extern "C" const unsigned long trofy_reader_elf_size;
 #endif
 
 namespace trofy {
-class VideoStreamClient {
-#ifdef TROFY_LOCAL_READER
-    struct Address { std::uint8_t length, family; std::uint16_t port; std::uint32_t ip; std::uint16_t vport; std::uint8_t zero[6]; };
-    int initialized_ = -1;
-    int pool_ = -1;
-    int socket_ = -1;
-    std::uint64_t file_size_ = 0;
-    std::uint64_t cursor_ = 0;
-    bool open_ = false;
-
-    static void set_err(std::string* out, const std::string& msg) {
-        if (out) *out = msg;
-    }
-
-    static bool is_retryable_net_err(std::uint32_t err) {
-        return err == EAGAIN || err == ETIMEDOUT || err == 0x80410123u || err == 0x8041013cu;
-    }
-
-    bool send_all(const void* data, std::size_t size, const std::atomic<bool>& cancel, int timeout_ms = 5000) {
-        using Clock = std::chrono::steady_clock;
-        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-        auto p = static_cast<const unsigned char*>(data);
-        while (size && !cancel.load() && Clock::now() < deadline) {
-            int n = sceNetSend(socket_, p, std::min<std::size_t>(size, 32768), 0);
-            if (n == 0) return false;
-            if (n < 0) {
-                const auto err = static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                if (is_retryable_net_err(err)) continue;
-                return false;
-            }
-            if (static_cast<std::size_t>(n) > size) return false;
-            p += n;
-            size -= static_cast<std::size_t>(n);
-        }
-        return size == 0;
-    }
-
-    bool recv_all(void* data, std::size_t size, const std::atomic<bool>& cancel, int timeout_ms = 5000) {
-        using Clock = std::chrono::steady_clock;
-        const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-        auto p = static_cast<unsigned char*>(data);
-        while (size && !cancel.load() && Clock::now() < deadline) {
-            int n = sceNetRecv(socket_, p, std::min<std::size_t>(size, 32768), 0);
-            if (n == 0) return false;
-            if (n < 0) {
-                const auto err = static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                if (is_retryable_net_err(err)) continue;
-                return false;
-            }
-            if (static_cast<std::size_t>(n) > size) return false;
-            p += n;
-            size -= static_cast<std::size_t>(n);
-        }
-        return size == 0;
-    }
-
-    static std::string describe_ext(const std::string& key) {
-        const auto dot = key.rfind('.');
-        if (dot == std::string::npos || dot + 1 >= key.size()) return "none";
-        return key.substr(dot);
-    }
-
-    static std::string tail55(const std::string& path) {
-        if (path.size() <= 55) return path;
-        return "..." + path.substr(path.size() - 52);
-    }
-
-    static std::string format_header_err(const VideoStreamHeader& hdr, const std::string& key) {
-        char buf[220]{};
-        const auto ext = describe_ext(key);
-        const std::string tail = tail55("/user/av_contents/" + key);
-        switch (hdr.status) {
-            case 1:
-                std::snprintf(buf, sizeof buf, "TFV1 rejected path/ext (%s, len=%zu) path=%s", ext.c_str(), key.size(), tail.c_str());
-                break;
-            case 2: {
-                const unsigned open_err = hdr.length & 0xffu;
-                const unsigned raw_err = (hdr.length >> 8) & 0xffu;
-                if (raw_err) {
-                    std::snprintf(buf, sizeof buf, "open=%u raw=%u path=%s", open_err, raw_err, tail.c_str());
-                } else {
-                    std::snprintf(buf, sizeof buf, "open=%u (%s) path=%s", open_err, ext.c_str(), tail.c_str());
-                }
-                break;
-            }
-            case 3:
-                std::snprintf(buf, sizeof buf, "fstat=%u (%s) path=%s", hdr.length, ext.c_str(), tail.c_str());
-                break;
-            case 4:
-                std::snprintf(buf, sizeof buf, "empty clip (%s) path=%s", ext.c_str(), tail.c_str());
-                break;
-            default:
-                std::snprintf(buf, sizeof buf, "TFV1 status=%u detail=%u (%s) path=%s", hdr.status, hdr.length, ext.c_str(), tail.c_str());
-                break;
-        }
-        return buf;
-    }
-#endif
-
-public:
-    ~VideoStreamClient() { close(); }
-
-    bool open(unsigned profile, const std::string& key, const std::atomic<bool>& cancel, std::string* out_error = nullptr) {
-        close();
-#ifndef TROFY_LOCAL_READER
-        (void)profile; (void)key; (void)cancel;
-        if (out_error) *out_error = "local reader disabled in build";
-        return false;
-#else
-        if (!valid_video_stream_key(key.data(), key.size())) {
-            char buf[128]{};
-            std::snprintf(buf, sizeof buf, "invalid clip key (len=%zu, ext=%s)", key.size(), describe_ext(key).c_str());
-            set_err(out_error, buf);
-            return false;
-        }
-        if (trofy_reader_elf_size < 64 || trofy_reader_elf_size > 6 * 1024 * 1024) {
-            set_err(out_error, "reader payload size out of bounds");
-            return false;
-        }
-        if (cancel.load()) {
-            set_err(out_error, "stream open canceled before connect");
-            return false;
-        }
-
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            if (attempt > 0) {
-                close();
-                if (cancel.load()) { set_err(out_error, "stream open canceled"); return false; }
-                sceKernelUsleep(50000);
-            }
-            initialized_ = sceNetInit();
-            pool_ = sceNetPoolCreate("trofy-video-stream", 131072, 0);
-            if (pool_ < 0) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "sceNetPoolCreate failed (rc=%d)", pool_);
-                set_err(out_error, buf);
-                close();
-                continue;
-            }
-            socket_ = sceNetSocket("trofy-video", 2, 1, 6);
-            if (socket_ < 0) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "sceNetSocket failed (rc=%d)", socket_);
-                set_err(out_error, buf);
-                close();
-                continue;
-            }
-            bool opts_ok = true;
-            for (int opt : {0x1105, 0x1106, 0x1109}) {
-                int val = (opt == 0x1109) ? 500000 : 250000;
-                if (sceNetSetsockopt(socket_, 0xffff, opt, &val, sizeof val) < 0) {
-                    char buf[96]{};
-                    std::snprintf(buf, sizeof buf, "sceNetSetsockopt(0x%x) failed", opt);
-                    set_err(out_error, buf);
-                    opts_ok = false;
-                    break;
-                }
-            }
-            if (!opts_ok) { close(); continue; }
-            Address addr{16, 2, 0x3d23, 0x0100007f, 0, {}};
-            if (sceNetConnect(socket_, &addr, sizeof addr) < 0) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "connect 127.0.0.1:9021 errno=%d", *sceNetErrnoLoc());
-                set_err(out_error, buf);
-                close();
-                continue;
-            }
-            if (!send_all(trofy_reader_elf, trofy_reader_elf_size, cancel, 6000)) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "send reader ELF failed (errno=%d cancel=%d)", *sceNetErrnoLoc(), cancel.load() ? 1 : 0);
-                set_err(out_error, buf);
-                close();
-                if (cancel.load()) return false;
-                continue;
-            }
-            char ready[4]{};
-            if (!recv_all(ready, 4, cancel, 4000)) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "reader handshake timeout (errno=%d)", *sceNetErrnoLoc());
-                set_err(out_error, buf);
-                close();
-                if (cancel.load()) return false;
-                continue;
-            }
-            if (std::memcmp(ready, reader_ready, 4) != 0) {
-                char buf[96]{};
-                std::snprintf(buf, sizeof buf, "reader handshake rx=%02X%02X%02X%02X",
-                              static_cast<unsigned char>(ready[0]), static_cast<unsigned char>(ready[1]),
-                              static_cast<unsigned char>(ready[2]), static_cast<unsigned char>(ready[3]));
-                set_err(out_error, buf);
-                close();
-                return false;
-            }
-
-            const auto nonce = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) | 1ULL;
-            ReaderFrame frame{{'T', 'F', 'V', '1'}, profile, nonce, sizeof(VideoStreamOpen), 0};
-            VideoStreamOpen req{};
-            std::memcpy(req.key, key.data(), key.size());
-            if (!send_all(&frame, sizeof frame, cancel, 3000) || !send_all(&req, sizeof req, cancel, 3000)) {
-                set_err(out_error, "send TFV1 open request failed");
-                close();
-                continue;
-            }
-            VideoStreamHeader hdr{};
-            if (!recv_all(&hdr, sizeof hdr, cancel, 4000)) {
-                set_err(out_error, "TFV1 open response timeout");
-                close();
-                continue;
-            }
-            if (hdr.status != 0 || hdr.size == 0) {
-                set_err(out_error, format_header_err(hdr, key));
-                close();
-                return false;
-            }
-            file_size_ = hdr.size;
-            cursor_ = 0;
-            open_ = true;
-            set_err(out_error, "");
-            return true;
-        }
-        return false;
-#endif
-    }
-
-    std::uint64_t size() const {
-#ifdef TROFY_LOCAL_READER
-        return file_size_;
-#else
-        return 0;
-#endif
-    }
-
-    int read(unsigned char* dst, int max_bytes, const std::atomic<bool>& cancel) {
-#ifndef TROFY_LOCAL_READER
-        (void)dst; (void)max_bytes; (void)cancel;
-        return -1;
-#else
-        if (!open_ || !dst || max_bytes <= 0) return -1;
-        if (cursor_ >= file_size_) return 0; // Clean EOF for FFmpeg AVIOContext.
-        const std::uint32_t want = static_cast<std::uint32_t>(
-            std::min<std::uint64_t>(static_cast<std::uint64_t>(std::min(max_bytes, 512 * 1024)), file_size_ - cursor_));
-        VideoStreamRead req{cursor_, want, 1};
-        if (!send_all(&req, sizeof req, cancel, 5000)) return -1;
-        VideoStreamHeader hdr{};
-        if (!recv_all(&hdr, sizeof hdr, cancel, 5000)) return -1;
-        if (hdr.status == 1 && hdr.length == 0) return 0; // EOF
-        if (hdr.status != 0 || hdr.length > want) return -1;
-        if (hdr.length == 0) return 0;
-        if (!recv_all(dst, hdr.length, cancel, 5000)) return -1;
-        cursor_ += hdr.length;
-        return static_cast<int>(hdr.length);
-#endif
-    }
-
-    std::int64_t seek(std::int64_t offset, int whence) {
-#ifndef TROFY_LOCAL_READER
-        (void)offset; (void)whence;
-        return -1;
-#else
-        if (!open_) return -1;
-        if (whence == 0x10000 /* AVSEEK_SIZE */) return static_cast<std::int64_t>(file_size_);
-        std::int64_t next = 0;
-        if (whence == 0 /* SEEK_SET */) next = offset;
-        else if (whence == 1 /* SEEK_CUR */) next = static_cast<std::int64_t>(cursor_) + offset;
-        else if (whence == 2 /* SEEK_END */) next = static_cast<std::int64_t>(file_size_) + offset;
-        else return -1;
-        if (next < 0) next = 0;
-        if (static_cast<std::uint64_t>(next) > file_size_) next = static_cast<std::int64_t>(file_size_);
-        cursor_ = static_cast<std::uint64_t>(next);
-        return next;
-#endif
-    }
-
-    void close() {
-#ifdef TROFY_LOCAL_READER
-        if (open_ && socket_ >= 0) {
-            VideoStreamRead bye{0, 0, 0};
-            (void)sceNetSend(socket_, &bye, sizeof bye, 0);
-        }
-        open_ = false;
-        file_size_ = 0;
-        cursor_ = 0;
-        if (socket_ >= 0) { sceNetSocketClose(socket_); socket_ = -1; }
-        if (pool_ >= 0) { sceNetPoolDestroy(pool_); pool_ = -1; }
-        if (initialized_ == 0) { sceNetTerm(); initialized_ = -1; }
-#endif
-    }
-
-    static bool save_video_thumb(unsigned profile, const std::string& key, unsigned width, unsigned height, const std::uint32_t* argb, const std::atomic<bool>& cancel) {
-#ifndef TROFY_LOCAL_READER
-        (void)profile; (void)key; (void)width; (void)height; (void)argb; (void)cancel;
-        return false;
-#else
-        if (!argb || !width || !height || width > 1280 || height > 720) return false;
-        if (!valid_video_stream_key(key.data(), key.size())) return false;
-        if (trofy_reader_elf_size < 64 || trofy_reader_elf_size > 6 * 1024 * 1024) return false;
-        const std::size_t pixel_bytes = static_cast<std::size_t>(width) * height * 4;
-        if (sizeof(VideoThumbSave) + pixel_bytes > 4 * 1024 * 1024) return false;
-
-        int init = sceNetInit();
-        int pool = sceNetPoolCreate("trofy-thumb-save", 65536, 0);
-        if (pool < 0) { if (init == 0) sceNetTerm(); return false; }
-        int sock = sceNetSocket("trofy-thumb", 2, 1, 6);
-        auto cleanup = [&]() {
-            if (sock >= 0) sceNetSocketClose(sock);
-            if (pool >= 0) sceNetPoolDestroy(pool);
-            if (init == 0) sceNetTerm();
-        };
-        if (sock < 0) { cleanup(); return false; }
-        for (int opt : {0x1105, 0x1106, 0x1109}) {
-            int val = (opt == 0x1109) ? 300000 : 250000;
-            if (sceNetSetsockopt(sock, 0xffff, opt, &val, sizeof val) < 0) { cleanup(); return false; }
-        }
-        Address addr{16, 2, 0x3d23, 0x0100007f, 0, {}};
-        if (sceNetConnect(sock, &addr, sizeof addr) < 0) { cleanup(); return false; }
-        auto send_bytes = [&](const void* data, std::size_t sz) {
-            using Clock = std::chrono::steady_clock;
-            const auto deadline = Clock::now() + std::chrono::milliseconds(4000);
-            auto p = static_cast<const unsigned char*>(data);
-            while (sz && !cancel.load() && Clock::now() < deadline) {
-                int n = sceNetSend(sock, p, std::min<std::size_t>(sz, 32768), 0);
-                if (n == 0) return false;
-                if (n < 0) {
-                    const auto err = static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                    if (is_retryable_net_err(err)) continue;
-                    return false;
-                }
-                if (static_cast<std::size_t>(n) > sz) return false;
-                p += n; sz -= static_cast<std::size_t>(n);
-            }
-            return sz == 0;
-        };
-        auto recv_bytes = [&](void* data, std::size_t sz) {
-            using Clock = std::chrono::steady_clock;
-            const auto deadline = Clock::now() + std::chrono::milliseconds(3000);
-            auto p = static_cast<unsigned char*>(data);
-            while (sz && !cancel.load() && Clock::now() < deadline) {
-                int n = sceNetRecv(sock, p, std::min<std::size_t>(sz, 32768), 0);
-                if (n == 0) return false;
-                if (n < 0) {
-                    const auto err = static_cast<std::uint32_t>(*sceNetErrnoLoc());
-                    if (is_retryable_net_err(err)) continue;
-                    return false;
-                }
-                if (static_cast<std::size_t>(n) > sz) return false;
-                p += n; sz -= static_cast<std::size_t>(n);
-            }
-            return sz == 0;
-        };
-        if (!send_bytes(trofy_reader_elf, trofy_reader_elf_size)) { cleanup(); return false; }
-        char ready[4]{};
-        if (!recv_bytes(ready, 4) || std::memcmp(ready, reader_ready, 4) != 0) { cleanup(); return false; }
-        const auto nonce = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) | 1ULL;
-        const auto amount = static_cast<std::uint32_t>(sizeof(VideoThumbSave) + pixel_bytes);
-        ReaderFrame frame{{'T', 'F', 'S', '6'}, profile, nonce, amount, 0};
-        VideoThumbSave hdr{width, height, {}};
-        std::memcpy(hdr.key, key.data(), key.size());
-        bool ok = send_bytes(&frame, sizeof frame) && send_bytes(&hdr, sizeof hdr) && send_bytes(argb, pixel_bytes);
-        if (ok) {
-            ReaderFrame reply{};
-            char ack = 0;
-            ok = recv_bytes(&reply, sizeof reply) && reader_frame(reply, "TFR2", profile, nonce, 64) && recv_bytes(&ack, 1) && ack == '1';
-        }
-        cleanup();
-        return ok;
-#endif
-    }
-};
-
 // Pure, 64-bit seekable HTTP Range reader usable as a buffered AVIOContext
 // fallback whenever direct filesystem open returns EPERM.
 class HttpRangeStream {
@@ -441,7 +58,7 @@ public:
         std::uint64_t total = 0;
         int status = 0;
         std::string body;
-        if (!fetch_(ctx_, 0, kChunkBytes - 1, total, status, body) || (status != 200 && status != 206) || total == 0) {
+        if (!fetch_(ctx_, 0, kChunkBytes - 1, total, status, body) || (status != 200 && status != 206) || total == 0 || total > INT64_MAX || body.empty() || body.size()>std::min(total,kChunkBytes)) {
             last_status_ = status;
             if (out_http_status) *out_http_status = status;
             return false;
@@ -465,7 +82,7 @@ public:
             std::uint64_t total = total_size_;
             int status = 0;
             std::string body;
-            if (!fetch_(ctx_, cursor_, end, total, status, body) || (status != 200 && status != 206) || body.empty()) {
+            if (!fetch_(ctx_, cursor_, end, total, status, body) || (status != 200 && status != 206) || total!=total_size_ || body.empty() || body.size()>end-cursor_+1 || (cursor_&&status!=206)) {
                 last_status_ = status;
                 return -1;
             }
@@ -486,8 +103,8 @@ public:
         if (whence == 0x10000 /* AVSEEK_SIZE */) return static_cast<std::int64_t>(total_size_);
         std::int64_t next = 0;
         if (whence == 0 /* SEEK_SET */) next = offset;
-        else if (whence == 1 /* SEEK_CUR */) next = static_cast<std::int64_t>(cursor_) + offset;
-        else if (whence == 2 /* SEEK_END */) next = static_cast<std::int64_t>(total_size_) + offset;
+        else if (whence == 1 /* SEEK_CUR */) next = offset>INT64_MAX-static_cast<std::int64_t>(cursor_) ? INT64_MAX : static_cast<std::int64_t>(cursor_) + offset;
+        else if (whence == 2 /* SEEK_END */) next = offset>INT64_MAX-static_cast<std::int64_t>(total_size_) ? INT64_MAX : static_cast<std::int64_t>(total_size_) + offset;
         else return -1;
         if (next < 0) next = 0;
         if (static_cast<std::uint64_t>(next) > total_size_) next = static_cast<std::int64_t>(total_size_);
@@ -504,5 +121,192 @@ public:
         buf_.clear();
     }
 };
-}
 
+class VideoStreamClient {
+#ifdef TROFY_LOCAL_READER
+    ReaderSocket socket_;
+    HttpRangeStream range_;
+    unsigned profile_=0;
+    std::string key_;
+    const std::atomic<bool>* cancel_=nullptr;
+    std::uint64_t file_size_=0,cursor_=0;
+    bool open_=false;
+    bool fallback(){
+        return !*cancel_&&range_.open(this,[](void* ctx,std::uint64_t start,std::uint64_t end,
+                     std::uint64_t& total,int& status,std::string& body){
+            auto& self=*static_cast<VideoStreamClient*>(ctx);
+            return web_range(self.profile_,self.key_,*self.cancel_,start,end,total,status,body);
+        });
+    }
+    static void set_err(std::string* out, const std::string& msg) {
+        if (out) *out = msg;
+    }
+
+    bool send_all(const void* p,std::size_t n,const std::atomic<bool>& cancel,int ms){
+        return socket_.transfer(const_cast<void*>(p),n,true,cancel,ReaderClock::now()+std::chrono::milliseconds(ms));
+    }
+    bool recv_all(void* p,std::size_t n,const std::atomic<bool>& cancel,int ms){
+        return socket_.transfer(p,n,false,cancel,ReaderClock::now()+std::chrono::milliseconds(ms));
+    }
+    static std::string describe_ext(const std::string& key) {
+        const auto dot = key.rfind('.');
+        if (dot == std::string::npos || dot + 1 >= key.size()) return "none";
+        return key.substr(dot);
+    }
+
+    static std::string format_header_err(const VideoStreamHeader& hdr) {
+        switch(hdr.status){
+            case 1:return "TFV1 rejected key";
+            case 2:return "TFV1 open="+std::to_string(hdr.length&255)+" raw="+std::to_string((hdr.length>>8)&255);
+            case 3:return "TFV1 fstat";
+            case 4:return "TFV1 empty clip";
+            default:return "TFV1 status="+std::to_string(hdr.status);
+        }
+    }
+#endif
+
+public:
+    ~VideoStreamClient() { close(); }
+
+    bool open(unsigned profile, const std::string& key, const std::atomic<bool>& cancel, std::string* out_error = nullptr, bool prefer_range = false) {
+        close();
+#ifndef TROFY_LOCAL_READER
+        (void)profile; (void)key; (void)cancel; (void)prefer_range;
+        if (out_error) *out_error = "local reader disabled in build";
+        return false;
+#else
+        if (!valid_video_stream_key(key.data(), key.size())) {
+            char buf[128]{};
+            std::snprintf(buf, sizeof buf, "invalid clip key (len=%zu, ext=%s)", key.size(), describe_ext(key).c_str());
+            set_err(out_error, buf);
+            return false;
+        }
+        profile_=profile;key_=key;cancel_=&cancel;
+        if(prefer_range&&fallback()){file_size_=range_.size();open_=true;return true;}
+        std::unique_lock<std::mutex> gate;
+        std::string stage;
+        if(socket_.start(cancel,ReaderClock::now()+std::chrono::seconds(4),gate,stage)){
+            const auto nonce=static_cast<std::uint64_t>(ReaderClock::now().time_since_epoch().count())|1ULL;
+            ReaderFrame frame{{'T','F','V','1'},profile,nonce,sizeof(VideoStreamOpen),0};
+            VideoStreamOpen req{};
+            std::memcpy(req.key,key.data(),key.size());
+            VideoStreamHeader hdr{};
+            if(!send_all(&frame,sizeof frame,cancel,1000)||!send_all(&req,sizeof req,cancel,1000))stage="TFV1 request";
+            else if(!recv_all(&hdr,sizeof hdr,cancel,2000))stage="TFV1 header";
+            else if(hdr.status||!hdr.size||hdr.size>INT64_MAX){
+                stage=format_header_err(hdr);
+                socket_.error=(hdr.status==2||hdr.status==3)?static_cast<int>(hdr.length&255):EINVAL;
+            }else{
+                file_size_=hdr.size;open_=true;
+                return true;
+            }
+        }
+        socket_.close();
+        if(gate.owns_lock())gate.unlock();
+        if(fallback()){file_size_=range_.size();open_=true;return true;}
+        set_err(out_error,stage+" HTTP="+std::to_string(range_.last_status()));
+        return false;
+#endif
+    }
+
+    int last_error() const {
+#ifdef TROFY_LOCAL_READER
+        return socket_.error;
+#else
+        return 0;
+#endif
+    }
+
+    std::uint64_t size() const {
+#ifdef TROFY_LOCAL_READER
+        return file_size_;
+#else
+        return 0;
+#endif
+    }
+
+    int read(unsigned char* dst, int max_bytes, const std::atomic<bool>& cancel) {
+#ifndef TROFY_LOCAL_READER
+        (void)dst; (void)max_bytes; (void)cancel;
+        return -1;
+#else
+        if (!open_ || !dst || max_bytes <= 0) return -1;
+        if (range_.size()) return range_.read(dst,max_bytes);
+        if (cursor_ >= file_size_) return 0; // Clean EOF for FFmpeg AVIOContext.
+        const std::uint32_t want = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(static_cast<std::uint64_t>(std::min(max_bytes, 512 * 1024)), file_size_ - cursor_));
+        VideoStreamRead req{cursor_, want, 1};
+        VideoStreamHeader hdr{};
+        if(!send_all(&req,sizeof req,cancel,2000)||!recv_all(&hdr,sizeof hdr,cancel,2000)
+           ||hdr.size!=file_size_||hdr.status||!hdr.length||hdr.length>want||!recv_all(dst,hdr.length,cancel,2000)){
+            socket_.close();
+            if(!fallback()||range_.size()!=file_size_||range_.seek(cursor_,0)<0){range_.close();return -1;}
+            return range_.read(dst,max_bytes);
+        }
+        cursor_ += hdr.length;
+        return static_cast<int>(hdr.length);
+#endif
+    }
+
+    std::int64_t seek(std::int64_t offset, int whence) {
+#ifndef TROFY_LOCAL_READER
+        (void)offset; (void)whence;
+        return -1;
+#else
+        if (!open_) return -1;
+        if (range_.size()) return range_.seek(offset,whence);
+        if (whence == 0x10000 /* AVSEEK_SIZE */) return static_cast<std::int64_t>(file_size_);
+        std::int64_t next = 0;
+        if (whence == 0 /* SEEK_SET */) next = offset;
+        else if (whence == 1 /* SEEK_CUR */) next = offset>INT64_MAX-static_cast<std::int64_t>(cursor_) ? INT64_MAX : static_cast<std::int64_t>(cursor_) + offset;
+        else if (whence == 2 /* SEEK_END */) next = offset>INT64_MAX-static_cast<std::int64_t>(file_size_) ? INT64_MAX : static_cast<std::int64_t>(file_size_) + offset;
+        else return -1;
+        if (next < 0) next = 0;
+        if (static_cast<std::uint64_t>(next) > file_size_) next = static_cast<std::int64_t>(file_size_);
+        cursor_ = static_cast<std::uint64_t>(next);
+        return next;
+#endif
+    }
+
+    void close() {
+#ifdef TROFY_LOCAL_READER
+        // Closing the peer wakes the payload even if cancellation interrupted a partial reply.
+        socket_.close();range_.close();key_.clear();cancel_=nullptr;
+        open_=false;cursor_=file_size_=0;
+#endif
+    }
+
+    static bool save_video_thumb(unsigned profile, const std::string& key, unsigned width, unsigned height, const std::uint32_t* argb, const std::atomic<bool>& cancel) {
+#ifndef TROFY_LOCAL_READER
+        (void)profile; (void)key; (void)width; (void)height; (void)argb; (void)cancel;
+        return false;
+#else
+        if (!argb || !width || !height || width > 1280 || height > 720) return false;
+        if (!valid_video_stream_key(key.data(), key.size())) return false;
+        if (trofy_reader_elf_size < 64 || trofy_reader_elf_size > 6 * 1024 * 1024) return false;
+        const std::size_t pixel_bytes = static_cast<std::size_t>(width) * height * 4;
+        if (sizeof(VideoThumbSave) + pixel_bytes > 4 * 1024 * 1024) return false;
+
+        std::unique_lock<std::mutex> gate;
+        ReaderSocket socket;std::string stage;
+        auto until=ReaderClock::now()+std::chrono::seconds(3);
+        if(!socket.start(cancel,until,gate,stage))return false;
+        auto send_bytes=[&](const void* p,std::size_t n){return socket.transfer(const_cast<void*>(p),n,true,cancel,until);};
+        auto recv_bytes=[&](void* p,std::size_t n){return socket.transfer(p,n,false,cancel,until);};
+        const auto nonce = static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) | 1ULL;
+        const auto amount = static_cast<std::uint32_t>(sizeof(VideoThumbSave) + pixel_bytes);
+        ReaderFrame frame{{'T', 'F', 'S', '6'}, profile, nonce, amount, 0};
+        VideoThumbSave hdr{width, height, {}};
+        std::memcpy(hdr.key, key.data(), key.size());
+        bool ok = send_bytes(&frame, sizeof frame) && send_bytes(&hdr, sizeof hdr) && send_bytes(argb, pixel_bytes);
+        if (ok) {
+            ReaderFrame reply{};
+            char ack = 0;
+            ok = recv_bytes(&reply, sizeof reply) && reader_frame(reply, "TFR2", profile, nonce, 64) && recv_bytes(&ack, 1) && ack == '1';
+        }
+        return ok;
+#endif
+    }
+};
+
+}

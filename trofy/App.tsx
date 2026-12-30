@@ -1,5 +1,5 @@
 import {SelectionRail} from "./selection";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { View, FocusScope,useFocus,useNavigationEvents } from "@ps5-react/core";
 import {SearchKeyboard} from "./search-keyboard";
 import {ControlHint,Footer} from "./footer";
@@ -104,7 +104,34 @@ function PlayHub() {
     [detailTab, setDetailTab] = useState("Resumo");
   const bootStart=useRef(Date.now());
   const showHolidayNotice=startupDone&&hydrated&&rawSnapshot.mode==="live"&&!keyboard&&!image&&!trophy&&!pinEditorOpen&&page!=="settings"&&page!=="diagnostics"&&preferences.holidayTheme&&!preferences.holidayNoticeSeen;
-  const snapshot=visibleCollection(rawSnapshot,preferences.hiddenGames);
+  const snapshot=useMemo(()=>visibleCollection(rawSnapshot,preferences.hiddenGames),[rawSnapshot,preferences.hiddenGames]);
+  const [recovering,setRecovering]=useState(false);
+  const [retrying,setRetrying]=useState(false);
+  const readerNotice=rawSnapshot.mode==="unavailable"||rawSnapshot.diagnostics?.some(code=>code.startsWith("LOADER:")||code.startsWith("CACHE:REFRESH_")||code==="READER:REFRESH_UNAVAILABLE");
+  function acceptSnapshot(value:Snapshot){
+    const previous=localSnapshot.current;
+    if(previous.games.length&&value.mode==="unavailable"&&value.diagnostics?.some(code=>code.startsWith("LOADER:"))){
+      value={...previous,partial:true,fromCache:true,diagnostics:value.diagnostics};
+    }
+    localSnapshot.current=value;
+    setSnapshot(value);
+  }
+  function retryReader(){
+    if(retrying)return;
+    setRetrying(true);
+    void boundedStartup(readStartup,STARTUP_BUDGET_MS).then(({snapshot:value})=>{
+      if(value.mode==="live"||!localSnapshot.current.games.length)acceptSnapshot(value);
+      setRetrying(false);
+    });
+  }
+  function recoverScreen(){
+    const current=localSnapshot.current;
+    acceptSnapshot({...current,diagnostics:["UI:RENDER",...(current.diagnostics??[]).filter(code=>code!=="UI:RENDER")]});
+    setRecovering(true);
+    update({libraryLayout:"classic_grid",uiLayout:"classic"});
+    setQuery("");setLibraryPage(0);setGameFilter(false);setPhotoVisible(false);
+    go("games",{silent:true});
+  }
   const p = getThemePalette(theme, preferences.themeMode);
   useEffect(()=>{
     if(showHolidayNotice){
@@ -144,7 +171,7 @@ function PlayHub() {
       ...previews.filter(m=>!m.artKey&&!homePreviews.ids.has(m.id)).map(m=>({kind:"mediaThumb" as const,id:m.id})),
     ];
   })():[];
-  useEffect(()=>subscribeStartupRefresh(value=>{localSnapshot.current=value;setSnapshot(value);}),[]);
+  useEffect(()=>subscribeStartupRefresh(acceptSnapshot),[]);
   const homeArt = useHomeArt(snapshot.games[0]);
   const homeRevealedRef=useRef(false);
   const [homeReadyTick,setHomeReadyTick]=useState(0);
@@ -158,8 +185,7 @@ function PlayHub() {
         ...s,
         diagnostics: [timedOut ? "STARTUP:TIMEOUT" : s.mode === "demo" ? "PREVIEW:DEMO" : s.mode === "live" ? "READER:NO_CODES" : "STARTUP:FAILED"],
       };
-      localSnapshot.current = loaded;
-      setSnapshot(loaded);
+      acceptSnapshot(loaded);
       setStartupDone(true);
     });
     return () => { active = false; };
@@ -235,6 +261,7 @@ function PlayHub() {
   void homeFocus;
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
     if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
+    if(next!=="games")setRecovering(false);
     if(next==="settings"){
       if(options?.settingsSection)setSettingsSection(options.settingsSection);
       else if(page!=="diagnostics")setSettingsSection("language");
@@ -460,6 +487,8 @@ function PlayHub() {
   }
   const carousel=page==="games"&&!selected;
   const albumGallery=page==="gallery"&&!selected;
+  const mediaActive=albumGallery||!!image||!!selected&&detailTab==="Memórias";
+  useLayoutEffect(()=>{if(!image)globalThis.__trofyArtwork?.mediaPriority?.(mediaActive,false);},[mediaActive,image]);
   return (
     <FocusScope autoFocus={!carousel} onBack={back} onAction={tabs}>
       <View
@@ -471,16 +500,23 @@ function PlayHub() {
         }}
       >
         {openingAssets.map(asset=><OpeningImage key={asset.kind+":"+asset.id} {...asset}/>)}
+        <InterfaceBoundary key={recovering?"classic":"screen"} onRecover={recovering?undefined:recoverScreen}>
         <ArtworkActivity active={!image&&!trophy}>
         {selected ? <GameBackdrop key={`backdrop-${selected.id}`} game={selected} p={p} cachedSource={selected.id === snapshot.games[0]?.id && homeArt.wallpaper ? homeArt.source : undefined} /> : null}
         <FocusScope key={`${page}:${selected?.id ?? "overview"}`} autoFocus={!carousel}>
-          {!startupDone ? <Box w={1600} h={900} c={p.bg} /> : page === "diagnostics" ? content() : carousel ? <LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>
+          {!startupDone ? <Box w={1600} h={900} c={p.bg} /> : page === "diagnostics" ? content() : carousel ? <InterfaceBoundary key={preferences.libraryLayout} onRecover={recovering?undefined:recoverScreen}><LibraryCarousel {...props} onPhotoVisibilityChange={setPhotoVisible} index={libraryPage} setIndex={setLibraryPage} filter={gameFilter} setFilter={setGameFilter} query={query} clearQuery={()=>setQuery("")} search={search} openTrophies={g=>open(g,"Troféus")}/></InterfaceBoundary> : albumGallery?<AlbumGallery {...props} search={search}/>: page === "home" && !selected ? <Home {...props} /> : <>
             {!selected&&page!=="settings"&&page!=="stats"&&<Box x={155} y={108} w={1290}><CollectionMetrics s={snapshot} p={p} width={1290} /></Box>}
             <Box x={155} y={page==="settings"?110:selected||page==="stats"?128:190} w={1290} h={658}>{content()}</Box>
           </>}
           {startupDone&&page!=="diagnostics"&&!carousel&&!albumGallery ? <ConsoleHeader p={p} s={snapshot} page={page} home={page === "home" && !selected} go={go} search={search} trophyFilter={trophyFilter} /> : null}
         </FocusScope>
         </ArtworkActivity>
+        </InterfaceBoundary>
+        {startupDone&&readerNotice&&page==="home"&&!image&&!keyboard?<Box x={400} y={760} w={800} h={64} c={p.card} style={{alignItems:"center",justifyContent:"center"}}>
+          <Button p={p} focusKey="reader-retry" onPress={retryReader}>
+            <Label translate={false} size={20} color={p.ink}>{retrying?"Checking elfldr…":"Check elfldr on port 9021 · Retry"}</Label>
+          </Button>
+        </Box>:null}
         {startupDone&&page!=="diagnostics"&&!photoVisible?<HeaderUnderline p={p} page={page} home={page==="home"&&!selected} focusedKey={focusedKey}/>:null}
         {startupDone&&page!=="diagnostics"&&!carousel?<Footer background={p.bg} right={snapshot.mode==="demo"?<Label size={12} color={p.muted}>Demonstração · Dados ilustrativos</Label>:undefined}>
           <ControlHint control="X" label={focusedKey?.startsWith("nav-")?"Selecionar":focusedKey?.startsWith("memory-")?"Abrir prévia":focusedKey?.startsWith("trophy-card-")?"Ver conquista":page==="home"||page==="activity"||page==="stats"?"Abrir registro":"Selecionar"} color={p.muted}/>

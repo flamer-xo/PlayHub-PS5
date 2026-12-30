@@ -37,7 +37,7 @@ prefix = (ROOT / 'tests/ui-runtime-fixtures.js').read_text(encoding='utf-8')
 footer = (ROOT / 'tests/ui-runtime-assertions.js').read_text(encoding='utf-8')
 source = bundle.read_text(encoding='utf-8')
 reports = []
-for scenario in ('media', 'slow-media', 'media-error', 'startup-timeout', 'catalog500', 'render-error', 'settings', 'web-settings', 'update-ui', 'hero-cache', 'carousel', 'session-store', 'persistent-settings', 'hide-game', 'warm-cache', 'navigation', 'feedback', 'gallery', 'gallery-atomic', 'trophy-controls', 'search-keyboard', 'nav-sound', 'photo-controls', 'image-reuse', 'startup-visuals', 'startup-art-timeout', 'photo-shortcut', 'photo-memory', 'photo-pending', 'gallery-empty', 'memory-diagnostics', 'locale-en', 'locale-es', 'locale-fr', 'locale-missing', 'trophy-detail', 'gallery-window', 'gallery-polish'):
+for scenario in ('media', 'slow-media', 'media-error', 'startup-timeout', 'catalog500', 'render-error', 'settings', 'web-settings', 'update-ui', 'hero-cache', 'carousel', 'session-store', 'persistent-settings', 'hide-game', 'warm-cache', 'navigation', 'feedback', 'gallery', 'gallery-atomic', 'trophy-controls', 'search-keyboard', 'nav-sound', 'photo-controls', 'image-reuse', 'startup-visuals', 'startup-art-timeout', 'photo-shortcut', 'photo-memory', 'photo-pending', 'gallery-empty', 'memory-diagnostics', 'locale-en', 'locale-es', 'locale-fr', 'locale-missing', 'trophy-detail', 'gallery-window', 'gallery-polish', 'layouts-0', 'layouts-1', 'layouts-34', 'layouts-500'):
     test = out / ('case-' + scenario + '.js')
     test.write_text('globalThis.__case=' + json.dumps(scenario) + ';\n' + prefix + '\n' + source + '\n' + footer, encoding='utf-8')
     run = subprocess.run([str(out / 'trofy-ui-runtime'), str(test)], capture_output=True, text=True, timeout=120)
@@ -46,7 +46,10 @@ for scenario in ('media', 'slow-media', 'media-error', 'startup-timeout', 'catal
     if run.returncode:
         print(run.stderr[-4000:])
         raise SystemExit(run.returncode)
-    reports.append({'scenario': scenario, 'passed': True})
+    peak = int(re.search(r'ARENA_PEAK=(\d+)', run.stdout).group(1))
+    if not 0 < peak < 24 * 1024 * 1024:
+        raise RuntimeError(f'{scenario} exceeded QuickJS memory budget')
+    reports.append({'scenario': scenario, 'passed': True, 'arena_peak_bytes': peak})
     # Logs retain the result; do not keep 28 duplicate bundles on the PC/CI.
     test.unlink()
 (out / 'results.json').write_text(json.dumps({'bundle': str(bundle.relative_to(ROOT)), 'native_lite_profile': True, 'software_compositor': True, 'PS5_GPU_tested': False, 'JS_heap_MiB': 24, 'scenarios': reports}, indent=2) + '\n')

@@ -81,17 +81,24 @@ export function MediaViewer({
   const video = active.kind === "video";
   const playableVideo = video && /\.(mp4|webm)$/i.test(active.id);
   const display = globalThis.__trofyDisplay;
+  useLayoutEffect(()=>{
+    globalThis.__trofyArtwork?.mediaPriority?.(true,playableVideo);
+    return ()=>globalThis.__trofyArtwork?.mediaPriority?.(true,false);
+  },[playableVideo]);
 
   // Frame-1 instant 4K check: if native GL texture LRU already holds this photo,
   // bind it immediately on frame 1 with zero blurry thumbnail flash.
   const cachedInDisplay = !video && !active.artKey && Boolean(display?.hasPhoto?.(active.id));
-  const original = useOriginalArtState("photo", active.id, !active.artKey && (!playableVideo || !playing));
-  // Never flash a blurry thumbnail for photos when native 4K is loading/cached;
-  // only show sidecar thumbnail for video stills when video isn't playing.
-  const videoThumb = video && !original.source
+  const original = useOriginalArtState("photo", active.id, !active.artKey && !video);
+  // Lease only a resident grid image. Never enqueue a thumbnail ahead of a photo.
+  const preview = !cachedInDisplay && !original.source && !active.artKey
     ? globalThis.__trofyArtwork?.peek?.("mediaThumb", active.id)?.source
     : undefined;
-  const source = original.source ?? (video ? videoThumb : undefined) ?? art[active.artKey as keyof typeof art];
+  useOriginalArtState("mediaThumb", active.id, Boolean(preview) && !video);
+  const source = original.source ?? preview ?? art[active.artKey as keyof typeof art];
+  const photoError = !video && !cachedInDisplay && !original.source && original.error
+    ? `${original.error}${original.error.includes("errno=") ? "" : " errno=n/a"} · ${Array.from(active.id).slice(-48).join("")}`
+    : "";
   const resolution = !video && original.width && original.height ? ` · ${original.width} × ${original.height}` : "";
   const photos = items.filter(item => item.kind !== "video");
 
@@ -246,10 +253,10 @@ export function MediaViewer({
         />
         {!cachedInDisplay && source ? (
           <Image source={source} resizeMode="contain" style={{ width: 1600, height: 900 }} />
-        ) : !cachedInDisplay && !playing ? (
+        ) : !cachedInDisplay && !playing && !video && !photoError ? (
           <Box w={1600} h={900} style={{ alignItems: "center", justifyContent: "center" }}>
             <Label size={22} color="#B7C9DD">
-              {original.pending ? "Carregando imagem" : "Imagem indisponível nesta leitura"}
+              Carregando imagem
             </Label>
           </Box>
         ) : null}
@@ -306,10 +313,10 @@ export function MediaViewer({
               </Box>
             </Box>
           </>
-        ) : video && !playing && videoError ? (
+        ) : photoError || (video && !playing && videoError) ? (
           <Box x={80} y={828} w={1440} h={36} c="#071120CC" style={{ borderRadius: 8, paddingLeft: 16, paddingRight: 16, justifyContent: "center", overflow: "hidden" }}>
             <Label translate={false} size={16} color="#D4E7FA" lines={1} style={{ width: 1408 }}>
-              {fallbackNote}
+              {photoError || fallbackNote}
             </Label>
           </Box>
         ) : null}

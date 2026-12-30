@@ -5,6 +5,7 @@
 #define TROFY_LOCAL_READER 1
 
 #include "../native/video_player.hpp"
+#include "../native/reader_broker.hpp"
 
 #include <atomic>
 #include <cassert>
@@ -25,7 +26,8 @@ static_assert(sizeof(off_t) >= 8, "64-bit off_t required");
 // --- Mock PS5 loopback loader (TFV1) backed by real POSIX 64-bit file I/O ---
 namespace {
 std::string g_media_root;
-int g_fake_errno = 0;
+thread_local int g_fake_errno = 0;
+std::atomic<int> uploading{0}, resets{0}, attempts{0};
 int g_next_sock = 100;
 std::atomic<int> g_open_sockets{0};
 std::atomic<int> g_open_pools{0};
@@ -37,6 +39,7 @@ struct MockConn {
     std::string tx_buf;
     std::string rx_buf;
     std::size_t rx_off = 0;
+    bool sending = false;
     bool got_elf = false;
     bool got_frame = false;
     bool stream_open = false;
@@ -53,8 +56,8 @@ std::map<int, MockConn> g_conns;
 } // namespace
 
 extern "C" {
-const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
-const unsigned long trofy_reader_elf_size = 64;
+extern const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
+extern const unsigned long trofy_reader_elf_size = 64;
 
 int sceKernelUsleep(unsigned usec) { return ::usleep(usec); }
 int sceNetInit(void) { g_net_refs++; return 0; }
@@ -73,6 +76,7 @@ int sceNetSocketClose(int s) {
     std::lock_guard<std::mutex> lock(g_mock_mu);
     auto it = g_conns.find(s);
     if (it != g_conns.end()) {
+        if(it->second.sending)--uploading;
         it->second.reset_file();
         g_conns.erase(it);
         g_open_sockets--;
@@ -81,16 +85,37 @@ int sceNetSocketClose(int s) {
 }
 int sceNetSetsockopt(int, int, int, const void*, std::uint32_t) { return 0; }
 int* sceNetErrnoLoc(void) { return &g_fake_errno; }
-int sceNetConnect(int, const void* addr, std::uint32_t sz) {
+static std::atomic<bool> saw_video_thread{false};
+int sceNetConnect(int s, const void* addr, std::uint32_t sz) {
+    char name[16]{};
+    if(!pthread_getname_np(pthread_self(),name,sizeof name)&&!strcmp(name,"playhub_video")){
+        pthread_attr_t attr;
+        size_t size=0;
+        assert(!pthread_getattr_np(pthread_self(),&attr));
+        assert(!pthread_attr_getstacksize(&attr,&size)&&size>=2*1024*1024);
+        pthread_attr_destroy(&attr);
+        saw_video_thread=true;
+    }
+    assert(++uploading==1);
+    ++attempts;
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    std::lock_guard<std::mutex> lock(g_mock_mu);
+    g_conns.at(s).sending=true;
     const auto* p = static_cast<const unsigned char*>(addr);
     assert(sz == 16 && p[0] == 16 && p[1] == 2 && p[4] == 127 && p[5] == 0 && p[6] == 0 && p[7] == 1);
     return 0;
 }
-int sceNetSend(int s, const void* data, std::size_t size, int) {
+int sceNetSend(int s, const void* data, std::size_t size, int flags) {
+    assert(flags & 0x20000);
     std::lock_guard<std::mutex> lock(g_mock_mu);
     auto it = g_conns.find(s);
     if (it == g_conns.end()) return -1;
     auto& c = it->second;
+    if(!c.got_elf && resets>0){
+        const int errors[]={EAGAIN,EPIPE,54};
+        g_fake_errno=errors[--resets];
+        return -1;
+    }
     c.tx_buf.append(static_cast<const char*>(data), size);
 
     if (!c.got_elf && c.tx_buf.size() >= trofy_reader_elf_size) {
@@ -101,6 +126,35 @@ int sceNetSend(int s, const void* data, std::size_t size, int) {
         std::memcpy(&c.frame, c.tx_buf.data(), sizeof(trofy::ReaderFrame));
         c.tx_buf.erase(0, sizeof(trofy::ReaderFrame));
         c.got_frame = true;
+        c.sending=false;
+        --uploading;
+    }
+    auto reply=[&](const char* magic,unsigned bytes){
+        auto f=c.frame;std::memcpy(f.magic,magic,4);f.amount=bytes;f.reserved=0;
+        c.rx_buf.append(reinterpret_cast<const char*>(&f),sizeof f);
+    };
+    if(c.got_frame&&!std::memcmp(c.frame.magic,"TFW1",4)){
+        if(c.tx_buf.empty()){reply("TFR2",11);c.rx_buf+="WEB:STANDBYA";}
+        else{
+            assert(c.tx_buf.starts_with("GET /clip HTTP/1.1")&&c.tx_buf.find("Range: bytes=0-")!=std::string::npos);
+            c.rx_buf+="HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/4\r\nContent-Length: 4\r\n\r\ntest";
+            c.tx_buf.clear();
+        }
+        return static_cast<int>(size);
+    }
+    if(c.got_frame&&!std::memcmp(c.frame.magic,"TFA3",4)){
+        if(c.tx_buf.size()==c.frame.amount){
+            trofy::ArtWireBatch batch{};
+            assert(c.tx_buf.size()<=sizeof batch);
+            std::memcpy(&batch,c.tx_buf.data(),c.tx_buf.size());
+            for(unsigned i=0;i<batch.count;++i){
+                trofy::ArtWireImage img{0,1,1,i};
+                reply("TFI3",sizeof img+4);
+                c.rx_buf.append(reinterpret_cast<const char*>(&img),sizeof img);
+                c.rx_buf.append(4,'x');
+            }
+        }
+        return static_cast<int>(size);
     }
     if (c.got_frame && !c.stream_open && c.tx_buf.size() >= sizeof(trofy::VideoStreamOpen)) {
         trofy::VideoStreamOpen req{};
@@ -254,10 +308,15 @@ static void test_clip(const std::string& label, const std::string& key, int expe
     }
     assert(first_frame.width > 0 && first_frame.height > 0);
     assert(first_frame.bit_depth == expected_bits);
+    if(expected_bits==10)assert(first_frame.width==3840&&first_frame.height==2160);
     const std::size_t bpp = expected_bits > 8 ? 2u : 1u;
-    assert(first_frame.y.size() == static_cast<std::size_t>(first_frame.width) * first_frame.height * bpp);
-    assert(first_frame.u.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
-    assert(first_frame.v.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
+    assert(first_frame.owner && first_frame.owner->buf[0]);
+    assert(first_frame.y.data()==first_frame.owner->data[0] && first_frame.u.data()==first_frame.owner->data[1]
+           && first_frame.v.data()==first_frame.owner->data[2]);
+    assert(first_frame.stride_y>=first_frame.width && first_frame.stride_uv>=first_frame.width/2);
+    assert(first_frame.y.size()==((first_frame.height-1)*first_frame.stride_y+first_frame.width)*bpp);
+    assert(first_frame.u.size()==((first_frame.height/2-1)*first_frame.stride_uv+first_frame.width/2)*bpp);
+    assert(first_frame.v.size()==first_frame.u.size());
     if (expected_cs >= 0) assert(first_frame.colorspace == expected_cs);
     if (expected_trc >= 0) assert(first_frame.transfer == expected_trc);
 
@@ -325,13 +384,40 @@ int main(int argc, char** argv) {
         return 2;
     }
     g_media_root = argv[1];
+    {
+        std::atomic<bool> cancel{false};
+        assert(trofy::read_through_loader(1,cancel,3000,{"","web",""})=="WEB:STANDBY");
+        trofy::receive_web_events();
+        assert(trofy::avatar_change.exchange(0)==1);
+        resets=3;
+        auto art=[&](std::vector<trofy::ArtRequest> batch){
+            auto out=trofy::read_original_batch(1,cancel,3000,batch,4096);
+            for(auto& item:out)assert(item.error.empty()&&item.image.argb.size()==1);
+        };
+        std::thread covers([&]{art({{"cover","PPSA00001"},{"cover","PPSA00002"}});});
+        std::thread gallery([&]{art({{"mediaThumb","photo/Test Game/shot.png"},{"mediaThumb",argv[2]}});});
+        std::thread avatar([&]{art({{"avatar","profile"}});});
+        std::atomic<bool> stop{false};
+        trofy::VideoStreamClient stream;
+        unsigned char buf[16]{};
+        assert(stream.open(1,argv[2],stop)&&stream.seek(100,SEEK_SET)==100&&stream.read(buf,16,stop)==16);
+        stop=true;stream.close();
+        covers.join();gallery.join();avatar.join();
+        assert(!resets&&attempts==8&&!uploading);
+        assert(stream.open(1,"video/test/missing.mp4",cancel)&&stream.read(buf,16,cancel)==4&&!std::memcmp(buf,"test",4));
+        stream.close();trofy::close_web_session();
+        assert(!g_open_sockets&&!g_open_pools&&!g_net_refs);
+        std::puts("PASS: serialized concurrent uploads, reset/pipe/again retries, avatar event, seek/cancel, private Range fallback");
+    }
     test_key_validation();
 
     // Missing file must return a specific errno diagnostic with resolved path tail.
     {
         trofy::NativeVideoPlayer missing;
-        assert(!missing.open(1, "video/NPXS40087/PPSA00001/000/does_not_exist.webm"));
+        assert(missing.open(1, "video/NPXS40087/PPSA00001/000/does_not_exist.webm"));
+        for(int i=0;i<400&&missing.running();++i)std::this_thread::sleep_for(std::chrono::milliseconds(10));
         const std::string err = missing.progress().error;
+        assert(err.find("errno=")!=err.npos&&err.find("ELF=64")!=err.npos);
         assert(err.find("open=") != std::string::npos);
         assert(err.find("path=") != std::string::npos);
         assert(err.find("does_not_exist.webm") != std::string::npos);
@@ -376,6 +462,7 @@ int main(int argc, char** argv) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
 
+    assert(saw_video_thread);
     // Rapid switching stress test across all clips.
     {
         trofy::NativeVideoPlayer rapid;

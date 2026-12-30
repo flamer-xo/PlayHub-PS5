@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <string>
 namespace trofy {
 // Metadata only. Originals use a separate bounded binary stream on demand.
 constexpr std::uint32_t reader_max_bytes = 2 * 1024 * 1024;
@@ -9,14 +10,15 @@ constexpr char reader_ready[]="TFY3";
 constexpr unsigned art_batch_max=16;
 struct PageWireRequest {std::uint32_t budget_ms,kind;char game[10],cursor[102];};
 static_assert(sizeof(PageWireRequest)==120);
-struct ArtWireRequest {std::uint32_t kind;char key[160];};
+constexpr std::size_t capture_key_limit=240;
+struct ArtWireRequest {std::uint32_t kind;char key[244];};
 struct ArtWireBatch {std::uint32_t count,budget_ms,pixel_budget,reserved;ArtWireRequest requests[art_batch_max];};
 struct ArtWireImage {std::uint32_t status,width,height,index;};
 struct VideoStreamOpen {std::uint32_t reserved;char key[248];};
 struct VideoStreamRead {std::uint64_t offset;std::uint32_t length,op;};
 struct VideoStreamHeader {std::uint64_t size;std::uint32_t status,length;};
 struct VideoThumbSave {std::uint32_t width,height;char key[248];};
-static_assert(sizeof(ArtWireRequest)==164&&sizeof(ArtWireImage)==16);
+static_assert(sizeof(ArtWireRequest)==248&&sizeof(ArtWireImage)==16);
 static_assert(sizeof(VideoStreamOpen)==252&&sizeof(VideoStreamRead)==16&&sizeof(VideoStreamHeader)==16);
 static_assert(sizeof(VideoThumbSave)==256);
 // Shared video key validator matching collector safe_media_segment() so client and payload never diverge.
@@ -52,6 +54,14 @@ inline bool valid_video_stream_key(const char* data,std::size_t len){
         return true;
     };
     return ends_ci(".webm")||ends_ci(".mp4")||ends_ci(".mkv")||ends_ci(".mov");
+}
+inline bool valid_art_key(const std::string& kind,const std::string& key){
+    if(key.empty()||key.size()>capture_key_limit||key.find("..")!=key.npos)return false;
+    if((kind=="mediaThumb"||kind=="photo")&&(key.starts_with("video/")||key.starts_with("photo/"))){
+        for(unsigned char c:key)if(c<32||c==127||c=='\\')return false;
+        return key.back()!='/'&&key.find("//")==key.npos&&key.find("/.")==key.npos;
+    }
+    return key.size()<160&&key.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.")==key.npos;
 }
 struct ReaderFrame { char magic[4]; std::uint32_t profile; std::uint64_t nonce; std::uint32_t amount; std::uint32_t reserved; };
 static_assert(sizeof(ReaderFrame)==24);

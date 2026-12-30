@@ -7,7 +7,9 @@
 namespace trofy {
 struct OriginalImage {unsigned width=0,height=0;std::vector<std::uint32_t> argb;bool opaque=false;};
 constexpr std::size_t original_image_pixels=8*1024*1024;
-constexpr std::size_t original_source_limit=16*1024*1024;
+constexpr std::size_t original_source_limit=16*1024*1024; // non-capture assets
+constexpr std::size_t capture_source_limit=64*1024*1024;
+constexpr std::size_t photo_pixel_limit=capture_source_limit/sizeof(std::uint32_t);
 // Maximum pixels kept in the app, independent of collection size. Runtime
 // adapts this down if a smaller main heap was obtained. Transport is unchanged.
 constexpr std::size_t original_cache_budget=192*1024*1024;

@@ -1,5 +1,10 @@
 import { getLibraryLayout, type LibraryLayoutId } from "./ui-config.ts";
 
+export function libraryIndex(index:number,total:number):number {
+  if (!Number.isFinite(index) || !Number.isFinite(total)) return 0;
+  return Math.max(0, Math.min(Math.trunc(index), Math.trunc(total) - 1));
+}
+
 export interface LibraryWindow {
   start: number;
   end: number;
@@ -15,9 +20,10 @@ export function computeLibraryWindow(
   index: number,
   total: number,
 ): LibraryWindow {
+  total = Number.isFinite(total) ? Math.trunc(total) : 0;
   if (total <= 0) return { start: 0, end: 0, count: 0 };
   const cfg = getLibraryLayout(layoutId);
-  const pos = Math.max(0, Math.min(index, total - 1));
+  const pos = libraryIndex(index,total);
   if (layoutId === "cover_flow") {
     const start = Math.max(0, Math.min(pos - 3, Math.max(0, total - 7)));
     const end = Math.min(total, start + 7);
@@ -57,9 +63,10 @@ export function resolveLibraryMove(
   total: number,
   action: "left" | "right" | "up" | "down" | "l2" | "r2",
 ): number | null {
+  total = Number.isFinite(total) ? Math.trunc(total) : 0;
   if (total <= 0) return null;
   const cfg = getLibraryLayout(layoutId);
-  const pos = Math.max(0, Math.min(index, total - 1));
+  const pos = libraryIndex(index,total);
   if (action === "l2") return Math.max(0, pos - cfg.pageStride);
   if (action === "r2") return Math.min(total - 1, pos + cfg.pageStride);
 

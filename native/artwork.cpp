@@ -116,15 +116,16 @@ bool original_raster(const std::vector<unsigned char>& png,OriginalImage& result
     result={};constexpr unsigned char signature[]={137,80,78,71,13,10,26,10};
     if(required_pixels)*required_pixels=0;
     bool jpeg=png.size()>=3&&png[0]==255&&png[1]==216&&png[2]==255;
-    if(png.size()<33||png.size()>original_source_limit||(!jpeg&&std::memcmp(png.data(),signature,8)))return false;
+    if(png.size()<33||png.size()>capture_source_limit||(!jpeg&&std::memcmp(png.data(),signature,8)))return false;
     int w=0,h=0,c=0;
     if(!stbi_info_from_memory(png.data(),static_cast<int>(png.size()),&w,&h,&c)||w<1||h<1
-       ||w>8192||h>8192||std::size_t(w)*h>original_image_pixels)return false;
+       ||w>8192||h>8192||std::size_t(w)*h>photo_pixel_limit)return false;
     if(required_pixels)*required_pixels=std::size_t(w)*h;
     if(std::size_t(w)*h>max_pixels)return false;
     // Serial, isolated asset decoder: preserve the native dimensions and
     // RGBA channels. Refuse an over-budget source instead of shrinking it.
-    decode_limit=80*1024*1024;
+    // stb holds compressed IDAT and the inflated scanlines concurrently.
+    decode_limit=(png.size()>original_source_limit||std::size_t(w)*h>original_image_pixels?144u:80u)*1024*1024;
     auto source=stbi_load_from_memory(png.data(),static_cast<int>(png.size()),&w,&h,&c,4);
     decode_limit=12*1024*1024;
     if(!source)return false;

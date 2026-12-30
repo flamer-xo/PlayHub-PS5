@@ -21,7 +21,8 @@ const forget = (id) => { for (const child of __qa.children.get(id) ?? []) forget
 NativeUI.destroyNode = (id) => { forget(id); return destroy(id); };
 NativeUI.setTextSpans = (id, value) => { const old = __qa.nodes.get(id); if (old && value.length) old.text = value.map(v => v.text ?? "").join(""); return spans(id, value); };
 
-const count = __case === "gallery-window" ? 9 : __case === "gallery" ? 4 : __case === "catalog500" ? 500 : ["carousel","feedback","trophy-controls","photo-memory"].includes(__case) ? 14 : 2;
+const layoutStress=__case.startsWith("layouts-");
+const count = layoutStress?Number(__case.slice(8)):__case === "gallery-window" ? 9 : __case === "gallery" ? 4 : __case === "catalog500" ? 500 : ["carousel","feedback","trophy-controls","photo-memory"].includes(__case) ? 14 : 2;
 const games = Array.from({ length: count }, (_, i) => ({ id: "PPSA" + String(i + 1).padStart(5, "0"), title: __case === "render-error" ? null : "Local game " + (i + 1), platform: "PS5", minutes: 60, earned: 1, total: 36, lastPlayed: "2026-10-16T09:00:00Z", genre: "", description: "", timeKnown: true, trophiesKnown: true }));
 const data = { profile: "PC mock", games, trophies: [], memories: [], mode: "live", detailsDeferred: count > 24 };
 if(__case==="trophy-controls"){
@@ -108,6 +109,9 @@ if(__case==="hero-cache"||__case==="photo-controls"||__case==="photo-memory"||__
  };
 }
 if(__case==="warm-cache"){
+ let reads=0;
+ __trofyReadOnly.readStartup=()=>({name:"PC mock",pending:true,cached:data});
+ __trofyReadOnly.pollStartup=()=>++reads===1?{mode:"unavailable",games:[],memories:[],trophies:[],diagnostics:["LOADER:SEND_ELF"]}:data;
  const cached=new Map();let token=0;__qa.prefetched=0;
  globalThis.__trofyArtwork={
   prefetch(kind,key){__qa.prefetched++;cached.set(kind+":"+key,{token:0,source:"pc-warm-"+key,pending:false});},
@@ -154,7 +158,7 @@ globalThis.__trofyCollection = {
     ] };
     if((__case==="gallery-empty"&&game==="PPSA00001")||(__case==="carousel"&&game==="PPSA00006"))pending.memories=[];
     if(__case==="gallery-empty"&&game==="PPSA00002")pending.memories=[{ id: game + "-one", gameId: game, title: "Local photo", date: "2026-10-16T09:00:00.01Z", kind: "image" }];
-    if(__case==="gallery-polish"){
+    if(__case==="gallery-polish"||layoutStress){
       const photo=i=>({id:game+"-"+i+".png",gameId:game,title:"Captura de tela",kind:"image",date:"2026-10-16T09:00:00Z"});
       pending.memories=[photo(1),photo(2)];
       if(game==="PPSA00001")for(const ext of ["webm","mp4"])pending.memories.push({...photo(3),id:game+"-3."+ext,kind:"video",title:"Clipe de jogo",durationMs:29000});
@@ -200,23 +204,30 @@ if (typeof __refreshText === "function") {
 }
 
 
-if(__case==="gallery-polish"){
+if(__case==="gallery-polish"||layoutStress){
   __ps5ReactNative.language="en";
+  __qa.thumbs=new Set();
+  if(layoutStress){
+    __trofyFeedback={...__trofyFeedback,readPreferences(){return '{"holidayNoticeSeen":true,"libraryLayout":"unknown"}';},
+      savePreferences(value){__qa.layout=JSON.parse(value).libraryLayout;return false;}};
+  }
   __qa.transitions=[];__qa.commands=[];__qa.videos=[];__qa.livePhotos=new Set();__qa.prefetchedPhotos=[];__qa.cachedPhotos=new Set();
   let token=0;
-  const image=(kind,key)=>({source:"pc-"+key,width:3840,height:2160,pending:false});
+  const image=(kind,key)=>kind==="photo"&&key===__qa.delayedPhoto ? {pending:true}
+    : {source:(kind==="mediaThumb"?"pc-thumb-":"pc-")+key,width:3840,height:2160,pending:false};
   __trofyArtwork={
     peek:image,
     warmCovers(ids){__qa.warmed=ids;},
     prefetch(kind,key){if(kind==="photo"){__qa.prefetchedPhotos.push(key);__qa.cachedPhotos.add(key);}},
     cancelPrefetch(){},
-    retain(kind,key){token++;if(kind==="photo")__qa.livePhotos.add(token);return {...image(kind,key),token};},
-    release(id){__qa.livePhotos.delete(id);},poll(){return [];}
+    retain(kind,key){token++;if(kind==="mediaThumb")__qa.thumbs.add(key);if(kind==="photo")__qa.livePhotos.add(token);return {...image(kind,key),token};},
+    release(id){__qa.livePhotos.delete(id);},
+    poll(){return __qa.completedPhoto ? [...__qa.livePhotos].map(token=>({...image("photo",__qa.completedPhoto),token})) : [];}
   };
   globalThis.__trofyDisplay={
     transition(ms){__qa.transitions.push(ms);},
     photo(key,hud){__qa.photo=key;__qa.hud=hud;},
-    hasPhoto(key){return __qa.cachedPhotos.has(key);},
+    hasPhoto(key){return key!==__qa.delayedPhoto&&__qa.cachedPhotos.has(key);},
     prefetchPhoto(key){__qa.cachedPhotos.add(key);},
     video(key){__qa.videos.push(key);return true;},
     playing(){return true;},

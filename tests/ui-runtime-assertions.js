@@ -23,11 +23,12 @@ check(__qa.requests <= 2, "at most two metadata pages");
 if(__case==="startup-visuals")check(__qa.elapsed>=900&&__qa.elapsed<1250,"launch waits for visible originals and reveals promptly");
 if(__case==="startup-art-timeout")check(__qa.elapsed>=4950&&__qa.elapsed<5100,"hard boot deadline includes artwork");
 if (__case === "render-error") {
-  check(textExists("Código: UI:RENDER"), "render error gives an explicit fallback");
-  check(__qa.errors.length > 0, "intentional render fault was caught");
+  check(textExists("Sua biblioteca") && !textExists("Código: UI:RENDER"), "screen recovers to Library");
+  check(__qa.errors.includes("UI:RENDER"), "intentional render fault was logged");
 } else {
   check(__qa.errors.length === 0, "no native UI exceptions");
-  if (__case !== "startup-timeout") check(homeExists(), "home survived data and media arrival");
+  if (__case==="layouts-0")check(__ps5ReactFocus("nav-games"),"empty library reachable");
+  else if (__case !== "startup-timeout") check(homeExists(), "home survived data and media arrival");
   else check(__qa.canceled > 0 && __qa.requests === 0, "startup timeout cancels collection");
   if (["media", "slow-media", "catalog500"].includes(__case)) check(__qa.mediaReturned === 2, "metadata arrived without Date.parse");
 }
@@ -183,6 +184,9 @@ if(__case==="hide-game"){
 if(__case==="warm-cache"){
  const frames=()=>{for(let i=0;i<35;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  check(__qa.prefetched>0,"covers prewarmed before entering library");
+ check(homeExists()&&__ps5ReactFocus("reader-retry"),"catalog retained with visible loader Retry");
+ __ps5ReactDispatch("confirm");frames();
+ check(homeExists()&&!JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey==="reader-retry"),"live retry cleared the warning");
  check(__ps5ReactFocus("nav-games"),"library reachable");__ps5ReactDispatch("confirm");frames();
  check([...__qa.nodes.values()].some(n=>JSON.stringify(n).includes("pc-warm-PPSA00001")),"library uses native cached source");
  check(__ps5ReactFocus("nav-trophies"),"trophy tab reachable");__ps5ReactDispatch("confirm");frames();
@@ -583,7 +587,12 @@ if(__case==="gallery-polish"){
  focus("gallery-album-PPSA00001");press("right");
  focus("memory-PPSA00001-1.png");frames(10);
  check(__qa.prefetchedPhotos.includes("PPSA00001-1.png"),"speculative 4K pre-decode on grid focus");
+ __qa.delayedPhoto="PPSA00001-1.png";
  press("confirm");
+ check(!__qa.photo&&[...__qa.nodes.values()].some(n=>n.imageName==="pc-thumb-PPSA00001-1.png"&&n.width===1600),"resident thumbnail stays full-screen while waiting for 4K");
+ __qa.completedPhoto=__qa.delayedPhoto;__qa.delayedPhoto="";frames(6);
+ check(__qa.photo===__qa.completedPhoto,"resolved 4K replaces thumbnail");
+ __qa.completedPhoto="";
  check(__qa.livePhotos.size===1&&!__qa.hud&&!textExists("Slideshow"),"photo opens directly edge-to-edge with HUD OFF");
  check(__qa.prefetchedPhotos.includes("PPSA00001-2.png"),"neighbor N+1 pre-decoded at native 4K");
  // L1/R1 full-screen switching without backing out keeps HUD OFF.
@@ -602,5 +611,39 @@ if(__case==="gallery-polish"){
  focus("memory-PPSA00001-3.mp4");press("confirm");check(!__qa.hud,"MP4 opens with HUD OFF");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
  check(__qa.videos.includes("PPSA00001-3.mp4")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 native controls and cleanup");
  check(!__qa.errors.length,"polished gallery runs without errors");
+}
+if(layoutStress){
+ const frames=(n=8)=>{for(let i=0;i<n;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const press=a=>{__ps5ReactDispatch(a);frames();};
+ const focus=k=>{check(__ps5ReactFocus(k),"focus "+k);frames(3);};
+ const inspect=()=>JSON.parse(__ps5ReactInspect());
+ const layouts=["classic_grid","ps5_horizon","steam_poster","xbox_bento","switch_rail","cinematic_wide","cover_flow","art_wall","split_hero","monolith_cases","compact_vault"];
+ for(const layout of layouts){
+  if(layout!=="classic_grid"){
+   press("touchpad");focus("settings-layout");focus("settings-library-layout-next");press("confirm");
+   press("back");
+  }
+  check(__qa.layout===layout,"stored layout "+layout);
+  focus("nav-games");press("confirm");
+  for(const filter of ["ps5","ps4","platinum","in_progress","all"]){
+   focus("library-"+filter);press("confirm");
+   const cards=inspect().filter(n=>n.focusKey?.startsWith("library-cover-"));
+   if(filter==="all")check(!!cards.length===!!count,"catalog retained "+layout);
+   check(cards.length<=18&&cards.every(n=>Number.isFinite(n.x)&&Number.isFinite(n.y)&&Number(n.focusKey.slice(14))<count),"finite window "+layout);
+   if(cards.length){focus(cards[0].focusKey);press("right");press("down");press("r2");press("l2");}
+  }
+  check(!__qa.errors.length&&!textExists("Código: UI:RENDER"),"no boundary "+layout);
+ }
+ if(count){
+  focus("nav-gallery");press("confirm");frames(30);
+  const card="memory-PPSA00001-3.webm";
+  check(__qa.thumbs.has("PPSA00001-3.webm")&&__qa.thumbs.has("PPSA00001-1.png"),"visible thumbnails loaded");
+  focus(card);press("confirm");check(__qa.videos.includes("PPSA00001-3.webm")&&!__qa.hud,"clip playing");
+  press("back");frames(20);
+  check(__qa.dismissed&&inspect().some(n=>n.focused&&n.focusKey===card),"return to exact Gallery card");
+  focus("nav-games");press("confirm");
+  check(inspect().some(n=>n.focusKey?.startsWith("library-cover-")),"games still loaded");
+ }
+ check(!__qa.errors.length,"clean layout cycle");
 }
 console.log(JSON.stringify({ test: __case, passed: __runtime_failed === 0, dateParse: typeof Date.parse, memoryLimitMiB: 24, metadataPages: __qa.requests, splashRemoved: !textExists("Cada jogo, uma história.") }));
