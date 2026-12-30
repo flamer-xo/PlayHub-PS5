@@ -132,10 +132,13 @@ cross=build/'renderer'
 run([sdk/'bin/prospero-cmake','-S',framework/'native/ps5','-B',cross,'-DERUI_XFORM_W=672',f'-DER_ROOT={er}',f'-DFETCHCONTENT_SOURCE_DIR_QUICKJS={deps/"quickjsSource"}','-DCMAKE_BUILD_TYPE=Release'],'renderer-config')
 run(['cmake','--build',cross,'--target','er-bridge-quickjs','er-software','-j','4'],'renderer')
 
-# Keep the native arena independent of the QuickJS limit.
+# Keep the native arena boot-safe with tiered fallbacks independent of the QuickJS limit.
+# Default PS5 flexible memory (~448 MiB) cannot guarantee a contiguous 384 MiB reservation.
 heap=(hui/'src/runtime/app_heap.c').read_text()
-heap,n=re.subn(r'static const size_t hui_heap_sizes\[\] = \{.*?\};','static const size_t hui_heap_sizes[] = {384 * HUI_MIB};',heap,flags=re.S)
+heap,n=re.subn(r'static const size_t hui_heap_sizes\[\] = \{.*?\};','static const size_t hui_heap_sizes[] = {320 * HUI_MIB, 256 * HUI_MIB, 224 * HUI_MIB, 192 * HUI_MIB};',heap,flags=re.S)
 if n!=1:raise RuntimeError('Heap source changed; review the budget before building')
+if 'if (base == MAP_FAILED)' not in heap or 'continue;' not in heap:
+    raise RuntimeError('Heap allocator is missing safe MAP_FAILED fallback')
 (build/'app_heap.c').write_text(heap)
 bundle=(generated/'app.bundle.js').read_bytes()
 launch=(ROOT/'trofy/assets/trofy-launch.png').read_bytes()
@@ -398,6 +401,60 @@ for dependency in ('react','react-dom','scheduler'):
 (notices/'SQLITE-PUBLIC-DOMAIN').write_text('SQLite 3.54.0 is public domain: https://sqlite.org/copyright.html\n')
 (notices/'STB-IMAGE-LICENSE').write_text((reader/'stb_image.h').read_text().split('ALTERNATIVE A - MIT License',1)[1].split('ALTERNATIVE B',1)[0])
 run([tool,'self','--inspect','--file',package/'eboot.bin'],'inspect-self')
+# Verify the final signed PS5 eboot.bin contains zero AVX-512 / zmm instructions (AMD Zen 2).
+def audit_eboot_zmm(eboot_path,objdump_bin):
+    import struct,tempfile
+    data=Path(eboot_path).read_bytes()
+    if data[:4]!=b'\x4f\x15\x3d\x1d':
+        raise RuntimeError('Unexpected SELF magic in '+str(eboot_path))
+    num_entries=struct.unpack_from('<H',data,0x18)[0]
+    entries={}
+    for idx in range(num_entries):
+        props,off,filesz,_memsz=struct.unpack_from('<QQQQ',data,0x20+idx*32)
+        if props&0x800:entries[(props>>20)&0xfff]=(off,filesz)
+    elf_off=0x20+num_entries*32
+    if data[elf_off:elf_off+4]!=b'\x7fELF':
+        raise RuntimeError('Embedded ELF header not found in '+str(eboot_path))
+    e_phoff=struct.unpack_from('<Q',data,elf_off+32)[0]
+    e_phentsize,e_phnum=struct.unpack_from('<HH',data,elf_off+54)
+    exec_segs=[]
+    for idx in range(e_phnum):
+        p_type,p_flags,_p_offset,p_vaddr,_p_paddr,_p_filesz,_p_memsz,_p_align=struct.unpack_from('<IIQQQQQQ',data,elf_off+e_phoff+idx*e_phentsize)
+        if p_type==1 and (p_flags&1):
+            if idx not in entries:raise RuntimeError(f'Missing SELF segment for executable PT_LOAD[{idx}]')
+            s_off,s_sz=entries[idx]
+            exec_segs.append((p_vaddr,data[s_off:s_off+s_sz]))
+    if not exec_segs:raise RuntimeError('No executable PT_LOAD segment found in '+str(eboot_path))
+    zmm_re=re.compile(r'\bzmm\d+\b|\{k[0-7]\}|\{z\}|\{(?:rn|rd|ru|rz)-sae\}|\{sae\}|\{1to\d+\}',re.I)
+    total_insns=0;zmm_hits=[]
+    with tempfile.TemporaryDirectory() as tmp:
+        for seg_idx,(vaddr,text_bytes) in enumerate(exec_segs):
+            shstr=b'\x00.text\x00.shstrtab\x00'
+            text_off=64
+            shstr_off=text_off+len(text_bytes)
+            pad=(-shstr_off)&7
+            shoff=shstr_off+len(shstr)+pad
+            ehdr=struct.pack('<16sHHIQQQIHHHHHH',b'\x7fELF\x02\x01\x01'+b'\x00'*9,2,62,1,vaddr,0,shoff,0,64,0,0,64,3,2)
+            sh0=b'\x00'*64
+            sh1=struct.pack('<IIQQQQIIQQ',1,1,6,vaddr,text_off,len(text_bytes),0,0,16,0)
+            sh2=struct.pack('<IIQQQQIIQQ',7,3,0,0,shstr_off,len(shstr),0,0,1,0)
+            elf_obj=Path(tmp)/f'seg-{seg_idx}.elf'
+            elf_obj.write_bytes(ehdr+text_bytes+shstr+b'\x00'*pad+sh0+sh1+sh2)
+            proc=subprocess.Popen([str(objdump_bin),'-d','--triple=x86_64','--x86-asm-syntax=intel',str(elf_obj)],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            for line in proc.stdout:
+                parts=line.split('\t')
+                if len(parts)<3:continue
+                total_insns+=1
+                if zmm_re.search(parts[2]):zmm_hits.append(line.strip())
+            err=proc.stderr.read()
+            if proc.wait()!=0:raise RuntimeError(f'llvm-objdump failed on {eboot_path}: {err[-2000:]}')
+    if total_insns<1000:raise RuntimeError(f'Unexpectedly small disassembly for {eboot_path}: insns={total_insns}')
+    print(f'PS5 eboot.bin ISA audit: insns={total_insns} zmm_count={len(zmm_hits)}',flush=True)
+    (build/'zmm-audit.log').write_text(f'insns={total_insns}\nzmm_count={len(zmm_hits)}\n'+'\n'.join(zmm_hits[:20])+('\n' if zmm_hits else ''))
+    if zmm_hits:
+        for hit in zmm_hits[:20]:print('  FORBIDDEN AVX-512:',hit,flush=True)
+        raise RuntimeError(f'Forbidden AVX-512/zmm instruction(s) found in eboot.bin: zmm_count={len(zmm_hits)}')
+audit_eboot_zmm(package/'eboot.bin',llvm/'llvm-objdump')
 # Audit named imports before SCE conversion replaces them with opaque NIDs.
 run([llvm/'llvm-readelf','--dyn-syms',pie],'import-audit')
 audit=(build/'import-audit.log').read_text()
@@ -415,8 +472,8 @@ for source in sources:
         raise RuntimeError('Owned-store write bypass escaped its reviewed module: '+str(source))
 if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
-receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
-receipt['original_images']={'strategy':'native-resolution on demand; 640x360 Gallery; single native photo','arena_MiB':384,'gallery_MiB':96,'photo_MiB':64,'icons_MiB':48,'transport_budget_MiB':96,'asset_slots':253,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
+receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':320,'managed_heap_fallbacks_MiB':[256,224,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
+receipt['original_images']={'strategy':'native-resolution on demand; 640x360 Gallery; single native photo','arena_MiB':320,'arena_fallbacks_MiB':[256,224,192],'gallery_MiB':64,'photo_MiB':48,'icons_MiB':40,'covers_MiB':80,'transport_budget_MiB':96,'asset_slots':253,'scaled_for_arena':True,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
 receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'capture_expiry_seconds':13,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}

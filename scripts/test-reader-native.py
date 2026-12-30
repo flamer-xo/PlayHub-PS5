@@ -24,6 +24,8 @@ run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/p
 run([out/"photo-blup-host"])
 run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/feedback_pulse.cpp","-o",out/"feedback-pulse-host"])
 run([out/"feedback-pulse-host"])
+run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror",root/"tests/arena_budget.cpp","-o",out/"arena-budget-host"])
+run([out/"arena-budget-host"])
 if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/usr/include/x86_64-linux-gnu/libavformat/avformat.h").exists() or Path("/usr/include/libavformat/avformat.h").exists()):
     run([llvm/"clang++","-std=c++20","-O2","-Wall","-Wextra","-Werror","-DTROFY_HAVE_FFMPEG=1",
          *(["-I",os.environ["FFMPEG_INCLUDE_DIR"]] if os.environ.get("FFMPEG_INCLUDE_DIR") else []),

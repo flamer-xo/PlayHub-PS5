@@ -1,19 +1,81 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string_view>
 namespace trofy {
+constexpr std::size_t kBudgetMiB = 1024u * 1024u;
+// Boot-safe native arena tiers tried largest-first (must match hui_heap_sizes in scripts/build-ps5.py).
+constexpr std::array<std::size_t, 4> kArenaTiersMiB = {320u, 256u, 224u, 192u};
+constexpr std::size_t kArenaReserveBytes = 96u * kBudgetMiB;
+// Worst-case 4K ARGB photo (3840x2160x4 = 31.64 MiB; max valid capture is 8,388,608 px = 32 MiB).
+constexpr std::size_t kFull4kPhotoBytes = 3840u * 2160u * 4u;
+
 enum class PixelPool { Covers, Gallery, Icons, Photo };
 constexpr PixelPool pixel_pool(std::string_view kind) {
     return kind=="cover" ? PixelPool::Covers : kind=="mediaThumb" ? PixelPool::Gallery
         : kind=="photo" ? PixelPool::Photo : PixelPool::Icons;
 }
 constexpr std::size_t pool_bytes(PixelPool pool) {
-    return (pool==PixelPool::Photo ? 64u : pool==PixelPool::Icons ? 48u : 96u)*1024*1024;
+    return (pool==PixelPool::Photo ? 64u : pool==PixelPool::Icons ? 48u : 96u)*kBudgetMiB;
 }
 // Reserve registry entries for avatar, blurred backdrop and boot assets.
 constexpr std::size_t pool_slots(PixelPool pool) {
     return pool==PixelPool::Gallery ? 64 : pool==PixelPool::Icons ? 28 : pool==PixelPool::Photo ? 1 : 160;
+}
+struct ArenaBudget {
+    std::size_t arena_bytes;
+    std::size_t covers_bytes;
+    std::size_t gallery_bytes;
+    std::size_t icons_bytes;
+    std::size_t photo_bytes;
+    std::size_t covers_slots;
+    std::size_t gallery_slots;
+    std::size_t icons_slots;
+    static constexpr std::size_t photo_slots = 1u;
+    constexpr std::size_t cache_bytes() const { return covers_bytes + gallery_bytes + icons_bytes; }
+    constexpr std::size_t total_bytes() const { return cache_bytes() + photo_bytes; }
+    constexpr std::size_t bytes_for(PixelPool pool) const {
+        return pool==PixelPool::Covers ? covers_bytes
+             : pool==PixelPool::Gallery ? gallery_bytes
+             : pool==PixelPool::Photo ? photo_bytes
+             : icons_bytes;
+    }
+    constexpr std::size_t slots_for(PixelPool pool) const {
+        return pool==PixelPool::Covers ? covers_slots
+             : pool==PixelPool::Gallery ? gallery_slots
+             : pool==PixelPool::Photo ? photo_slots
+             : icons_slots;
+    }
+};
+// Scale pool caps to the actually mapped arena while preserving >=60 MiB for QuickJS/runtime
+// and >=36 MiB dedicated headroom for the single 4K full-screen photo slot.
+constexpr ArenaBudget pool_budget_for_arena(std::size_t arena_bytes) {
+    if (arena_bytes >= 384u * kBudgetMiB) {
+        return {arena_bytes, 96u * kBudgetMiB, 96u * kBudgetMiB, 48u * kBudgetMiB, 64u * kBudgetMiB, 160u, 64u, 28u};
+    }
+    if (arena_bytes >= 320u * kBudgetMiB) {
+        return {arena_bytes, 80u * kBudgetMiB, 64u * kBudgetMiB, 40u * kBudgetMiB, 48u * kBudgetMiB, 160u, 64u, 28u};
+    }
+    if (arena_bytes >= 256u * kBudgetMiB) {
+        return {arena_bytes, 64u * kBudgetMiB, 48u * kBudgetMiB, 32u * kBudgetMiB, 40u * kBudgetMiB, 128u, 48u, 24u};
+    }
+    if (arena_bytes >= 224u * kBudgetMiB) {
+        return {arena_bytes, 56u * kBudgetMiB, 40u * kBudgetMiB, 28u * kBudgetMiB, 36u * kBudgetMiB, 112u, 40u, 20u};
+    }
+    // 192 MiB fallback (and conservative cap when arena capacity is 0/unknown).
+    return {arena_bytes, 44u * kBudgetMiB, 32u * kBudgetMiB, 20u * kBudgetMiB, 36u * kBudgetMiB, 88u, 32u, 16u};
+}
+// Mirrors the tiered reservation logic in app_heap.c for host unit tests.
+template<class MapFn>
+inline std::size_t select_arena_bytes(std::size_t available, bool known, std::size_t reserve, MapFn&& try_map) {
+    for (std::size_t i = 0; i < kArenaTiersMiB.size(); ++i) {
+        const std::size_t size = kArenaTiersMiB[i] * kBudgetMiB;
+        const bool last = (i + 1 == kArenaTiersMiB.size());
+        if (known && !last && size + reserve > available) continue;
+        if (try_map(size)) return size;
+    }
+    return 0;
 }
 template<class Assets>
 auto oldest_idle(Assets& assets, PixelPool pool, std::size_t frame) {
