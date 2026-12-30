@@ -60,7 +60,6 @@ bool sample_color(const Asset&,unsigned&);
 unsigned profile=0,next_token=0;
 using trofy::PixelPool;
 using trofy::pixel_pool;
-constexpr std::size_t cover_pool_limit=160;
 constexpr unsigned warming_queue_limit=64;
 std::vector<std::string> ready_photos;
 std::size_t peak_pixels=0;

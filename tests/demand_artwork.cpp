@@ -33,7 +33,7 @@ int main(){
     static_assert(pool_bytes(PixelPool::Photo)==64*mib);
     static_assert(pool_bytes(PixelPool::Gallery)==96*mib);
     static_assert(pool_bytes(PixelPool::Icons)==48*mib);
-    static_assert(cover_pool_limit==160);
+    static_assert(pool_slots(PixelPool::Covers)==160);
     const std::string name="photo/_QkVidEdt/ASTRO BOT (PS5), L'été: 空 - 01.02_";
     const auto key=name+std::string(240-name.size()-4,'b')+".jpg";
     for(auto kind:{"mediaThumb","photo"}){
@@ -118,7 +118,7 @@ int main(){
     assert(!make_room(PixelPool::Icons,32*mib));
     frame+=3;assert(make_room(PixelPool::Icons,32*mib)&&!assets.contains("background:peek"));
     trofy_release_artwork();
-    for(unsigned i=0;i<cover_pool_limit;i++){
+    for(unsigned i=0;i<pool_slots(PixelPool::Covers);i++){
         auto& cover=assets["cover:"+std::to_string(i)];
         cover.request.kind="cover";cover.touched=++touch;cover.refs=i==0;
     }
