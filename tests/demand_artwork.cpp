@@ -22,6 +22,23 @@ int main(){
 
     assert(reservation({{"background","a"},{"cover","a"}})==12*1024*1024);
     assert(reservation({{"photo","a"}})==32*1024*1024);
+    assets["photo:a"].large_reservation=true;
+    assert(reservation({{"photo","a"}})==64*1024*1024);
+    assets.clear();
+    const std::string name="photo/_QkVidEdt/ASTRO BOT (PS5), L'été: 空 - 01.02_";
+    const auto key=name+std::string(240-name.size()-4,'b')+".jpg";
+    for(auto kind:{"mediaThumb","photo"}){
+        assert(valid(kind,key)&&!valid(kind,"x"+key)&&!valid(kind,key+"a"));
+        assert(!valid(kind,"photo/_QkVidEdt/../bad.jpg"));
+    }
+    Asset clicked;clicked.request={"photo",key};
+    requests={{"mediaThumb",key}};started=true;batch_is_warming=false;
+    prioritize_visible(clicked);
+    assert(canceled);
+    canceled=false;clicked.loading=true;requests={clicked.request};
+    prioritize_visible(clicked);
+    assert(!canceled);
+    requests.clear();started=false;
     assert(reservation({{"mediaThumb","a"},{"mediaThumb","b"},{"mediaThumb","c"},{"mediaThumb","d"}})==32*1024*1024);
     auto add=[](const char* key,unsigned mib,unsigned refs){
         Asset asset;asset.source=key;asset.pending=false;asset.refs=refs;asset.touched=++touch;

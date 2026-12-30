@@ -108,8 +108,11 @@ int main(int argc,char** argv){
 #endif
 #endif
     auto send=[&](const void* bytes,size_t size){auto q=static_cast<const unsigned char*>(bytes);
-        while(size){pollfd fd{STDOUT_FILENO,POLLOUT,0};if(poll(&fd,1,100)<=0)return false;
-            auto n=write(STDOUT_FILENO,q,std::min<size_t>(size,32768));if(n<=0)return false;q+=n;size-=n;}return true;};
+        while(size){pollfd fd{STDOUT_FILENO,POLLOUT,0};
+            int rc=poll(&fd,1,1000);
+            if(rc<0&&errno==EINTR)continue;
+            if(rc<=0||!(fd.revents&POLLOUT))return false;
+            auto n=write(STDOUT_FILENO,q,std::min<size_t>(size,32768));if(n<0&&errno==EINTR)continue;if(n<=0)return false;q+=n;size-=n;}return true;};
 #ifdef TROFY_WEB_HELPER
     if(!memcmp(request.magic,"TFW2",4)){
         unsigned value=0;
@@ -272,14 +275,29 @@ int main(int argc,char** argv){
         auto q=reinterpret_cast<unsigned char*>(&batch);size_t amount=request.amount;
         while(amount&&Clock::now()<deadline){pollfd fd{STDIN_FILENO,POLLIN,0};if(poll(&fd,1,100)<=0)continue;
             auto n=read(STDIN_FILENO,q,amount);if(n<=0)return 1;q+=n;amount-=n;}
-        if(amount||!batch.count||batch.count>trofy::art_batch_max||request.amount!=16+batch.count*sizeof(trofy::ArtWireRequest)
-           ||!batch.budget_ms||batch.budget_ms>4000||batch.reserved||batch.pixel_budget>trofy::original_transport_budget)return 1;
+        if(amount||!batch.count||batch.count>trofy::art_batch_max||!batch.budget_ms||
+           batch.budget_ms>8000||batch.reserved||batch.pixel_budget>trofy::original_transport_budget)return 1;
+        // Accept legacy TFA3 requests. Expand records from the end to avoid
+        // overwriting the following key, and never accept an unterminated key.
+        constexpr unsigned legacy=164;
+        if(request.amount==16+batch.count*legacy){
+            auto* raw=reinterpret_cast<unsigned char*>(&batch)+16;
+            for(unsigned i=batch.count;i-->0;){
+                if(!memchr(raw+i*legacy+4,0,legacy-4))return 1;
+                memmove(&batch.requests[i],raw+i*legacy,legacy);
+                memset(batch.requests[i].key+160,0,sizeof batch.requests[i].key-160);
+            }
+        }else if(request.amount!=16+batch.count*sizeof(trofy::ArtWireRequest))return 1;
+        bool captures=false;
         std::string kinds[trofy::art_batch_max];
         for(unsigned i=0;i<batch.count;i++){
             auto& wire=batch.requests[i];if(!memchr(wire.key,0,sizeof wire.key))return 1;
             kinds[i]=wire.kind==1?"cover":wire.kind==2?"background":wire.kind==3?"trophy":wire.kind==4?"mediaThumb":wire.kind==5?"photo":wire.kind==6?"avatar":"";
             if(kinds[i].empty())return 1;
+            captures|=kinds[i]=="photo"||kinds[i]=="mediaThumb";
         }
+        if(captures)alarm(13);
+        else if(batch.budget_ms>4000)return 1;
 #ifdef TROFY_DISK_HELPER
         const bool disk=trofy::initialize_store(request.profile);
 #else
@@ -317,6 +335,7 @@ int main(int argc,char** argv){
         auto decode_one=[&](unsigned i){
             const auto& wire=pool.batch->requests[i];
             const std::string& kind=pool.kinds[i];
+            if(!trofy::valid_art_key(kind,wire.key)){pool.results[i].failure=1;return;}
             trofy::OriginalImage image;
             unsigned failure=4;
             std::size_t item_budget=0;
@@ -367,12 +386,17 @@ int main(int argc,char** argv){
 #endif
                 remaining=std::chrono::duration_cast<std::chrono::milliseconds>(pool.until-Clock::now()).count();
                 if(remaining>0){
+                    errno=0;
                     auto source=trofy::read_original_source(*pool.roots,pool.profile,{kind,wire.key},*pool.canceled,static_cast<int>(remaining));
                     // Status 1: missing/inaccessible source; 2: format/content rejection; 3: exceeds free pixel budget; 4: deadline/closed.
+                    const unsigned read_errno=errno;
                     failure=source.bytes.empty()?1:2;
+                    if(kind=="photo"&&source.bytes.empty()&&read_errno)
+                        failure|=(read_errno&0xffffu)<<8;
                     if(source.bytes.empty()&&Clock::now()>=pool.until)failure=4;
                     std::size_t required=0;
-                    const std::size_t decode_max_pixels=(kind=="mediaThumb")?std::max(item_budget/4,trofy::original_image_pixels):item_budget/4;
+                    const std::size_t decode_max_pixels=kind=="mediaThumb"?trofy::photo_pixel_limit:
+                        std::min(item_budget/4,kind=="photo"?trofy::photo_pixel_limit:trofy::original_image_pixels);
                     trofy::OriginalImage decoded;
                     bool ok_decode=false;
                     if(!source.bytes.empty()){
@@ -446,7 +470,7 @@ int main(int argc,char** argv){
             }
         };
         // Run up to 6 concurrent decode workers (1 item runs directly inline to save thread creation overhead).
-        const unsigned workers=batch.count<=1?1u:std::min<unsigned>(batch.count,6u);
+        const unsigned workers=batch.count<=1?1u:std::min<unsigned>(batch.count,captures?2u:6u);
         if(workers==1u){
             decode_one(0);
         }else{

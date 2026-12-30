@@ -42,7 +42,9 @@ if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/us
                  "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2"]
         run([*ff_base,"-c:v","libvpx-vp9","-pix_fmt","yuv420p","-b:v","300k","-deadline","realtime","-cpu-used","8",
              "-c:a","libopus","-b:a","64k",vroot/vp9_8_key])
-        run([*ff_base,"-c:v","libvpx-vp9","-profile:v","2","-pix_fmt","yuv420p10le",
+        # Exercise the console-sized 10-bit planes without a long 4K encode.
+        hdr=[arg.replace("testsrc=size=320x180:rate=30","color=c=navy:size=3840x2160:rate=4") for arg in ff_base]
+        run([*hdr,"-c:v","libvpx-vp9","-profile:v","2","-pix_fmt","yuv420p10le",
              "-color_primaries","bt2020","-color_trc","smpte2084","-colorspace","bt2020nc",
              "-b:v","400k","-deadline","realtime","-cpu-used","8",
              "-c:a","libopus","-b:a","64k",vroot/"pq-source.webm"])

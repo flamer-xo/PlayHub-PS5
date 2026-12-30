@@ -16,11 +16,11 @@ import shutil
 from check_collector import package
 from synthetic_fixtures import state_fixture
 
-def png_fixture(width=1,height=1,pixel=b"\xff\x00\x00\xff",body=None):
+def png_fixture(width=1,height=1,pixel=b"\xff\x00\x00\xff",body=None,compression=-1):
     def chunk(name,data):
         return struct.pack(">I",len(data))+name+data+struct.pack(">I",zlib.crc32(name+data)&0xffffffff)
     raw=body if body is not None else (b"\0"+pixel*width)*height
-    return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b"")
+    return b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw,compression))+chunk(b"IEND",b"")
 
 def run(binary, root, frame, extra=b"", shutdown=False):
     with socket.socket() as server:

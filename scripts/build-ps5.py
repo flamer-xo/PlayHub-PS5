@@ -176,11 +176,11 @@ if not (ffmpeg_src/'configure').is_file():
                 if member.mode&0o111:dest.chmod(dest.stat().st_mode|0o111)
 nasm_bin=shutil.which('nasm')
 ffmpeg_asm_flags=['--enable-x86asm','--enable-pic','--disable-inline-asm'] if nasm_bin else ['--disable-asm','--disable-x86asm','--disable-inline-asm']
-ffmpeg_stamp=ffmpeg_lock['sha256']+':n7.1.1-ps5-v2-hevc-swscale-'+('nasm' if nasm_bin else 'c')
+ffmpeg_stamp=ffmpeg_lock['sha256']+':n7.1.1-ps5-v3-hevc-swscale-noavx512-'+('nasm' if nasm_bin else 'c')
 ffmpeg_stamp_file=ffmpeg_build/'stamp.txt'
 if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_stamp and all(lib.is_file() for lib in ffmpeg_libs)):
     ffmpeg_build.mkdir(parents=True,exist_ok=True)
-    ps5_ff_cflags=f'-target x86_64-sie-ps5 -fvisibility-nodllstorageclass=default -isysroot {sdk} -isystem {sdk}/target/include -fno-stack-protector -fno-plt -femulated-tls -O2 -DPROSPERO=1 -ffunction-sections -fdata-sections'
+    ps5_ff_cflags=f'-target x86_64-sie-ps5 -march=x86-64 -mno-avx512f -fvisibility-nodllstorageclass=default -isysroot {sdk} -isystem {sdk}/target/include -fno-stack-protector -fno-plt -femulated-tls -O2 -DPROSPERO=1 -ffunction-sections -fdata-sections'
     ff_env={**env,'PATH':str(llvm)+':'+os.environ.get('PATH',''),'LLVM_CONFIG':str(llvm/'llvm-config')}
     def run_ff(cmd,name):
         print('Building:',name,flush=True)
@@ -196,7 +196,7 @@ if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_st
         f'--cc={llvm}/clang',f'--ld={sdk}/bin/prospero-clang',
         f'--ar={llvm}/llvm-ar',f'--ranlib={llvm}/llvm-ranlib',f'--nm={llvm}/llvm-nm',f'--strip={llvm}/llvm-strip',
         f'--extra-cflags={ps5_ff_cflags}',f'--extra-ldflags=-L{sdk}/target/lib',
-        '--disable-everything',*ffmpeg_asm_flags,
+        '--disable-everything',*ffmpeg_asm_flags,'--disable-avx512','--disable-avx512icl',
         '--disable-programs','--disable-doc','--disable-network','--disable-autodetect',
         '--disable-avdevice','--disable-avfilter','--disable-postproc',
         '--disable-zlib','--disable-bzlib','--disable-lzma','--disable-iconv',
@@ -215,7 +215,7 @@ definitions=next(line.split('=',1)[1] for line in (cross/'bridge/engine/CMakeFil
 objects=[]
 for i,source in enumerate(sources):
     obj=build/f'{i}-{source.name}.o';cpp=source.suffix in ('.cpp','.cc')
-    command=['sh',hui/'tooling/prospero-clang18',*(['-std=c++20','-fno-exceptions','-fno-rtti'] if cpp else ['-std=c11']),'-O2','-Wall','-Wextra','-Werror','-DPROSPERO=1','-DGL_GLEXT_PROTOTYPES=1',*shlex.split(definitions),'-I',native_json,*[flag for p in includes for flag in ('-I',p)],'-c',source,'-o',obj]
+    command=['sh',hui/'tooling/prospero-clang18','-march=x86-64','-mno-avx512f',*(['-std=c++20','-fno-exceptions','-fno-rtti'] if cpp else ['-std=c11']),'-O2','-Wall','-Wextra','-Werror','-DPROSPERO=1','-DGL_GLEXT_PROTOTYPES=1',*shlex.split(definitions),'-I',native_json,*[flag for p in includes for flag in ('-I',p)],'-c',source,'-o',obj]
     if source.name in ('collector.cpp','demand_artwork.cpp','persistent_store.cpp'):
         command.insert(3,'-DJSON_NOEXCEPTION=1')
         if args.local_reader:command.insert(3,'-DTROFY_LOCAL_READER=1')
@@ -415,7 +415,7 @@ if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
 receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
 receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero; 4-slot GL 4K photo LRU','pixel_cache_MiB':256,'pixel_cache_fallbacks_MiB':[192,128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
-receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
+receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'capture_expiry_seconds':13,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}
 receipt['web'].update(protocol_revision=8,session_idle_seconds=7200,catalog_cache='own-index revision + ETag',image_cache_MiB=16,image_cache_entries=128,image_workers=2,image_worker_stack_KiB=1024,photo_download='direct authenticated attachment in original format',browser_catalog_refresh='on page load',browser_request_timeout_seconds=10,player_wait_timeout_seconds=15,browser_diagnostic_event_limit=200)

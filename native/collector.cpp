@@ -101,7 +101,10 @@ struct File {
     File(const std::string& path,size_t max) {
         fd=checked_open(path);
         if(fd>=0 && (fstat(fd,&original)||!S_ISREG(original.st_mode)||original.st_size<0
-                     ||static_cast<uint64_t>(original.st_size)>max)){close(fd);fd=-1;}
+                     ||static_cast<uint64_t>(original.st_size)>max)){
+            const int reason=original.st_size>0&&static_cast<uint64_t>(original.st_size)>max?EFBIG:errno;
+            close(fd);fd=-1;errno=reason?reason:EINVAL;
+        }
     }
     ~File(){if(fd>=0)close(fd);}
     bool stable()const {struct stat s{};return fd>=0&&!fstat(fd,&s)&&s.st_dev==original.st_dev&&s.st_ino==original.st_ino
@@ -112,6 +115,7 @@ struct File {
         std::vector<unsigned char> bytes(size);size_t at=0;
         while(at<size && context.alive()) {
             auto n=pread(fd,bytes.data()+at,std::min<size_t>(65536,size-at),offset+at);
+            if(n<0&&errno==EINTR)continue;
             if(n<=0)return {};at+=static_cast<size_t>(n);
         }
         return at==size&&stable()?bytes:std::vector<unsigned char>{};
@@ -524,7 +528,7 @@ void scan_av_content_db(const Roots& roots,unsigned profile,bool all_profiles,co
             const std::string prefix="/user/av_contents/";
             if(!full.starts_with(prefix))continue;
             std::string key=full.substr(prefix.size());
-            if(key.size()>240||key.find("..")!=std::string::npos||key.find('\\')!=std::string::npos)continue;
+            if(key.size()>capture_key_limit||key.find("..")!=std::string::npos||key.find('\\')!=std::string::npos)continue;
             std::vector<std::string> parts;size_t s0=0;
             for(size_t i=0;i<=key.size();++i)if(i==key.size()||key[i]=='/'){parts.push_back(key.substr(s0,i-s0));s0=i+1;}
             if(parts.size()<4||parts.size()>8)continue;
@@ -545,7 +549,7 @@ void scan_av_content_db(const Roots& roots,unsigned profile,bool all_profiles,co
             auto suffix=media_extension_if_valid(parts[0],parts.back(),parts[1]=="_QkVidEdt");
             if(suffix.empty()||seen_keys.contains(key))continue;
             const bool is_vid=media_ext_is_video(suffix);
-            File media(roots.media+"/"+key,is_vid?8ULL*1024*1024*1024:64ULL*1024*1024);
+            File media(roots.media+"/"+key,is_vid?8ULL*1024*1024*1024:capture_source_limit);
             if(media.fd<0||media.original.st_size<=0)continue;
             seen_keys.insert(key);
             memories.push_back({
@@ -585,7 +589,7 @@ void scan_direct_dir(const std::string& abs_dir,const std::string& rel_dir,const
         if(!context.alive()||out.size()>=max_candidates||scanned>scan_limit){partial=true;break;}
         std::string abs_path=abs_dir+"/"+name;
         std::string rel_path=rel_dir+"/"+name;
-        if(rel_path.size()>240)continue;
+        if(rel_path.size()>capture_key_limit)continue;
         struct stat st{};
         if(descriptor_stat(abs_path.c_str(),&st)!=0)continue;
         if(S_ISDIR(st.st_mode)){
@@ -704,7 +708,7 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             std::string suffix;
             struct stat media_st{};
             auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
-            for(const auto& extension:extensions){File media(path+"."+extension,category=="photo"?64*1024*1024ULL:8*1024*1024*1024ULL);
+            for(const auto& extension:extensions){File media(path+"."+extension,category=="photo"?capture_source_limit:8*1024*1024*1024ULL);
                 if(media.fd>=0&&media.original.st_size>0){suffix=extension;media_st=media.original;break;}}
             if(suffix.empty()){skipped++;return;}
             if(date_str.empty())date_str=capture_date_from_stat(media_st,base+"."+suffix);
@@ -992,7 +996,7 @@ std::string custom_gallery_root(const Roots& roots){
     return roots.cache.substr(0,slash)+"/custom_gallery";
 }
 std::string capture_format(const Roots& roots,unsigned profile,const std::string& key,const Context& context){
-    if(key.empty()||key.size()>240||key[0]=='/'||key.find('\\')!=std::string::npos||key.find("..")!=std::string::npos)return {};
+    if(key.empty()||key.size()>capture_key_limit||key[0]=='/'||key.find('\\')!=std::string::npos||key.find("..")!=std::string::npos)return {};
     std::vector<std::string> parts;size_t start=0;
     for(size_t i=0;i<=key.size();i++)if(i==key.size()||key[i]=='/'){
         parts.push_back(key.substr(start,i-start));start=i+1;
@@ -1016,7 +1020,7 @@ std::string capture_format(const Roots& roots,unsigned profile,const std::string
     if(is_sony_ns&&(parts.size()<4||(!identifier(parts[2],"PPSA",9)&&!identifier(parts[2],"CUSA",9)&&!identifier(parts[2],"NPXS",9))))return {};
     auto suffix=media_extension_if_valid(parts[0],parts.back(),parts[1]=="_QkVidEdt");
     if(suffix.empty())return {};
-    const uint64_t max_bytes=media_ext_is_video(suffix)?8ULL*1024*1024*1024:64ULL*1024*1024;
+    const uint64_t max_bytes=media_ext_is_video(suffix)?8ULL*1024*1024*1024:capture_source_limit;
     File media(roots.media+"/"+key,max_bytes);
     if(media.fd<0||media.original.st_size<=0)return {};
     const bool all_profiles=include_all_profiles(roots);
@@ -1225,7 +1229,7 @@ int open_web_capture(const Roots& roots,unsigned profile,const std::string& key,
     Context context{canceled,Clock::now()+std::chrono::milliseconds(800)};
     if(!same_profile(profile)||capture_format(roots,profile,key,context).empty()||!context.alive())return -1;
     std::string full_path;
-    std::uint64_t max_size=64ULL*1024*1024;
+    std::uint64_t max_size=capture_source_limit;
     if(key.starts_with("custom_gallery/")){
         auto root=custom_gallery_root(roots);
         if(root.empty())return -1;
@@ -1233,7 +1237,7 @@ int open_web_capture(const Roots& roots,unsigned profile,const std::string& key,
         max_size=8ULL*1024*1024;
     }else{
         full_path=roots.media+"/"+key;
-        max_size=key.starts_with("video/")?8ULL*1024*1024*1024:64ULL*1024*1024;
+        max_size=key.starts_with("video/")?8ULL*1024*1024*1024:capture_source_limit;
     }
     File file(full_path,max_size);
     if(file.fd<0||file.original.st_size<=0||!file.stable()||!same_profile(profile))return -1;
@@ -2435,11 +2439,11 @@ std::string read_original_cache_id(const Roots& roots,unsigned profile,const Art
         // Photos: ALWAYS key off the untouched full-res capture so we never
         // cache or display tiny blurry Sony thumbnails when higher-res exists.
         if(!media_ext_is_video(suffix)){
-            auto id=stat_id(roots.media+"/"+request.key,original_source_limit);
+            auto id=stat_id(roots.media+"/"+request.key,capture_source_limit);
             if(!id.empty())return id;
         }
         for(const auto& extension:{std::string("jxr"),std::string("png"),std::string("jpeg"),std::string("jpg")}){
-            auto id=stat_id(roots.media+"/thumbnails/"+request.key+"."+extension,original_source_limit);
+            auto id=stat_id(roots.media+"/thumbnails/"+request.key+"."+extension,capture_source_limit);
             if(!id.empty())return id;
         }
         if(media_ext_is_video(suffix)){
@@ -2497,12 +2501,18 @@ std::string read_original_cache_id(const Roots& roots,unsigned profile,const Art
     return {};
 }
 ArtSource read_original_source(const Roots& roots,unsigned profile,const ArtRequest& request,std::atomic<bool>& cancel,int budget_ms){
-    Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,4000))};
+    const int cap=request.kind=="photo"||request.kind=="mediaThumb"?8000:4000;
+    Context context{cancel,Clock::now()+std::chrono::milliseconds(std::min(budget_ms,cap))};
     if(!same_profile(profile)||!context.alive())return {};
     auto read_file=[&](const std::string& path,const std::string& format){
-        File file(path,original_source_limit);
-        auto bytes=file.read(0,file.fd>=0?file.original.st_size:0,context);
-        if(bytes.empty()||bytes!=file.read(0,bytes.size(),context)||!same_profile(profile))return ArtSource{};
+        const bool capture=request.kind=="mediaThumb"||request.kind=="photo";
+        if(capture)errno=0;
+        File file(path,capture?capture_source_limit:original_source_limit);
+        if(file.fd<0)return ArtSource{};
+        // File::read verifies the inode, size and nanosecond mtime after reading.
+        // Avoid a second full-size copy of a 4K capture.
+        auto bytes=file.read(0,file.original.st_size,context);
+        if(bytes.empty()||(!capture&&bytes!=file.read(0,bytes.size(),context))||!same_profile(profile))return ArtSource{};
         if(format=="png"&&(bytes.size()<8||memcmp(bytes.data(),"\x89PNG\r\n\x1a\n",8)))return ArtSource{};
         return ArtSource{format,std::move(bytes),file_cache_id(path,file.original)};
     };
@@ -2862,7 +2872,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                             auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
                             struct stat media_st{};
                             for(const auto& ext:extensions){
-                                File media(path+"."+ext,category=="photo"?64*1024*1024ULL:8*1024*1024*1024ULL);
+                                File media(path+"."+ext,category=="photo"?capture_source_limit:8*1024*1024*1024ULL);
                                 if(media.fd>=0&&media.original.st_size>0){suffix=ext;media_st=media.original;break;}
                             }
                             if(suffix.empty())continue;

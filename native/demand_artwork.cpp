@@ -137,7 +137,8 @@ std::size_t reservation(const std::vector<trofy::ArtRequest>& batch){
         // Leave space for the other originals in the SAME batch as the wall.
         auto found=assets.find(request.kind+":"+request.key);
         bool large=found!=assets.end()&&(found->second.large_reservation||(found->second.warming&&!found->second.refs&&request.kind=="background"));
-        total+=large||request.kind=="photo"?trofy::original_image_pixels*4
+        total+=large&&request.kind=="photo"?trofy::capture_source_limit
+            :large||request.kind=="photo"?trofy::original_image_pixels*4
             :request.kind=="background"?8*1024*1024
             :request.kind=="mediaThumb"?8*1024*1024:4*1024*1024;
     }
@@ -212,13 +213,10 @@ bool reserve_requests(std::vector<trofy::ArtRequest>& batch){
 }
 std::string js_string(JSContext* ctx,JSValueConst value){
     std::size_t size=0;auto p=JS_ToCStringLen(ctx,&size,value);std::string s;
-    if(p&&size<=240)s.assign(p,size);JS_FreeCString(ctx,p);return s;
+    if(p&&size<=trofy::capture_key_limit)s.assign(p,size);JS_FreeCString(ctx,p);return s;
 }
 bool valid(const std::string& kind,const std::string& key){
     if(kind!="cover"&&kind!="background"&&kind!="trophy"&&kind!="mediaThumb"&&kind!="photo")return false;
-    // Longer edited clip names fit TFV1 but cannot be packed into a TFA3 key.
-    if(kind=="mediaThumb"&&key.size()>=sizeof(trofy::ArtWireRequest::key))
-        return trofy::valid_video_stream_key(key.data(),key.size());
     return trofy::valid_art_key(kind,key);
 }
 JSValue state(JSContext* ctx,unsigned token,const Asset* asset){
@@ -235,9 +233,18 @@ JSValue state(JSContext* ctx,unsigned token,const Asset* asset){
 bool recover_on_revisit(Asset& asset){
     const auto& error=asset.error;
     if(asset.loading||asset.pending||asset.recovery_attempts>=2
-       ||(error!="ART:MEMORY_BUDGET"&&error!="ART:ERROR:3"&&error!="ART:ERROR:4"&&error!="ART:INCOMPLETE"))return false;
+       ||(!error.starts_with("LOADER:")&&!error.starts_with("TFI3 ")&&!error.starts_with("TFA3 ")&&!error.starts_with("photo deadline")
+          &&error!="ART:MEMORY_BUDGET"&&error!="ART:ERROR:3"&&error!="ART:ERROR:4"&&error!="ART:INCOMPLETE"))return false;
     ++asset.recovery_attempts;asset.error.clear();asset.pending=true;asset.budget_waits=0;
     next_batch=Clock::time_point{};return true;
+}
+void prioritize_visible(const Asset& asset){
+    if(!asset.pending||asset.loading||!started||requests.empty())return;
+    // A clicked photo supersedes even a batch of still-visible grid tiles.
+    if(asset.request.kind=="photo"||(asset.request.kind=="mediaThumb"&&batch_is_warming)){
+        canceled.store(true);
+        next_batch=Clock::time_point{};
+    }
 }
 JSValue retain(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(argc!=2||!same_profile())return JS_NULL;
@@ -249,14 +256,12 @@ JSValue retain(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
         }else{
             if(!evict(0))return JS_NULL;
         }
-        Asset asset;asset.request={kind,key};asset.needs_keyframe=key.size()>=sizeof(trofy::ArtWireRequest::key);found=assets.emplace(id,std::move(asset)).first;
+        Asset asset;asset.request={kind,key};found=assets.emplace(id,std::move(asset)).first;
         next_batch=Clock::time_point{};
     }
     auto& asset=found->second;recover_on_revisit(asset);asset.visited=true;asset.refs++;asset.touched=++touch;
     if(asset.warming){asset.warming=false;next_batch=Clock::time_point{};}
-    if((kind=="photo"||kind=="mediaThumb")&&asset.pending&&!asset.loading&&started&&batch_is_warming&&!page_running&&!media_index_running){
-        canceled.store(true);
-    }
+    prioritize_visible(asset);
     if(kind=="background")asset.background_viewed=asset.touched;
     do{++next_token;}while(!next_token||leases.contains(next_token));leases[next_token]=id;
     return state(ctx,next_token,&asset);
@@ -375,7 +380,7 @@ JSValue prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     if(waiting>=warming_queue_limit)return JS_UNDEFINED;
     auto id=kind+":"+key;
     if(auto existing=assets.find(id);existing!=assets.end()){existing->second.touched=++touch;return JS_UNDEFINED;}
-    Asset asset;asset.request={kind,key};asset.needs_keyframe=key.size()>=sizeof(trofy::ArtWireRequest::key);asset.warming=true;asset.touched=++touch;assets.emplace(id,std::move(asset));
+    Asset asset;asset.request={kind,key};asset.warming=true;asset.touched=++touch;assets.emplace(id,std::move(asset));
     next_batch=Clock::time_point{};return JS_UNDEFINED;
 }
 JSValue cancel_prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
@@ -534,8 +539,9 @@ void* work(void*){
         if(!missing.empty()){
             // Publish cached thumbnails and photos before decoding missing
             // video frames. Each decode is separately cancelable on navigation.
+            const bool captures=missing.front().kind=="photo"||missing.front().kind=="mediaThumb";
             auto loaded=decode_keyframe?std::vector<trofy::ArtReply>{{missing.front(),{},"ART:KEYFRAME"}}
-                                       :trofy::read_original_batch(profile,canceled,5500,missing,remaining);
+                                       :trofy::read_original_batch(profile,canceled,captures?11000:5500,missing,remaining);
             for(const auto& item:loaded)remaining-=item.image.argb.size()*4;
             for(auto& reply:loaded){
 #ifdef TROFY_HAVE_FFMPEG
@@ -684,6 +690,7 @@ void trofy_artwork_tick(){
         };
         std::stable_sort(waiting.begin(),waiting.end(),[&](auto a,auto b){
             auto pa=priority(a),pb=priority(b);
+            if(pa==pb&&(pa==-1||pa==-2))return a->touched<b->touched;
             return pa==pb?a->touched>b->touched:pa<pb;
         });
         const bool want_visible=waiting[0]->refs>0;
@@ -697,7 +704,7 @@ void trofy_artwork_tick(){
             if(!requests.empty()&&requests.front().kind=="photo")break;
             auto proposed=requests;proposed.push_back(asset->request);
             const bool compact=std::all_of(proposed.begin(),proposed.end(),[](const auto& r){return r.kind=="cover"||r.kind=="trophy"||r.kind=="mediaThumb";});
-            const std::size_t max_batch=want_visible?(compact?trofy::art_batch_max:4u):(compact?8u:1u);
+            const std::size_t max_batch=want_visible&&asset->request.kind=="mediaThumb"?4u:want_visible?(compact?trofy::art_batch_max:4u):(compact?8u:1u);
             if(proposed.size()>max_batch)continue;
             if(!asset->refs){
                 const bool full=asset->request.kind=="cover"?(cover_count()>=cover_pool_limit):(other_count()>=other_slot_limit);

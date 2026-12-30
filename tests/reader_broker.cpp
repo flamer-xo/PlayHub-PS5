@@ -32,7 +32,7 @@ int sceNetSend(int,const void* data,size_t size,int){
     if(size==64){reply=mode==7?"NOPE":"TFY3";offset=0;}
     if(size==24){auto request=*static_cast<const trofy::ReaderFrame*>(data);
         assert(request.reserved==trofy::language_tag(trofy::reader_language_id.load()));
-        if(mode>=8&&mode<14){assert(!memcmp(request.magic,"TFA3",4));art_request=request;reply.clear();offset=0;return size;}
+        if((mode>=8&&mode<14)||mode==18){assert(!memcmp(request.magic,"TFA3",4));art_request=request;reply.clear();offset=0;return size;}
         assert(!memcmp(request.magic,mode==14?"TFS4":(mode==15||mode==17)?"TFQ3":"TFQ2",4));
         if(mode==6)assert(request.amount<=550&&request.amount>0);
         std::string json="{\"mode\":\"unavailable\",\"games\":[],\"trophies\":[],\"memories\":[]}";
@@ -52,6 +52,16 @@ int sceNetSend(int,const void* data,size_t size,int){
         }
         if(mode==4)reply.resize(30);
     }
+    if(mode==18&&size==16+sizeof(trofy::ArtWireRequest)){
+        const auto* batch=static_cast<const trofy::ArtWireBatch*>(data);
+        assert(batch->count==1&&batch->requests[0].kind==5&&strlen(batch->requests[0].key)==240);
+        assert(batch->budget_ms==8000&&batch->pixel_budget==64*1024*1024);
+        trofy::ArtWireImage image{0,4096,4096,0};
+        trofy::ReaderFrame frame{{'T','F','I','3'},art_request.profile,art_request.nonce,16+batch->pixel_budget,0};
+        reply.assign(reinterpret_cast<const char*>(&frame),sizeof frame);
+        reply.append(reinterpret_cast<const char*>(&image),sizeof image);
+        offset=0;
+    }
     if(mode>=8&&mode<14&&size==16+sizeof(trofy::ArtWireRequest)){
         auto batch=static_cast<const trofy::ArtWireBatch*>(data);assert(batch->count==1&&batch->requests[0].kind==1);
         trofy::ArtWireImage image{0,2,3,0};
@@ -67,6 +77,11 @@ int sceNetSend(int,const void* data,size_t size,int){
 int sceNetRecv(int,void* bytes,size_t size,int){
     if(mode==5){*cancel=true;return -1;}
     if(mode==6&&reply=="TFY3"&&offset==0)std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    if(mode==18&&offset==40){
+        assert(size<=32768);
+        memset(bytes,255,size);
+        return static_cast<int>(size);
+    }
     auto count=std::min<size_t>({size,7,reply.size()-offset});
     memcpy(bytes,reply.data()+offset,count);offset+=count;return static_cast<int>(count);
 }
@@ -110,5 +125,10 @@ int main(){
     mode=17;
     auto live=trofy::read_through_loader(1,stop,1000,{"","startup",""});
     assert(live.find("games")!=live.npos&&trofy::avatar_change==2&&trofy::startup_avatar.argb.at(0)==0xFF123456);
+    mode=18;
+    const auto key="photo/"+std::string(114,'a')+"/"+std::string(115,'b')+".png";
+    auto photo=trofy::read_original_batch(1,stop,11000,{{"photo",key}},64*1024*1024);
+    assert(photo.size()==1&&photo[0].error.empty()&&photo[0].image.argb.size()==4096*4096);
+    assert(photo[0].image.argb.back()==0xffffffffu);
     puts("PASS: loopback, fragmented replies, startup time budget, protocol/nonce/size rejection, cancellation and cleanup");
 }

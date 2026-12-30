@@ -587,7 +587,12 @@ if(__case==="gallery-polish"){
  focus("gallery-album-PPSA00001");press("right");
  focus("memory-PPSA00001-1.png");frames(10);
  check(__qa.prefetchedPhotos.includes("PPSA00001-1.png"),"speculative 4K pre-decode on grid focus");
+ __qa.delayedPhoto="PPSA00001-1.png";
  press("confirm");
+ check(!__qa.photo&&[...__qa.nodes.values()].some(n=>n.imageName==="pc-thumb-PPSA00001-1.png"&&n.width===1600),"resident thumbnail stays full-screen while waiting for 4K");
+ __qa.completedPhoto=__qa.delayedPhoto;__qa.delayedPhoto="";frames(6);
+ check(__qa.photo===__qa.completedPhoto,"resolved 4K replaces thumbnail");
+ __qa.completedPhoto="";
  check(__qa.livePhotos.size===1&&!__qa.hud&&!textExists("Slideshow"),"photo opens directly edge-to-edge with HUD OFF");
  check(__qa.prefetchedPhotos.includes("PPSA00001-2.png"),"neighbor N+1 pre-decoded at native 4K");
  // L1/R1 full-screen switching without backing out keeps HUD OFF.

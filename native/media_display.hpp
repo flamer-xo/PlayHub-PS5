@@ -200,6 +200,10 @@ void main(){
     CachedTexture* uploadToPhotoCache(const std::string& key, const trofy::OriginalImage& image) {
         if (key.empty() || image.argb.empty() || !image.width || !image.height) return nullptr;
         if (auto* existing = findCached(key)) return existing;
+        GLint limit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+        if (limit <= 0 || image.width > static_cast<unsigned>(limit) || image.height > static_cast<unsigned>(limit)
+            || image.argb.size() != std::size_t(image.width) * image.height) return nullptr;
         while (photo_cache_.size() >= kMaxCachedPhotos) {
             auto oldest = std::min_element(photo_cache_.begin(), photo_cache_.end(),
                 [](const CachedTexture& a, const CachedTexture& b) { return a.touched < b.touched; });
@@ -217,6 +221,10 @@ void main(){
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         upload(entry.texture, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
+        if (!entry.texture || glGetError() != GL_NO_ERROR) {
+            drop(entry.texture);
+            return nullptr;
+        }
         photo_cache_.push_back(std::move(entry));
         return &photo_cache_.back();
     }
@@ -287,6 +295,8 @@ void main(){
             mediaH_ = cached->height;
             return;
         }
+        activePhotoKey_.clear();
+        activePhotoTex_ = 0;
         const auto* img = trofy_cached_photo(key);
         if (!img) img = trofy_active_photo(key);
         if (!img) return;

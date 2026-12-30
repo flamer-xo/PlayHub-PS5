@@ -255,7 +255,10 @@ std::vector<ArtReply> read_original_batch(unsigned profile,std::atomic<bool>& ca
                                          const std::vector<ArtRequest>& requests,std::size_t pixel_budget){
     std::vector<ArtReply> results;for(const auto& request:requests)results.push_back({request,{},"ART:INCOMPLETE"});
     if(requests.empty()||requests.size()>art_batch_max||pixel_budget>original_transport_budget)return results;
-    auto deadline=Clock::now()+std::chrono::milliseconds(std::min(6000,budget_ms));
+    const bool captures=std::any_of(requests.begin(),requests.end(),[](const auto& r){
+        return r.kind=="photo"||r.kind=="mediaThumb";
+    });
+    auto deadline=Clock::now()+std::chrono::milliseconds(std::min(captures?11000:6000,budget_ms));
     auto alive=[&]{return !cancel.load()&&Clock::now()<deadline;};
     if(!alive()||budget_ms<500||trofy_reader_elf_size<64||trofy_reader_elf_size>6*1024*1024)return results;
     ArtWireBatch batch{};batch.count=requests.size();batch.pixel_budget=pixel_budget;
@@ -269,30 +272,43 @@ std::vector<ArtReply> read_original_batch(unsigned profile,std::atomic<bool>& ca
     }
     std::unique_lock<std::mutex> gate;
     ReaderSocket net;std::string stage;
-    if(!net.start(cancel,deadline,gate,stage))return results;
+    auto failed=[&](const std::string& where){
+        for(auto& reply:results)if(reply.request.kind=="photo"&&reply.error=="ART:INCOMPLETE")
+            reply.error=where+" errno="+std::to_string(net.error);
+        return std::move(results);
+    };
+    if(!net.start(cancel,deadline,gate,stage))return failed(stage);
     auto transfer=[&](void* data,std::size_t size,bool send){return net.transfer(data,size,send,cancel,deadline);};
     int remaining=static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count());
     if(remaining<400)return results;
-    batch.budget_ms=std::min(4000,remaining-200);
+    batch.budget_ms=captures?std::min(8000,remaining-300):std::min(4000,remaining-200);
     auto nonce=static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());if(!nonce)nonce=1;
     unsigned batch_bytes=16+batch.count*sizeof(ArtWireRequest);
     ReaderFrame request{{'T','F','A','3'},profile,nonce,batch_bytes,0};
     request.reserved=language_tag(reader_language_id.load());
-    if(!transfer(&request,sizeof request,true)||!transfer(&batch,batch_bytes,true))return results;
+    if(!transfer(&request,sizeof request,true)||!transfer(&batch,batch_bytes,true))return failed("TFA3 send");
     for(std::size_t i=0;i<results.size();i++){
+        const bool photo=requests[i].kind=="photo";
+        const auto pixel_limit=photo?photo_pixel_limit:original_image_pixels;
         ReaderFrame frame{};ArtWireImage image{};
         if(!transfer(&frame,sizeof frame,false)
-           ||!reader_frame(frame,"TFI3",profile,nonce,original_image_pixels*4+sizeof image)
-           ||frame.amount<sizeof image||!transfer(&image,sizeof image,false)||image.index!=i)return results;
+           ||!reader_frame(frame,"TFI3",profile,nonce,pixel_limit*4+sizeof image)
+           ||frame.amount<sizeof image||!transfer(&image,sizeof image,false)||image.index!=i)return failed("TFI3 header");
         if(image.status){
-            if(image.status>8||image.width||image.height||frame.amount!=sizeof image)return results;
-            results[i].error="ART:ERROR:"+std::to_string(image.status);continue;
+            const unsigned status=image.status&255,detail=image.status>>8;
+            if(!status||status>8||image.width||image.height||frame.amount!=sizeof image||
+               (detail&&(!photo||status!=1||detail>65535)))return failed("TFI3 status");
+            if(photo&&status!=3){
+                const char* where=status==1?"photo open/read":status==2?"photo decode":"photo deadline";
+                results[i].error=std::string(where)+" errno="+std::to_string(status==4?ETIMEDOUT:detail);
+            }else results[i].error="ART:ERROR:"+std::to_string(status);
+            continue;
         }
         auto pixels=std::uint64_t(image.width)*image.height;
-        if(!image.width||!image.height||image.width>8192||image.height>8192||pixels>original_image_pixels
-           ||frame.amount!=sizeof image+pixels*4||pixels*4>pixel_budget)return results;
+        if(!image.width||!image.height||image.width>8192||image.height>8192||pixels>pixel_limit
+           ||frame.amount!=sizeof image+pixels*4||pixels*4>pixel_budget)return failed("TFI3 size");
         auto& out=results[i];out.image.argb.resize(pixels);
-        if(!transfer(out.image.argb.data(),pixels*4,false)){out.image={};return results;}
+        if(!transfer(out.image.argb.data(),pixels*4,false)){out.image={};return failed("TFI3 pixels");}
         out.image.width=image.width;out.image.height=image.height;
         out.image.opaque=std::all_of(out.image.argb.begin(),out.image.argb.end(),[](auto pixel){return (pixel>>24)==255;});
         out.error.clear();pixel_budget-=pixels*4;

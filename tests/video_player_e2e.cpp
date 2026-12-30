@@ -85,7 +85,17 @@ int sceNetSocketClose(int s) {
 }
 int sceNetSetsockopt(int, int, int, const void*, std::uint32_t) { return 0; }
 int* sceNetErrnoLoc(void) { return &g_fake_errno; }
+static std::atomic<bool> saw_video_thread{false};
 int sceNetConnect(int s, const void* addr, std::uint32_t sz) {
+    char name[16]{};
+    if(!pthread_getname_np(pthread_self(),name,sizeof name)&&!strcmp(name,"playhub_video")){
+        pthread_attr_t attr;
+        size_t size=0;
+        assert(!pthread_getattr_np(pthread_self(),&attr));
+        assert(!pthread_attr_getstacksize(&attr,&size)&&size>=2*1024*1024);
+        pthread_attr_destroy(&attr);
+        saw_video_thread=true;
+    }
     assert(++uploading==1);
     ++attempts;
     std::this_thread::sleep_for(std::chrono::milliseconds(3));
@@ -298,10 +308,15 @@ static void test_clip(const std::string& label, const std::string& key, int expe
     }
     assert(first_frame.width > 0 && first_frame.height > 0);
     assert(first_frame.bit_depth == expected_bits);
+    if(expected_bits==10)assert(first_frame.width==3840&&first_frame.height==2160);
     const std::size_t bpp = expected_bits > 8 ? 2u : 1u;
-    assert(first_frame.y.size() == static_cast<std::size_t>(first_frame.width) * first_frame.height * bpp);
-    assert(first_frame.u.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
-    assert(first_frame.v.size() == static_cast<std::size_t>(first_frame.width / 2) * (first_frame.height / 2) * bpp);
+    assert(first_frame.owner && first_frame.owner->buf[0]);
+    assert(first_frame.y.data()==first_frame.owner->data[0] && first_frame.u.data()==first_frame.owner->data[1]
+           && first_frame.v.data()==first_frame.owner->data[2]);
+    assert(first_frame.stride_y>=first_frame.width && first_frame.stride_uv>=first_frame.width/2);
+    assert(first_frame.y.size()==((first_frame.height-1)*first_frame.stride_y+first_frame.width)*bpp);
+    assert(first_frame.u.size()==((first_frame.height/2-1)*first_frame.stride_uv+first_frame.width/2)*bpp);
+    assert(first_frame.v.size()==first_frame.u.size());
     if (expected_cs >= 0) assert(first_frame.colorspace == expected_cs);
     if (expected_trc >= 0) assert(first_frame.transfer == expected_trc);
 
@@ -447,6 +462,7 @@ int main(int argc, char** argv) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
 
+    assert(saw_video_thread);
     // Rapid switching stress test across all clips.
     {
         trofy::NativeVideoPlayer rapid;

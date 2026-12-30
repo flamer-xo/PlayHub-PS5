@@ -213,19 +213,21 @@ if(__case==="gallery-polish"||layoutStress){
   }
   __qa.transitions=[];__qa.commands=[];__qa.videos=[];__qa.livePhotos=new Set();__qa.prefetchedPhotos=[];__qa.cachedPhotos=new Set();
   let token=0;
-  const image=(kind,key)=>({source:"pc-"+key,width:3840,height:2160,pending:false});
+  const image=(kind,key)=>kind==="photo"&&key===__qa.delayedPhoto ? {pending:true}
+    : {source:(kind==="mediaThumb"?"pc-thumb-":"pc-")+key,width:3840,height:2160,pending:false};
   __trofyArtwork={
     peek:image,
     warmCovers(ids){__qa.warmed=ids;},
     prefetch(kind,key){if(kind==="photo"){__qa.prefetchedPhotos.push(key);__qa.cachedPhotos.add(key);}},
     cancelPrefetch(){},
     retain(kind,key){token++;if(kind==="mediaThumb")__qa.thumbs.add(key);if(kind==="photo")__qa.livePhotos.add(token);return {...image(kind,key),token};},
-    release(id){__qa.livePhotos.delete(id);},poll(){return [];}
+    release(id){__qa.livePhotos.delete(id);},
+    poll(){return __qa.completedPhoto ? [...__qa.livePhotos].map(token=>({...image("photo",__qa.completedPhoto),token})) : [];}
   };
   globalThis.__trofyDisplay={
     transition(ms){__qa.transitions.push(ms);},
     photo(key,hud){__qa.photo=key;__qa.hud=hud;},
-    hasPhoto(key){return __qa.cachedPhotos.has(key);},
+    hasPhoto(key){return key!==__qa.delayedPhoto&&__qa.cachedPhotos.has(key);},
     prefetchPhoto(key){__qa.cachedPhotos.add(key);},
     video(key){__qa.videos.push(key);return true;},
     playing(){return true;},

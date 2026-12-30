@@ -6,6 +6,9 @@
 #include "artwork.hpp"
 #include <algorithm>
 #include <atomic>
+#include <array>
+#include <memory>
+#include <span>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +16,9 @@
 #include <cstring>
 #include <mutex>
 #include <pthread.h>
+#ifdef PROSPERO
+#include <pthread_np.h>
+#endif
 #include <string>
 #include <vector>
 
@@ -47,9 +53,11 @@ namespace trofy {
 // colorspace: 0=BT.601, 1=BT.709, 2=BT.2020 NCL
 // transfer:   0=SDR (BT.709/sRGB), 1=PQ (SMPTE ST 2084), 2=HLG (ARIB STD-B67)
 struct YuvFrame {
-    std::vector<unsigned char> y;
-    std::vector<unsigned char> u;
-    std::vector<unsigned char> v;
+#ifdef TROFY_HAVE_FFMPEG
+    struct FreeFrame { void operator()(AVFrame* frame) const { av_frame_free(&frame); } };
+    std::unique_ptr<AVFrame,FreeFrame> owner;
+#endif
+    std::span<const unsigned char> y,u,v;
     int width = 0;
     int height = 0;
     int stride_y = 0;   // in pixels (for GL_UNPACK_ROW_LENGTH)
@@ -357,7 +365,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
 #endif
 
 class NativeVideoPlayer {
-    static constexpr std::size_t kMaxQueuedFrames = 6;
+    static constexpr std::size_t kMaxQueuedFrames = 3;
     static constexpr std::size_t kAudioGrainFrames = 1024;
     static constexpr std::size_t kAudioRingSamples = 48000 * 2 * 2; // 2 seconds stereo S16LE
 
@@ -382,8 +390,13 @@ class NativeVideoPlayer {
     mutable std::mutex mutex_;
     std::string error_;
     VideoDiagnostics diag_;
-    std::vector<YuvFrame> frame_queue_;
-    std::vector<int16_t> audio_ring_;
+    std::array<YuvFrame,kMaxQueuedFrames> frame_queue_{};
+    std::size_t queued_=0;
+    void pop_frame(){
+        for(std::size_t i=1;i<queued_;++i)frame_queue_[i-1]=std::move(frame_queue_[i]);
+        frame_queue_[--queued_]={};
+    }
+    std::unique_ptr<int16_t[],decltype(&std::free)> audio_ring_{nullptr,std::free};
     std::size_t audio_read_ = 0;
     std::size_t audio_write_ = 0;
     std::size_t audio_count_ = 0;
@@ -467,7 +480,7 @@ class NativeVideoPlayer {
 
     void clear_queues() {
         std::lock_guard<std::mutex> lock(mutex_);
-        frame_queue_.clear();
+        while(queued_)pop_frame();
         audio_read_ = 0;
         audio_write_ = 0;
         audio_count_ = 0;
@@ -475,7 +488,6 @@ class NativeVideoPlayer {
 
     void push_audio(const int16_t* samples, std::size_t count) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (audio_ring_.empty()) audio_ring_.resize(kAudioRingSamples, 0);
         for (std::size_t i = 0; i < count; ++i) {
             if (audio_count_ == kAudioRingSamples) break;
             audio_ring_[audio_write_] = samples[i];
@@ -507,11 +519,11 @@ class NativeVideoPlayer {
     }
 
 #ifdef TROFY_HAVE_FFMPEG
-    static bool copy_yuv_frame(const AVFrame* src, YuvFrame& dst, const AVRational& tb, SwsContext*& sws, AVFrame*& sws_frame) {
-        if (!src || src->width <= 0 || src->height <= 0 || !src->data[0]) return false;
+    static int take_yuv_frame(AVFrame* src, YuvFrame& dst, const AVRational& tb, SwsContext*& sws) {
+        if (!src || src->width <= 0 || src->height <= 0 || !src->data[0]) return AVERROR(EINVAL);
         const int w = src->width & ~1;
         const int h = src->height & ~1;
-        if (w <= 0 || h <= 0 || w > 4096 || h > 2160) return false;
+        if (w <= 0 || h <= 0 || w > 4096 || h > 2160) return AVERROR(EINVAL);
         const int cw = w / 2, ch = h / 2;
 
         const auto fmt = static_cast<AVPixelFormat>(src->format);
@@ -527,96 +539,65 @@ class NativeVideoPlayer {
             ? static_cast<int64_t>(av_rescale_q(src->best_effort_timestamp, tb, AVRational{1, 1000}))
             : 0;
 
-        if (fmt == AV_PIX_FMT_YUV420P || fmt == AV_PIX_FMT_YUVJ420P) {
-            dst.bit_depth = 8;
-            dst.y.resize(static_cast<std::size_t>(w) * h);
-            dst.u.resize(static_cast<std::size_t>(cw) * ch);
-            dst.v.resize(static_cast<std::size_t>(cw) * ch);
-            for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, src->data[0] + r * src->linesize[0], w);
-            for (int r = 0; r < ch; ++r) {
-                std::memcpy(dst.u.data() + r * cw, src->data[1] + r * src->linesize[1], cw);
-                std::memcpy(dst.v.data() + r * cw, src->data[2] + r * src->linesize[2], cw);
-            }
-            return true;
+        // Retain FFmpeg's reference-counted planes until the render thread has
+        // uploaded them. A second 4K 10-bit copy would cost ~24 MiB per frame.
+        dst.owner.reset(av_frame_alloc());
+        auto* frame=dst.owner.get();
+        if(!frame)return AVERROR(ENOMEM);
+        const bool planar=fmt==AV_PIX_FMT_YUV420P||fmt==AV_PIX_FMT_YUVJ420P||
+                          fmt==AV_PIX_FMT_YUV420P10LE||fmt==AV_PIX_FMT_YUV420P12LE;
+        dst.bit_depth=fmt==AV_PIX_FMT_YUV420P12LE?12:
+            (fmt==AV_PIX_FMT_YUV420P10LE||fmt==AV_PIX_FMT_P010LE)?10:8;
+        const int bpp=dst.bit_depth>8?2:1;
+        if(planar&&src->buf[0]&&src->linesize[0]>=w*bpp&&src->linesize[1]>=cw*bpp&&
+           src->linesize[1]==src->linesize[2]){
+            av_frame_move_ref(frame,src);
+        }else{
+            const auto target=dst.bit_depth==12?AV_PIX_FMT_YUV420P12LE:
+                              dst.bit_depth==10?AV_PIX_FMT_YUV420P10LE:AV_PIX_FMT_YUV420P;
+            frame->width=w;frame->height=h;frame->format=target;
+            const int rc=av_frame_get_buffer(frame,32);
+            if(rc<0)return rc;
+            sws=sws_getCachedContext(sws,src->width,src->height,fmt,w,h,target,SWS_BILINEAR,nullptr,nullptr,nullptr);
+            if(!sws)return AVERROR(ENOMEM);
+            if(sws_scale(sws,src->data,src->linesize,0,src->height,frame->data,frame->linesize)!=h)
+                return AVERROR(EIO);
         }
-        if (fmt == AV_PIX_FMT_YUV420P10LE || fmt == AV_PIX_FMT_YUV420P12LE) {
-            // Preserve full 10/12-bit precision via pure memcpy to GL_R16 textures (zero CPU bit-shift).
-            dst.bit_depth = (fmt == AV_PIX_FMT_YUV420P12LE) ? 12 : 10;
-            const std::size_t y_row = static_cast<std::size_t>(w) * 2;
-            const std::size_t uv_row = static_cast<std::size_t>(cw) * 2;
-            dst.y.resize(y_row * h);
-            dst.u.resize(uv_row * ch);
-            dst.v.resize(uv_row * ch);
-            for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * y_row, src->data[0] + r * src->linesize[0], y_row);
-            for (int r = 0; r < ch; ++r) {
-                std::memcpy(dst.u.data() + r * uv_row, src->data[1] + r * src->linesize[1], uv_row);
-                std::memcpy(dst.v.data() + r * uv_row, src->data[2] + r * src->linesize[2], uv_row);
-            }
-            return true;
+        if(!frame->data[1]||!frame->data[2]||frame->linesize[0]%bpp||frame->linesize[1]%bpp||
+           frame->linesize[1]!=frame->linesize[2])return AVERROR(EINVAL);
+        dst.stride_y=frame->linesize[0]/bpp;
+        dst.stride_uv=frame->linesize[1]/bpp;
+        dst.y={frame->data[0],std::size_t(h-1)*frame->linesize[0]+w*bpp};
+        dst.u={frame->data[1],std::size_t(ch-1)*frame->linesize[1]+cw*bpp};
+        dst.v={frame->data[2],dst.u.size()};
+        return 0;
+    }
+
+    bool start_worker(){
+        running_.store(true);
+        pthread_attr_t attr;
+        int rc = pthread_attr_init(&attr);
+        if (!rc) {
+            rc = pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+            if(!rc)rc = pthread_create(&thread_, &attr, decode_entry, this);
+            pthread_attr_destroy(&attr);
         }
-        if (fmt == AV_PIX_FMT_NV12) {
-            dst.bit_depth = 8;
-            dst.y.resize(static_cast<std::size_t>(w) * h);
-            dst.u.resize(static_cast<std::size_t>(cw) * ch);
-            dst.v.resize(static_cast<std::size_t>(cw) * ch);
-            for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, src->data[0] + r * src->linesize[0], w);
-            for (int r = 0; r < ch; ++r) {
-                const unsigned char* srow = src->data[1] + r * src->linesize[1];
-                unsigned char* du = dst.u.data() + r * cw;
-                unsigned char* dv = dst.v.data() + r * cw;
-                for (int c = 0; c < cw; ++c) { du[c] = srow[c * 2]; dv[c] = srow[c * 2 + 1]; }
-            }
-            return true;
+        if (rc) {
+            running_.store(false);
+            stream_.close();
+            set_error("Video thread creation failed",rc);
+            return false;
         }
-        if (fmt == AV_PIX_FMT_P010LE) {
-            dst.bit_depth = 10;
-            dst.y.resize(static_cast<std::size_t>(w) * h * 2);
-            dst.u.resize(static_cast<std::size_t>(cw) * ch * 2);
-            dst.v.resize(static_cast<std::size_t>(cw) * ch * 2);
-            for (int r = 0; r < h; ++r) {
-                const auto* srow = reinterpret_cast<const uint16_t*>(src->data[0] + r * src->linesize[0]);
-                auto* drow = reinterpret_cast<uint16_t*>(dst.y.data()) + r * w;
-                for (int c = 0; c < w; ++c) drow[c] = static_cast<uint16_t>(srow[c] >> 6);
-            }
-            for (int r = 0; r < ch; ++r) {
-                const auto* srow = reinterpret_cast<const uint16_t*>(src->data[1] + r * src->linesize[1]);
-                auto* du = reinterpret_cast<uint16_t*>(dst.u.data()) + r * cw;
-                auto* dv = reinterpret_cast<uint16_t*>(dst.v.data()) + r * cw;
-                for (int c = 0; c < cw; ++c) {
-                    du[c] = static_cast<uint16_t>(srow[c * 2] >> 6);
-                    dv[c] = static_cast<uint16_t>(srow[c * 2 + 1] >> 6);
-                }
-            }
-            return true;
-        }
-        // Fallback via libswscale for any other pixel format.
-        sws = sws_getCachedContext(sws, src->width, src->height, fmt, w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-        if (!sws) return false;
-        if (!sws_frame || sws_frame->width != w || sws_frame->height != h) {
-            if (sws_frame) { av_freep(&sws_frame->data[0]); av_frame_free(&sws_frame); }
-            sws_frame = av_frame_alloc();
-            if (!sws_frame || av_image_alloc(sws_frame->data, sws_frame->linesize, w, h, AV_PIX_FMT_YUV420P, 32) < 0) {
-                if (sws_frame) av_frame_free(&sws_frame);
-                return false;
-            }
-            sws_frame->width = w;
-            sws_frame->height = h;
-            sws_frame->format = AV_PIX_FMT_YUV420P;
-        }
-        sws_scale(sws, src->data, src->linesize, 0, src->height, sws_frame->data, sws_frame->linesize);
-        dst.bit_depth = 8;
-        dst.y.resize(static_cast<std::size_t>(w) * h);
-        dst.u.resize(static_cast<std::size_t>(cw) * ch);
-        dst.v.resize(static_cast<std::size_t>(cw) * ch);
-        for (int r = 0; r < h; ++r) std::memcpy(dst.y.data() + r * w, sws_frame->data[0] + r * sws_frame->linesize[0], w);
-        for (int r = 0; r < ch; ++r) {
-            std::memcpy(dst.u.data() + r * cw, sws_frame->data[1] + r * sws_frame->linesize[1], cw);
-            std::memcpy(dst.v.data() + r * cw, sws_frame->data[2] + r * sws_frame->linesize[2], cw);
-        }
+        thread_started_ = true;
         return true;
     }
 
     static void* decode_entry(void* arg) {
+#ifdef PROSPERO
+        pthread_set_name_np(pthread_self(),"playhub_video");
+#elif defined(__linux__)
+        (void)pthread_setname_np(pthread_self(),"playhub_video");
+#endif
         auto& player=*static_cast<NativeVideoPlayer*>(arg);
         std::string stage;
         if(!player.use_custom_io_&&!player.stream_.open(player.profile_,player.key_,player.closing_,&stage)){
@@ -660,13 +641,11 @@ class NativeVideoPlayer {
         AVCodecContext* actx = nullptr;
         SwrContext* swr = nullptr;
         SwsContext* sws = nullptr;
-        AVFrame* sws_frame = nullptr;
         AVPacket* pkt = av_packet_alloc();
         AVFrame* vframe = av_frame_alloc();
         AVFrame* aframe = av_frame_alloc();
 
         auto cleanup = [&] {
-            if (sws_frame) { av_freep(&sws_frame->data[0]); av_frame_free(&sws_frame); }
             if (sws) sws_freeContext(sws);
             if (aframe) av_frame_free(&aframe);
             if (vframe) av_frame_free(&vframe);
@@ -724,7 +703,7 @@ class NativeVideoPlayer {
             return;
         }
         // PS5 8-core Zen 2: multi-threaded frame + slice decode.
-        vctx->thread_count = 6;
+        vctx->thread_count = vctx->width>1920||vctx->height>1080?3:6;
         vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         rc = avcodec_open2(vctx, vdec, nullptr);
         if (rc < 0) {
@@ -751,12 +730,18 @@ class NativeVideoPlayer {
                 if (swr_alloc_set_opts2(&swr, &out_layout, AV_SAMPLE_FMT_S16, 48000,
                                         &actx->ch_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr) == 0 &&
                     swr_init(swr) == 0) {
-                    has_audio = true;
+                    // The console C++ allocator traps on OOM. Keep optional PCM
+                    // buffers fallible, including when a large clip fills the heap.
+                    audio_ring_.reset(static_cast<int16_t*>(std::malloc(kAudioRingSamples*sizeof(int16_t))));
+#ifdef TROFY_HOST_VIDEO_TEST
+                    has_audio = bool(audio_ring_); // verify PCM without a device
+#else
+                    has_audio = audio_ring_ && init_audio();
+#endif
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         diag_.audio_codec = adec->name ? adec->name : "";
                     }
-                    (void)init_audio();
                 }
             }
         }
@@ -771,7 +756,8 @@ class NativeVideoPlayer {
         bool got_first_pts = false;
         bool eof = false;
         alignas(64) int16_t audio_grain[kAudioGrainFrames * 2];
-        std::vector<int16_t> resample_buf;
+        int16_t* resample_buf=nullptr;
+        unsigned resample_capacity=0;
 
         auto update_clock = [&] {
             if (audio_active_.load()) {
@@ -786,7 +772,13 @@ class NativeVideoPlayer {
         auto drain_video = [&] {
             while (avcodec_receive_frame(vctx, vframe) == 0 && !closing_.load()) {
                 YuvFrame yf;
-                if (copy_yuv_frame(vframe, yf, vtb, sws, sws_frame)) {
+                const int transfer=take_yuv_frame(vframe,yf,vtb,sws);
+                if(transfer<0){
+                    set_error("video frame",AVUNERROR(transfer));
+                    closing_=true;
+                    return;
+                }
+                {
                     if (!got_first_pts) {
                         got_first_pts = true;
                         base_pts_ms = yf.pts_ms;
@@ -801,7 +793,8 @@ class NativeVideoPlayer {
                     diag_.bit_depth = yf.bit_depth;
                     diag_.colorspace = yf.colorspace;
                     diag_.transfer = yf.transfer;
-                    frame_queue_.push_back(std::move(yf));
+                    if(queued_==kMaxQueuedFrames)pop_frame();
+                    frame_queue_[queued_++]=std::move(yf);
                 }
             }
         };
@@ -814,8 +807,14 @@ class NativeVideoPlayer {
                 }
                 const int out_samples = swr_get_out_samples(swr, aframe->nb_samples);
                 if (out_samples > 0) {
-                    resample_buf.resize(static_cast<std::size_t>(out_samples) * 2);
-                    uint8_t* out_ptr = reinterpret_cast<uint8_t*>(resample_buf.data());
+                    const int need=av_samples_get_buffer_size(nullptr,2,out_samples,AV_SAMPLE_FMT_S16,1);
+                    if(need>0)av_fast_malloc(&resample_buf,&resample_capacity,need);
+                    if(need<=0||!resample_buf){
+                        has_audio=false;
+                        release_audio();
+                        return;
+                    }
+                    uint8_t* out_ptr = reinterpret_cast<uint8_t*>(resample_buf);
                     const int converted = swr_convert(swr, &out_ptr, out_samples,
                         const_cast<const uint8_t**>(aframe->data), aframe->nb_samples);
                     if (converted > 0) {
@@ -823,7 +822,7 @@ class NativeVideoPlayer {
                             std::lock_guard<std::mutex> lock(mutex_);
                             diag_.decoded_audio_samples += converted;
                         }
-                        push_audio(resample_buf.data(), static_cast<std::size_t>(converted) * 2);
+                        push_audio(resample_buf, static_cast<std::size_t>(converted) * 2);
                     }
                 }
             }
@@ -887,7 +886,7 @@ class NativeVideoPlayer {
             std::size_t qlen = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                qlen = frame_queue_.size();
+                qlen = queued_;
             }
             if (qlen >= kMaxQueuedFrames) {
 #ifndef TROFY_HOST_VIDEO_TEST
@@ -939,6 +938,8 @@ class NativeVideoPlayer {
         }
 
         release_audio();
+        av_free(resample_buf);
+        audio_ring_.reset();
         cleanup();
         running_.store(false);
     }
@@ -970,22 +971,7 @@ public:
         reset_diagnostics();
         set_error("");
 
-        running_.store(true);
-        pthread_attr_t attr;
-        int rc = pthread_attr_init(&attr);
-        if (!rc) {
-            (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-            rc = pthread_create(&thread_, &attr, decode_entry, this);
-            pthread_attr_destroy(&attr);
-        }
-        if (rc) {
-            running_.store(false);
-            stream_.close();
-            set_error("Video thread creation failed",rc);
-            return false;
-        }
-        thread_started_ = true;
-        return true;
+        return start_worker();
 #endif
     }
 
@@ -1008,21 +994,7 @@ public:
         audio_base_pts_ms_.store(0);
         reset_diagnostics();
         set_error("");
-        running_.store(true);
-        pthread_attr_t attr;
-        int rc = pthread_attr_init(&attr);
-        if (!rc) {
-            (void)pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
-            rc = pthread_create(&thread_, &attr, decode_entry, this);
-            pthread_attr_destroy(&attr);
-        }
-        if (rc) {
-            running_.store(false);
-            set_error("Video thread creation failed",rc);
-            return false;
-        }
-        thread_started_ = true;
-        return true;
+        return start_worker();
 #endif
     }
 
@@ -1032,15 +1004,15 @@ public:
     bool next_frame(YuvFrame& out) {
         if (paused_.load()) return false;
         std::lock_guard<std::mutex> lock(mutex_);
-        if (frame_queue_.empty()) return false;
+        if (!queued_) return false;
         const int64_t clock_ms = position_ms_.load();
         // Frame-drop catchup: discard stale frames when more than 60ms behind playback clock.
-        while (frame_queue_.size() > 1 && frame_queue_.front().pts_ms + 60 < clock_ms && frame_queue_[1].pts_ms <= clock_ms + 20) {
-            frame_queue_.erase(frame_queue_.begin());
+        while (queued_ > 1 && frame_queue_.front().pts_ms + 60 < clock_ms && frame_queue_[1].pts_ms <= clock_ms + 20) {
+            pop_frame();
         }
-        if (frame_queue_.front().pts_ms > clock_ms + 30 && frame_queue_.size() < kMaxQueuedFrames) return false;
+        if (frame_queue_.front().pts_ms > clock_ms + 30 && queued_ < kMaxQueuedFrames) return false;
         out = std::move(frame_queue_.front());
-        frame_queue_.erase(frame_queue_.begin());
+        pop_frame();
         return true;
     }
 
