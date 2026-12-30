@@ -5,7 +5,7 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {FocusScope,View,useFocus,useNavigationEvents} from "@ps5-react/core";
 import type {ScreenProps} from "./screens";
 import type {Memory} from "./model";
-import {getIndexedMediaMemories,hasCollectionPage,isMediaIndexed,peekCollectionPage,startMediaIndex,useGameMediaLibrary,useMediaIndexVersion} from "./collection-pages";
+import {galleryCounts,getIndexedMediaMemories,hasCollectionPage,isMediaIndexed,peekCollectionPage,startMediaIndex,useGameMediaLibrary,useMediaIndexVersion} from "./collection-pages";
 import {cancelPrefetchArtwork,prefetchArtwork} from "./original-art";
 import {ConsoleHeader} from "./console-header";
 import {Artwork,Box,Empty,Icon,Label} from "./ui";
@@ -40,6 +40,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const paneRef=useRef<Pane>("sidebar");
  const current=useRef(key);
  const activeAlbum=useRef(index);
+ const sidebarFocused=useRef(false);
  const pendingFocus=useRef<string>("");
  const explicit=useRef("");
 
@@ -56,16 +57,17 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   return media.memories;
  },[s.mode,s.memories,key,queryKey,media.memories]);
 
- const countsKnown=s.mode!=="live"||(queryKey===key&&media.countsComplete);
+ const counts=galleryCounts(key);
+ const countsKnown=s.mode!=="live"||counts.complete;
  const {totalCount,photoCount,videoCount,filteredRows,mediaFilter}=useMemo(()=>{
   let total=0,photos=0,videos=0;
   if(s.mode!=="live"){
    total=allRows.length;
    for(const m of allRows){if(m.kind==="video")videos++;else photos++;}
-  }else if(media.countsComplete){
-   total=media.total;
-   photos=media.photos;
-   videos=media.videos;
+  }else{
+   total=counts.total;
+   photos=counts.photos;
+   videos=counts.videos;
   }
   const hasFilterItems=requested==="all"?true:requested==="video"?videos>0:photos>0;
   // Reset empty filter automatically when switching to a game that has other media.
@@ -73,7 +75,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   const mediaFilter:MediaFilter=reset?"all":requested;
   const rows=mediaFilter==="all"?allRows:allRows.filter(m=>mediaFilter==="video"?m.kind==="video":m.kind!=="video");
   return {totalCount:total,photoCount:photos,videoCount:videos,filteredRows:rows,mediaFilter};
- },[s.mode,key,allRows,requested,countsKnown,media.countsComplete,media.total,media.photos,media.videos]);
+ },[s.mode,key,allRows,requested,countsKnown,counts.total,counts.photos,counts.videos]);
 
  const rows=filteredRows;
  const totalRows=Math.ceil(rows.length/grid.cols);
@@ -240,14 +242,22 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   if(pendingFocus.current&&focus(pendingFocus.current))pendingFocus.current="";
  },[key,albumStart,mediaFilter,startRow,at,rows.length,rows[at]?.id,filterKey,countsKnown,focus]);
 
- // Enforce strict pane isolation even on blocked or out-of-band navigation events.
+ // D-pad input goes through the framework's move(), bypassing onAction.
+ // An unresolved directional target emits "blocked" even at a window edge.
+ function restoreSidebar(){
+  if(paneRef.current!=="sidebar"||!game)return false;
+  focusTarget(albumId(activeAlbum.current));
+  return true;
+ }
  useNavigationEvents(e=>{
   if(e.type!=="blocked")return;
-  if(paneRef.current==="sidebar"||focusedKey?.startsWith("gallery-album-")){
+  if(paneRef.current==="sidebar"&&sidebarFocused.current){
    if(e.direction==="down")choose(activeAlbum.current+1);
-   else if(e.direction==="up"&&activeAlbum.current>0)choose(activeAlbum.current-1);
+   else if(e.direction==="up")choose(activeAlbum.current-1);
    else if(e.direction==="right")enterGrid(0);
-  }else if(paneRef.current==="grid"||focusedKey?.startsWith("memory-")){
+  }else if(paneRef.current==="filter"&&e.direction==="left"&&focusedKey==="gallery-filter-all"){
+   backToSidebar();
+  }else if(paneRef.current==="grid"&&focusedKey?.startsWith("memory-")){
    if(e.direction==="down")moveGrid(grid.cols);
    else if(e.direction==="up"){if(at>=grid.cols)moveGrid(-grid.cols);}
    else if(e.direction==="left"){if(at%grid.cols===0)backToSidebar();else moveGrid(-1);}
@@ -259,16 +269,16 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  const filterChoices=MEDIA_FILTERS.map((id,i)=>{
   const count=id==="all"?totalCount:id==="photo"?photoCount:videoCount;
   const base=translate(FILTER_LABELS[id]);
-  const label=countsKnown?`${base} ${count}`:base;
+  const label=`${base} ${count}`;
   return {
    id:`gallery-filter-${id}`,
    label,
    literal:true,
    width:168,
    activate:()=>applyFilter(id),
-   onFocus:()=>setPane("filter"),
+   onFocus:()=>{if(!restoreSidebar())setPane("filter");},
    navigation:{
-    nextFocusLeft:i===0?albumKey:`gallery-filter-${MEDIA_FILTERS[i-1]}`,
+    nextFocusLeft:i===0?"__trofy-edge":`gallery-filter-${MEDIA_FILTERS[i-1]}`,
     nextFocusRight:i===MEDIA_FILTERS.length-1?`gallery-filter-${id}`:`gallery-filter-${MEDIA_FILTERS[i+1]}`,
     nextFocusUp:"nav-gallery",
     nextFocusDown:rows[0]?`memory-${rows[0].id}`:`gallery-filter-${id}`,
@@ -312,9 +322,9 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
    choose(activeAlbum.current+(a==="r2"?1:-1));
    return true;
   }
-  if(paneRef.current==="sidebar"||focusedKey?.startsWith("gallery-album-")){
+  if(paneRef.current==="sidebar"&&sidebarFocused.current){
    if(a==="down"){choose(activeAlbum.current+1);return true;}
-   if(a==="up"){if(activeAlbum.current>0)choose(activeAlbum.current-1);else focus("nav-gallery");return true;}
+   if(a==="up"){choose(activeAlbum.current-1);return true;}
    if(a==="right"){enterGrid(0);return true;}
   }
   return false;
@@ -330,7 +340,9 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
       {isSelected?<Box x={0} y={0} w={300} h={100} c={highlight?p.accent:p.banner} style={{borderRadius:15,pointerEvents:"none"}}/>:null}
       {isSelected&&!highlight?<Box x={0} y={14} w={4} h={72} c={p.accent} style={{borderRadius:2,pointerEvents:"none"}}/>:null}
       <View focusable focusKey={id} accessibilityLabel={g.title}
+       onBlur={()=>{sidebarFocused.current=false;}}
        onFocus={()=>{
+        sidebarFocused.current=true;
         // Strict pane isolation: never let an accidental focus bounce from the grid switch games.
         if(paneRef.current==="grid"||paneRef.current==="filter"){
          if(paneRef.current==="grid"&&rows[at])focus(`memory-${rows[at].id}`);
@@ -338,11 +350,11 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
         }
         choose(n,false);
        }}
-       onPress={()=>{if(isSelected)enterGrid(0);else choose(n);}}
-       nextFocusUp={n===0?"nav-gallery":albumId(n-1)}
-       nextFocusDown={n+1<s.games.length?albumId(n+1):id}
+       onPress={()=>{choose(n);}}
+       nextFocusUp="__trofy-edge"
+       nextFocusDown="__trofy-edge"
        nextFocusLeft={id}
-       nextFocusRight={rows[0]&&isSelected?"memory-"+rows[0].id:filterKey}
+       nextFocusRight="__trofy-edge"
        style={{width:300,height:100,padding:10,gap:14,flexDirection:"row",alignItems:"center",backgroundColor:"transparent"}}>
        <Artwork game={g} width={76} height={76} fit="contain" radius={8}/>
        <Label translate={false} size={20} bold={isSelected} color={isSelected?(highlight?"#FFFFFF":p.accent):p.ink} lines={2} style={{width:182,lineHeight:25}}>{g.title}</Label>
@@ -370,7 +382,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
       const y=grid.startY+row*(grid.cardH+grid.gapY);
       const upIdx=absIdx-grid.cols;
       const downIdx=absIdx+grid.cols;
-      const leftKey=col>0?`memory-${list[i-1].id}`:albumKey;
+      const leftKey=col>0?`memory-${list[i-1].id}`:"__trofy-edge";
       const rightKey=col<grid.cols-1&&list[i+1]?`memory-${list[i+1].id}`:`memory-${m.id}`;
       const upKey=upIdx>=0?`memory-${rows[upIdx].id}`:filterKey;
       const downKey=downIdx<rows.length?`memory-${rows[downIdx].id}`:`memory-${rows[rows.length-1].id}`;
@@ -385,6 +397,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
         pillScale={grid.pillScale}
         onPress={()=>show(m,rows)}
         onFocus={()=>{
+         if(restoreSidebar())return;
          setPane("grid");
          if(itemIndex!==absIdx)setItemIndex(absIdx);
         }}

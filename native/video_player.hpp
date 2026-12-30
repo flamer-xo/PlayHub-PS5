@@ -391,7 +391,9 @@ class NativeVideoPlayer {
     std::string key_;
     CustomVideoIO custom_io_{};
     bool use_custom_io_ = false;
+#ifdef TROFY_HAVE_FFMPEG
     unsigned profile_ = 0;
+#endif
 
     pthread_t thread_{};
     bool thread_started_ = false;
@@ -628,7 +630,8 @@ class NativeVideoPlayer {
             if(sws_scale(sws,src->data,src->linesize,0,src->height,frame->data,frame->linesize)!=h)
                 return AVERROR(EIO);
         }
-        if(!frame->data[1]||!frame->data[2]||frame->linesize[0]%bpp||frame->linesize[1]%bpp||
+        if(!frame->data[1]||!frame->data[2]||frame->linesize[0]<w*bpp||frame->linesize[1]<cw*bpp||
+           frame->linesize[0]%bpp||frame->linesize[1]%bpp||
            frame->linesize[1]!=frame->linesize[2])return AVERROR(EINVAL);
         dst.stride_y=frame->linesize[0]/bpp;
         dst.stride_uv=frame->linesize[1]/bpp;

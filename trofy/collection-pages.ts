@@ -42,6 +42,27 @@ const MEDIA_INDEX_BYTE_LIMIT = Math.floor(1.5 * 1024 * 1024);
 const GAME_MEDIA_ITEM_LIMIT = 512;
 const GAME_MEDIA_PAGE_LIMIT = 64;
 const mediaIndex = new Map<string, MediaIndexEntry>();
+type Counts = Pick<MediaIndexEntry, "total" | "photos" | "videos">;
+const confirmedCounts = new Map<string, Counts>();
+
+function pageCounts(page: CollectionPage): Counts | undefined {
+  const { mediaTotal: total, mediaPhotos: photos, mediaVideos: videos } = page;
+  if (!page.mediaCountsComplete || typeof total !== "number" || typeof photos !== "number" ||
+      typeof videos !== "number" || photos + videos !== total) return undefined;
+  return { total, photos, videos };
+}
+
+export function galleryCounts(gameId: string) {
+  const known = confirmedCounts.get(gameId) ?? getIndexedMediaCounts(gameId);
+  if (known) return { ...known, complete: true };
+  const entry = mediaIndex.get(gameId);
+  // Show the index's per-kind tally while the targeted scan finishes.
+  // A paginated list's visible length is never a game total.
+  const photos = entry?.photos ?? 0;
+  const videos = entry?.videos ?? 0;
+  return { total: photos + videos, photos, videos, complete: false };
+}
+
 let mediaIndexBytes = 0;
 let mediaIndexReady = false;
 let mediaIndexPartial = false;
@@ -96,7 +117,9 @@ function applyMediaIndex(payload: MediaIndexPayload) {
     const mediaMore = Boolean(raw.mediaMore) || memories.length < total;
     // Only trust counts as authoritative when the index pass itself was complete
     // (or explicitly flagged complete by native).
-    const countsComplete = typeof raw.countsComplete === "boolean" ? raw.countsComplete : !partial;
+    const countsComplete = (raw.countsComplete ?? !partial) && photos + videos === total &&
+      (!raw.mediaMore || (raw.photos !== undefined && raw.videos !== undefined));
+    if (countsComplete) confirmedCounts.set(gameId, { total, photos, videos });
     mediaIndex.set(gameId, { total, photos, videos, memories, mediaMore, countsComplete });
   }
   mediaIndexPartial = partial;
@@ -219,6 +242,7 @@ export function invalidateCollectionCache(gameId?: string) {
   if (mediaIndexTimer !== undefined) { clearTimeout(mediaIndexTimer); mediaIndexTimer = undefined; }
   mediaRequestEpoch++;
   if (!gameId) {
+    confirmedCounts.clear();
     pages.clear();
     mediaIndex.clear();
     mediaIndexBytes = 0;
@@ -228,6 +252,7 @@ export function invalidateCollectionCache(gameId?: string) {
     notifyMediaIndex();
     return;
   }
+  confirmedCounts.delete(gameId);
   pages.deletePrefix(`media:${gameId}:`);
   pages.deletePrefix(`game:${gameId}:`);
   const prev = mediaIndex.get(gameId);
@@ -401,9 +426,13 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
     const isCurrent = () => alive && token === activeMediaToken && epoch === mediaRequestEpoch;
 
     const indexedEntry = mediaIndexReady ? mediaIndex.get(gameId) : undefined;
-    const knownCounts = indexedEntry?.countsComplete
-      ? { total: indexedEntry.total, photos: indexedEntry.photos, videos: indexedEntry.videos }
-      : undefined;
+    const knownCounts = confirmedCounts.get(gameId);
+    function rememberCounts(page: CollectionPage, complete: boolean) {
+      const counts = pageCounts(page) ?? confirmedCounts.get(gameId) ??
+        (complete ? countByKind(accumulated) : undefined);
+      if (counts) confirmedCounts.set(gameId, counts);
+      return counts;
+    }
 
     let accumulated: Memory[] = [];
     const seenCursors = new Set<string>();
@@ -414,24 +443,17 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
     // a partial slice as authoritative total.
     if (cachedFirst) {
       accumulated = mergeUniqueMemories([], cachedFirst.memories, gameId);
-      const firstComplete = !cachedFirst.mediaMore;
-      const authoritative = cachedFirst.mediaCountsComplete === true && typeof cachedFirst.mediaTotal === "number"
-        ? {
-            total: cachedFirst.mediaTotal,
-            photos: typeof cachedFirst.mediaPhotos === "number" ? cachedFirst.mediaPhotos : accumulated.filter(m => m.kind !== "video").length,
-            videos: typeof cachedFirst.mediaVideos === "number" ? cachedFirst.mediaVideos : accumulated.filter(m => m.kind === "video").length,
-          }
-        : knownCounts;
-      const c = firstComplete ? countByKind(accumulated) : authoritative;
+      const firstComplete = !cachedFirst.mediaMore && cachedFirst.mediaCountsComplete !== false;
+      const c = rememberCounts(cachedFirst, firstComplete);
       setState({
         gameId,
         memories: accumulated,
         total: c ? c.total : accumulated.length,
         photos: c ? c.photos : 0,
         videos: c ? c.videos : 0,
-        countsComplete: Boolean(firstComplete || authoritative),
+        countsComplete: Boolean(c),
         complete: firstComplete,
-        loading: !firstComplete,
+        loading: Boolean(cachedFirst.mediaMore && cachedFirst.mediaCursor),
         error: false,
         hasMore: Boolean(cachedFirst.mediaMore),
       });
@@ -481,25 +503,17 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
           if (!isCurrent()) return;
           accumulated = mergeUniqueMemories(accumulated, page.memories, gameId);
           const more = Boolean(page.mediaMore && page.mediaCursor && page.mediaCursor !== cursor && !seenCursors.has(page.mediaCursor) && accumulated.length < GAME_MEDIA_ITEM_LIMIT);
-          const derived = countByKind(accumulated);
-          const nativeCounts = page.mediaCountsComplete === true && typeof page.mediaTotal === "number"
-            ? {
-                total: page.mediaTotal,
-                photos: typeof page.mediaPhotos === "number" ? page.mediaPhotos : derived.photos,
-                videos: typeof page.mediaVideos === "number" ? page.mediaVideos : derived.videos,
-              }
-            : knownCounts;
-          // Once all pages for the game are collected, derive counts directly from
-          // the single authoritative full capture list so pills and grid always match.
-          const finalCounts = !more ? (accumulated.length >= (nativeCounts?.total ?? 0) ? derived : (nativeCounts ?? derived)) : nativeCounts;
+          // A stopped cursor or the UI item cap does not finish a scan.
+          const complete = !page.mediaMore && page.mediaCountsComplete !== false;
+          const finalCounts = rememberCounts(page, complete);
           setState({
             gameId,
             memories: accumulated,
             total: finalCounts ? finalCounts.total : 0,
             photos: finalCounts ? finalCounts.photos : 0,
             videos: finalCounts ? finalCounts.videos : 0,
-            countsComplete: Boolean(!more || nativeCounts),
-            complete: !more,
+            countsComplete: Boolean(finalCounts),
+            complete,
             loading: more,
             error: false,
             hasMore: more,
@@ -553,7 +567,7 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
   }
   if (cachedFirst) {
     const rows = cachedFirst.memories.filter(m => m.gameId === gameId);
-    const complete = !cachedFirst.mediaMore;
+    const complete = !cachedFirst.mediaMore && cachedFirst.mediaCountsComplete !== false;
     const c = complete ? countByKind(rows) : (cachedFirst.mediaCountsComplete && typeof cachedFirst.mediaTotal === "number"
       ? { total: cachedFirst.mediaTotal, photos: cachedFirst.mediaPhotos ?? 0, videos: cachedFirst.mediaVideos ?? 0 }
       : undefined);

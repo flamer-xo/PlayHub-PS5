@@ -3548,8 +3548,15 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
             if(ao!=bo)return ao<bo;
         }
         return a["id"].get<std::string>()<b["id"].get<std::string>();});
-    if(demand&&(page.kind=="media"||page.kind.substr(0,7)=="trophy:"))collect_captures(roots,profile,context,result,game_bindings,page.cursor,
-        page.kind=="media"?"":page.game+"-"+page.kind.substr(7));
+    if(demand&&(page.kind=="media"||page.kind.substr(0,7)=="trophy:")){
+        // Historical games may have captures but no installed appmeta or
+        // loaded trophy details. Scope the scan to the validated request ID.
+        const bool media_only=page.kind=="media"&&result["games"].empty();
+        if(media_only)result["games"].push_back({{"id",page.game},{"title",page.game}});
+        collect_captures(roots,profile,context,result,game_bindings,page.cursor,
+            page.kind=="media"?"":page.game+"-"+page.kind.substr(7));
+        if(media_only)result["games"].clear();
+    }
     result["detailsDeferred"]=!demand&&std::any_of(result["games"].begin(),result["games"].end(),[](const Json& game){return !game.value("detailLoaded",false);});
     result["indexComplete"]=!demand&&index_complete&&context.alive()&&accepted<1024;
     while(snapshot_bytes+result["memories"].dump().size()>2*1024*1024-8192&&!result["memories"].empty()){
