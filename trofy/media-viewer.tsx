@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useLayoutEffect, useRef, useState } from "react";
 import { FocusScope, Image, View, useNavigationEvents } from "@ps5-react/core";
 import type { Memory } from "./model";
 import { playedDate } from "./model";
@@ -100,24 +100,17 @@ export function MediaViewer({
     ? `${original.error}${original.error.includes("errno=") ? "" : " errno=n/a"} · ${Array.from(active.id).slice(-48).join("")}`
     : "";
   const resolution = !video && original.width && original.height ? ` · ${original.width} × ${original.height}` : "";
-  const photos = items.filter(item => item.kind !== "video");
+  const photos = useMemo(() => items.filter(item => item.kind !== "video"), [items]);
+  const [telemetry, setTelemetry] = useState("");
 
   const showHud = hudVisible;
 
-  // Full-screen lookahead: pre-decode N+1 and N-1 at native 4K in the background
-  // so flipping Left/Right or L1/R1 transitions straight from crisp 4K to crisp 4K.
   useEffect(() => {
     for (const offset of [1, -1]) {
       const neighbor = items[currentIdx + offset];
-      if (!neighbor || neighbor.artKey) continue;
-      if (neighbor.kind === "video") {
-        prefetchArtwork("mediaThumb", neighbor.id);
-      } else {
-        prefetchArtwork("photo", neighbor.id);
-        display?.prefetchPhoto?.(neighbor.id);
-      }
+      if (neighbor && !neighbor.artKey) prefetchArtwork("mediaThumb", neighbor.id);
     }
-  }, [currentIdx, items, display]);
+  }, [currentIdx, items]);
 
   useLayoutEffect(() => {
     if (!display) return;
@@ -132,6 +125,7 @@ export function MediaViewer({
   useEffect(() => {
     setPaused(false);
     setVideoError("");
+    setTelemetry("");
     setPositionMs(0);
     setDurationMs(active.durationMs ?? 0);
     if (!playableVideo || !display?.video(active.id)) {
@@ -147,6 +141,7 @@ export function MediaViewer({
     function poll() {
       const info = display?.progress?.();
       if (info) {
+        setTelemetry((info as { telemetry?: string }).telemetry ?? "");
         setPositionMs(info.positionMs);
         if (info.durationMs > 0) setDurationMs(info.durationMs);
         if (info.error) setVideoError(info.error);
@@ -269,6 +264,7 @@ export function MediaViewer({
                 <Label translate={false} size={24} bold color="#FFFFFF" lines={1} style={{ width: 1160 }}>
                   {captureTitle(active.title)}
                 </Label>
+                {playing && telemetry ? <Label translate={false} color="#FFFFFF" size={16} lines={1}>{telemetry}</Label> : null}
               </Box>
               <Box x={1260} y={0} w={260} h={92} style={{ justifyContent: "center", alignItems: "flex-end" }}>
                 <Label translate={false} size={18} bold color="#FFFFFF" lines={1} style={{ width: 260, textAlign: "right" }}>

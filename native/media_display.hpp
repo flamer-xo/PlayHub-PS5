@@ -102,10 +102,11 @@ void main(){
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p),1.);return;}
     // mode==5: 3-plane YUV420P 8/10/12-bit GPU conversion + BT.601/709/2020 + PQ/HLG HDR tone-mapping.
-    float normScale=(bitDepth==10)?(65535./1023.):((bitDepth==12)?(65535./4095.):1.);
-    float y=texture(imagePlane,p).r*normScale;
-    float u=texture(uPlane,p).r*normScale;
-    float v=texture(vPlane,p).r*normScale;
+    // RG8 stores the low and high bytes. Reconstruction commutes with linear filtering.
+    vec2 weights=bitDepth==8 ? vec2(1.,0.) : vec2(255.,65280.)/(bitDepth==10?1023.:4095.);
+    float y=dot(texture(imagePlane,p).rg,weights);
+    float u=dot(texture(uPlane,p).rg,weights);
+    float v=dot(texture(vPlane,p).rg,weights);
     if(bitDepth==10){
         if(!fullRange){y=(y-64./1023.)*(1023./876.);u=(u-512./1023.)*(1023./896.);v=(v-512./1023.)*(1023./896.);}
         else{u-=512./1023.;v-=512./1023.;}
@@ -125,11 +126,12 @@ void main(){
         rgb=vec3(y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u);
     }
     if(transfer==1){
-        // BT.2020 PQ (ST 2084) -> Reinhard SDR tone-map (203 nits ref) -> BT.709 -> sRGB.
+        // BT.2020 PQ (ST 2084) -> filmic SDR tone-map (203 nits ref) -> BT.709 -> sRGB.
         vec3 lin=pqEotf(rgb)/203.;
         float lum=max(max(lin.r,lin.g),max(lin.b,0.0001));
-        float tm=(lum/(1.+lum))*1.15;
-        rgb=srgbOetf(bt2020ToBt709(lin*(tm/lum)));
+        float tm=clamp((lum*(2.51*lum+.03))/(lum*(2.43*lum+.59)+.14),0.,1.);
+        lin*=tm/lum;
+        rgb=srgbOetf(colorSpace==2?bt2020ToBt709(lin):lin);
     }else if(transfer==2){
         // HLG (ARIB STD-B67) -> tone-map -> BT.709 -> sRGB.
         vec3 lin=hlgInvOetf(rgb);
@@ -149,7 +151,7 @@ void main(){
         unsigned height = 0;
         std::uint64_t touched = 0;
     };
-    static constexpr std::size_t kMaxCachedPhotos = 4;
+    static constexpr std::size_t kMaxCachedPhotos = 1;
 
     GLuint program_ = 0, vao_ = 0, launch_ = 0;
     GLuint y_tex_ = 0, u_tex_ = 0, v_tex_ = 0;
@@ -163,6 +165,7 @@ void main(){
     std::string activePhotoKey_;
     GLuint activePhotoTex_ = 0;
 
+    std::vector<unsigned char> packed_;
     NativeVideoPlayer player_;
     BootTiming boot_;
     static inline MediaDisplay* instance_ = nullptr;
@@ -183,7 +186,6 @@ void main(){
     }
     static void upload(GLuint& texture, const void* data, int w, int h, GLenum format = GL_RGBA, GLenum storage = GL_RGBA8, GLenum type = GL_UNSIGNED_BYTE) {
         bind(texture);
-        if (format == GL_RGBA) glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, storage, w, h, 0, format, type, data);
     }
 
@@ -218,9 +220,9 @@ void main(){
         entry.height = image.height;
         entry.touched = ++cache_tick_;
         glActiveTexture(GL_TEXTURE0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         upload(entry.texture, image.argb.data(), static_cast<int>(image.width), static_cast<int>(image.height));
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         if (!entry.texture || glGetError() != GL_NO_ERROR) {
             drop(entry.texture);
             return nullptr;
@@ -282,8 +284,7 @@ void main(){
     void showPhoto(const std::string& key, bool showHud) {
         hud_ = showHud;
         if (key.empty()) {
-            activePhotoKey_.clear();
-            activePhotoTex_ = 0;
+            clearPhotoCache();
             return;
         }
         if (key == activePhotoKey_ && activePhotoTex_) return;
@@ -325,29 +326,28 @@ void main(){
         mediaW_ = static_cast<unsigned>(frame.width);
         mediaH_ = static_cast<unsigned>(frame.height);
 
-        const GLenum storage = hi_bit ? GL_R16 : GL_R8;
-        const GLenum type = hi_bit ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-        glPixelStorei(GL_UNPACK_ALIGNMENT, hi_bit ? 2 : 1);
+        const GLenum storage = hi_bit ? GL_RG8 : GL_R8;
+        const GLenum format = hi_bit ? GL_RG : GL_RED;
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        auto plane = [&](GLenum unit, GLuint& tex, auto data, int w, int h, int stride) {
+            const auto* pixels = pack_plane(packed_, data, w, h, stride, hi_bit ? 2 : 1);
+            glActiveTexture(unit);
+            if (!tex) upload(tex, pixels, w, h, format, storage);
+            else {
+                bind(tex);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, GL_UNSIGNED_BYTE, pixels);
+            }
+        };
+        plane(GL_TEXTURE0, y_tex_, frame.y, frame.width, frame.height, frame.stride_y);
+        plane(GL_TEXTURE1, u_tex_, frame.u, cw, ch, frame.stride_uv);
+        plane(GL_TEXTURE2, v_tex_, frame.v, cw, ch, frame.stride_uv);
         glActiveTexture(GL_TEXTURE0);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_y);
-        if (!y_tex_) upload(y_tex_, frame.y.data(), frame.width, frame.height, GL_RED, storage, type);
-        else { bind(y_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, frame.width, frame.height, GL_RED, type, frame.y.data()); }
-
-        glActiveTexture(GL_TEXTURE1);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride_uv);
-        if (!u_tex_) upload(u_tex_, frame.u.data(), cw, ch, GL_RED, storage, type);
-        else { bind(u_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, type, frame.u.data()); }
-
-        glActiveTexture(GL_TEXTURE2);
-        if (!v_tex_) upload(v_tex_, frame.v.data(), cw, ch, GL_RED, storage, type);
-        else { bind(v_tex_); glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RED, type, frame.v.data()); }
-
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     }
 
     void stopVideo() {
         player_.shutdown();
+        std::vector<unsigned char>().swap(packed_);
         drop(y_tex_); drop(u_tex_); drop(v_tex_);
         bitDepth_ = 8;
         colorSpace_ = 1;
@@ -373,6 +373,11 @@ void main(){
             JS_SetPropertyStr(ctx, obj, "durationMs", JS_NewInt64(ctx, info.duration_ms));
             JS_SetPropertyStr(ctx, obj, "paused", JS_NewBool(ctx, info.paused));
             JS_SetPropertyStr(ctx, obj, "playing", JS_NewBool(ctx, info.playing));
+            const auto d=self.player_.diagnostics();
+            auto telemetry=d.video_codec+" · "+std::to_string(d.width)+"×"+std::to_string(d.height)
+                +" · "+std::to_string(d.actual_fps)+"/"+std::to_string(d.target_fps)
+                +" fps · "+std::to_string(d.sync_ms)+" ms";
+            JS_SetPropertyStr(ctx,obj,"telemetry",JS_NewString(ctx,telemetry.c_str()));
             if (!info.error.empty()) JS_SetPropertyStr(ctx, obj, "error", JS_NewString(ctx, info.error.c_str()));
             return obj;
         }
@@ -386,8 +391,7 @@ void main(){
         }
         if (action == 2) {
             self.stopVideo();
-            self.activePhotoKey_.clear();
-            self.activePhotoTex_ = 0;
+            self.clearPhotoCache();
             int user = -1;
             const unsigned profile = (!sceUserServiceGetForegroundUser(&user) && user >= 0) ? static_cast<unsigned>(user) : 0u;
             return JS_NewBool(ctx, self.player_.open(profile, value));

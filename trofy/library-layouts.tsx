@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Svg, Circle, Path, View } from "@ps5-react/core";
 import { Artwork, Box, Icon, Label, Progress, tierColor } from "./ui";
 import type { Colors } from "./ui";
@@ -65,6 +66,15 @@ export function LibraryShowcaseLayout(props: LibraryShowcaseProps) {
     layoutId, p, list, visible, start, pos, selected, platinum, trophies,
     shape, playFmt, libFilter, focusedKey, holdProgress, stageW, stageH, select, open,
   } = props;
+  const earned = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of trophies) {
+      if (!t.earned || t.stateKnown === false) continue;
+      const key = t.gameId + ":" + t.tier;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [trophies]);
   if (!visible.length || !selected) return null;
   const rTile = cardRadius(shape, 14);
   const rCover = cardRadius(shape, 10);
@@ -73,7 +83,7 @@ export function LibraryShowcaseLayout(props: LibraryShowcaseProps) {
   const isCoverFocused = !!focusedKey?.startsWith("library-cover-");
 
   const tierCount = (g: Game, tier: "platinum" | "gold" | "silver" | "bronze") =>
-    g.trophyCounts?.[tier] ?? trophies.reduce((n,t) => n + Number(t.gameId === g.id && t.earned && t.stateKnown !== false && t.tier === tier), 0);
+    g.trophyCounts?.[tier] ?? earned.get(g.id + ":" + tier) ?? 0;
 
   // 2. PS5 Horizon Ribbon: horizontal top ribbon + expansive lower Hero Spotlight Deck
   if (layoutId === "ps5_horizon") {

@@ -1,6 +1,7 @@
 // GPL-3.0-or-later. Format observations: see docs/DATA_SOURCES.md.
 // No console file write APIs. Normal SQLite locks are retained; WAL is refused.
 #include "collector.hpp"
+#include "media_counts.hpp"
 #include "artwork.hpp"
 #ifdef TROFY_READER_PAYLOAD
 #include "jxr_image.hpp"
@@ -646,6 +647,12 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
     std::map<std::string,std::string> explicit_links=extra_explicit_links;
     struct Candidate {std::string id,category,shard,base,path,position;};
     std::vector<Candidate> candidates;
+    // On first-page demand count beyond the returned window, keeping the
+    // cursor of the actual page. Never mark a timed-out scan complete.
+    const auto window=limit;
+    const bool count_all=trophy_filter.empty()&&after.empty()&&snapshot["games"].size()==1;
+    if(count_all)limit=std::max<std::size_t>(limit,8192);
+    std::string window_cursor;
     // Layer 1: Enumerate .meta entries across NPXS40087 (preserving exact pagination).
     for(const auto& game:snapshot["games"]){
       auto id=game["id"].get<std::string>();
@@ -733,6 +740,7 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             snapshot["memories"].push_back(std::move(item));
         };
         process();
+        if(count_all&&snapshot["memories"].size()==window&&before<window)window_cursor=candidate.position;
         if(!context.alive()){if(snapshot["memories"].size()>before)cursor=candidate.position;partial=true;break;}
         cursor=candidate.position;
     }
@@ -800,21 +808,25 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             }
         }
     }
-    if(partial&&cursor!=after)more=true;
-    snapshot["mediaCursor"]=cursor;snapshot["mediaMore"]=more;
-    std::sort(snapshot["memories"].begin(),snapshot["memories"].end(),[](const Json& a,const Json& b){return a["date"]>b["date"];});
-    if(trophy_filter.empty()&&after.empty()&&snapshot["games"].size()==1){
-        if(!more&&!partial){
-            unsigned total=0,photos=0,videos=0;
-            for(const auto& item:snapshot["memories"]){total++;if(item.value("kind","")=="video")videos++;else photos++;}
-            snapshot["mediaTotal"]=total;
-            snapshot["mediaPhotos"]=photos;
-            snapshot["mediaVideos"]=videos;
-            snapshot["mediaCountsComplete"]=true;
-        }else{
-            snapshot["mediaCountsComplete"]=false;
+    auto& items=snapshot["memories"];
+    if(count_all){
+        const bool complete=!partial&&!more&&context.alive()&&items.size()<limit;
+        snapshot["mediaCountsComplete"]=complete;
+        if(complete){
+            trofy::MediaCounts counts;
+            for(const auto& item:items)counts.add(item.value("kind","")=="video");
+            snapshot["mediaTotal"]=counts.total;
+            snapshot["mediaPhotos"]=counts.photos;
+            snapshot["mediaVideos"]=counts.videos;
+        }
+        if(items.size()>window){
+            items.erase(items.begin()+window,items.end());
+            if(!window_cursor.empty()){cursor=window_cursor;more=true;}
         }
     }
+    if(partial&&cursor!=after)more=true;
+    snapshot["mediaCursor"]=cursor;snapshot["mediaMore"]=more;
+    std::sort(items.begin(),items.end(),[](const Json& a,const Json& b){return a["date"]>b["date"];});
     snapshot["diagnostics"].push_back("MEDIA:OK:"+std::to_string(snapshot["memories"].size())+":SKIP:"+std::to_string(skipped)
         +":FORMAT:"+std::to_string(format)+(all_profiles?":ALL":":OWN")+(partial?":PARTIAL":":DONE"));
     if(partial)snapshot["partial"]=true;
@@ -2963,18 +2975,21 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
 #ifdef TROFY_DISK_HELPER
         for(const auto& cid:custom_ids){
             if(!context.alive()){index_partial=true;break;}
-            collect_custom_gallery(roots,cid,context,all_memories,36);
+            collect_custom_gallery(roots,cid,context,all_memories,256);
         }
 #endif
-        struct GameBucket {unsigned total=0,photos=0,videos=0;std::set<std::string> seen;std::vector<Json> items;};
+        struct GameBucket : trofy::MediaCounts {std::set<std::string> seen;std::vector<Json> items;};
         std::map<std::string,GameBucket> buckets;
+        // A complete index also identifies games with zero captures.
+        for(const auto& gid:wanted_ids)buckets.try_emplace(gid);
+        for(const auto& gid:custom_ids)buckets.try_emplace(gid);
+        if(!context.alive())index_partial=true;
         auto push_bucket=[&](const std::string& target_gid,Json item){
             auto mid=item.value("id",std::string{});
             if(target_gid.empty()||mid.empty())return;
             auto& b=buckets[target_gid];
             if(!b.seen.insert(mid).second)return;
-            b.total++;
-            if(text(item,"kind",8)=="video")b.videos++;else b.photos++;
+            b.add(text(item,"kind",8)=="video");
             b.items.push_back(std::move(item));
         };
         for(auto& mem:all_memories){
@@ -3091,7 +3106,8 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                         }
                     }
                     if(page.kind=="media"&&page.cursor.empty()){
-                        collect_custom_gallery(roots,page.game,ctx,resp["memories"],36);
+                        const auto prior=resp["memories"].size();
+                        collect_custom_gallery(roots,page.game,ctx,resp["memories"],256);
                         // Deduplicate by capture id and sort newest-first to match Play Hub Web 1-to-1.
                         std::set<std::string> dedup;
                         Json unique=Json::array();
@@ -3101,6 +3117,13 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                             unique.push_back(std::move(mem));
                         }
                         resp["memories"]=std::move(unique);
+                        if(ctx.alive()&&resp.value("mediaCountsComplete",prior==0)){
+                            const auto added=resp["memories"].size()-prior;
+                            resp["mediaPhotos"]=resp.value("mediaPhotos",0u)+added;
+                            resp["mediaTotal"]=resp.value("mediaTotal",0u)+added;
+                            if(!resp.contains("mediaVideos"))resp["mediaVideos"]=0;
+                            resp["mediaCountsComplete"]=true;
+                        }else resp["mediaCountsComplete"]=false;
                         std::sort(resp["memories"].begin(),resp["memories"].end(),[](const Json& a,const Json& b){
                             auto ad=a.value("date",""),bd=b.value("date","");
                             return ad==bd?a.value("id","")>b.value("id",""):ad>bd;
