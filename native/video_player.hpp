@@ -37,6 +37,7 @@ extern "C" {
 #endif
 
 #include "video_stream_client.hpp"
+#include "video_read_ahead.hpp"
 
 #ifndef TROFY_HOST_VIDEO_TEST
 extern "C" {
@@ -60,8 +61,8 @@ struct YuvFrame {
     std::span<const unsigned char> y,u,v;
     int width = 0;
     int height = 0;
-    int stride_y = 0;   // in pixels (for GL_UNPACK_ROW_LENGTH)
-    int stride_uv = 0;  // in pixels (for GL_UNPACK_ROW_LENGTH)
+    int stride_y = 0;   // in pixels
+    int stride_uv = 0;  // in pixels
     int bit_depth = 8;  // 8, 10, or 12
     int colorspace = 1; // 0=BT.601, 1=BT.709, 2=BT.2020
     int transfer = 0;   // 0=SDR, 1=PQ, 2=HLG
@@ -69,6 +70,21 @@ struct YuvFrame {
     bool full_range = false;
     bool bt709 = true;
 };
+
+inline const unsigned char* pack_plane(std::vector<unsigned char>& scratch,
+        std::span<const unsigned char> data, int w, int h, int stride, int bpp) {
+    if (stride == w) return data.data();
+    const size_t row = size_t(w)*bpp;
+    scratch.resize(row*h);
+    for (int i=0; i<h; ++i)
+        std::memcpy(scratch.data()+i*row,data.data()+size_t(i)*stride*bpp,row);
+    return scratch.data();
+}
+enum class Presentation { Wait, Show, Drop };
+constexpr Presentation presentation(int64_t pts, int64_t clock) {
+    return pts>clock ? Presentation::Wait : clock-pts>40 ? Presentation::Drop : Presentation::Show;
+}
+constexpr bool skip_nonref(int64_t pts,int64_t clock) { return clock-pts>150; }
 
 struct VideoProgress {
     int64_t position_ms = 0;
@@ -79,6 +95,8 @@ struct VideoProgress {
 };
 
 struct VideoDiagnostics {
+    int actual_fps=0, target_fps=0;
+    int64_t sync_ms=0;
     int64_t decoded_video_frames = 0;
     int64_t decoded_audio_samples = 0;
     int width = 0;
@@ -390,6 +408,9 @@ class NativeVideoPlayer {
     mutable std::mutex mutex_;
     std::string error_;
     VideoDiagnostics diag_;
+    std::chrono::steady_clock::time_point fps_epoch_{};
+    int presented_=0;
+    VideoReadAhead<VideoStreamClient> ahead_{stream_,closing_};
     std::array<YuvFrame,kMaxQueuedFrames> frame_queue_{};
     std::size_t queued_=0;
     void pop_frame(){
@@ -418,6 +439,33 @@ class NativeVideoPlayer {
         return true;
     }
 
+    pthread_t audio_thread_{};
+    bool audio_started_=false;
+    std::atomic<bool> audio_empty_{true};
+    std::atomic<unsigned> audio_generation_{0};
+
+    // AudioOut blocks for a grain. Never serialize that wait with packet decode.
+    static void* play_pcm(void* opaque) {
+        auto& p=*static_cast<NativeVideoPlayer*>(opaque);
+        alignas(64) int16_t grain[kAudioGrainFrames*2];
+        while(p.audio_active_ && !p.closing_){
+            const auto generation=p.audio_generation_.load();
+            if(p.paused_ || !p.pop_audio_grain(grain)){
+                sceKernelUsleep(1000);
+                continue;
+            }
+            if(p.audio_output_(p.audio_port_,grain)<0){
+                p.audio_active_=false;
+                break;
+            }
+            std::lock_guard lock(p.mutex_);
+            if(generation!=p.audio_generation_)continue;
+            const auto samples=(p.audio_played_samples_+=kAudioGrainFrames);
+            p.position_ms_=p.audio_base_pts_ms_.load()+samples*1000/48000;
+        }
+        return nullptr;
+    }
+
     bool init_audio() {
         audio_mod_ = sceKernelLoadStartModule("/system/common/lib/libSceAudioOut.sprx", 0, nullptr, 0, nullptr, nullptr);
         if (audio_mod_ < 0) return false;
@@ -440,12 +488,16 @@ class NativeVideoPlayer {
         }
         trofy_clip_audio(true);
         owns_audio_ = true;
+        audio_empty_=true;
         audio_active_.store(true);
+        audio_started_=pthread_create(&audio_thread_,nullptr,play_pcm,this)==0;
+        if(!audio_started_){release_audio();return false;}
         return true;
     }
 
     void release_audio() {
         audio_active_.store(false);
+        if(audio_started_){pthread_join(audio_thread_,nullptr);audio_started_=false;}
         if (audio_port_ >= 0 && audio_close_) { audio_close_(audio_port_); audio_port_ = -1; }
         if (audio_mod_ >= 0) { sceKernelStopUnloadModule(audio_mod_, 0, nullptr, 0, nullptr, nullptr); audio_mod_ = -1; }
         audio_init_ = nullptr;
@@ -466,7 +518,7 @@ class NativeVideoPlayer {
         if(!msg.empty()&&!use_custom_io_){
             auto start=key_.size()>42?key_.size()-42:0;
             while(start<key_.size()&&(static_cast<unsigned char>(key_[start])&0xc0)==0x80)++start;
-            error_+=" errno="+std::to_string(stream_.last_error()?stream_.last_error():code)+" ELF="+std::to_string(trofy_reader_elf_size)
+            error_+=" errno="+std::to_string(code)+" ELF="+std::to_string(trofy_reader_elf_size)
                 +" path="+key_.substr(start);
         }
 #endif
@@ -476,6 +528,7 @@ class NativeVideoPlayer {
     void reset_diagnostics() {
         std::lock_guard<std::mutex> lock(mutex_);
         diag_ = {};
+        fps_epoch_={}; presented_=0;
     }
 
     void clear_queues() {
@@ -484,10 +537,17 @@ class NativeVideoPlayer {
         audio_read_ = 0;
         audio_write_ = 0;
         audio_count_ = 0;
+#ifndef TROFY_HOST_VIDEO_TEST
+        ++audio_generation_;
+        audio_empty_=true;
+#endif
     }
 
     void push_audio(const int16_t* samples, std::size_t count) {
         std::lock_guard<std::mutex> lock(mutex_);
+#ifndef TROFY_HOST_VIDEO_TEST
+        audio_empty_=false;
+#endif
         for (std::size_t i = 0; i < count; ++i) {
             if (audio_count_ == kAudioRingSamples) break;
             audio_ring_[audio_write_] = samples[i];
@@ -499,7 +559,12 @@ class NativeVideoPlayer {
     bool pop_audio_grain(int16_t* dst) {
         constexpr std::size_t need = kAudioGrainFrames * 2;
         std::lock_guard<std::mutex> lock(mutex_);
-        if (audio_count_ < need) return false;
+        if (audio_count_ < need) {
+#ifndef TROFY_HOST_VIDEO_TEST
+            audio_empty_=true;
+#endif
+            return false;
+        }
         for (std::size_t i = 0; i < need; ++i) {
             dst[i] = audio_ring_[audio_read_];
             audio_read_ = (audio_read_ + 1) % kAudioRingSamples;
@@ -510,12 +575,12 @@ class NativeVideoPlayer {
 
     int io_read(unsigned char* buf, int size) {
         if (closing_.load()) return -2;
-        return use_custom_io_ ? custom_io_.read(custom_io_.ctx, buf, size) : stream_.read(buf, size, closing_);
+        return use_custom_io_ ? custom_io_.read(custom_io_.ctx, buf, size) : ahead_.read(buf, size);
     }
 
     int64_t io_seek(int64_t offset, int whence) {
         return use_custom_io_ ? (custom_io_.seek ? custom_io_.seek(custom_io_.ctx, offset, whence) : -1)
-                              : stream_.seek(offset, whence);
+                              : ahead_.seek(offset, whence);
     }
 
 #ifdef TROFY_HAVE_FFMPEG
@@ -601,11 +666,13 @@ class NativeVideoPlayer {
         auto& player=*static_cast<NativeVideoPlayer*>(arg);
         std::string stage;
         if(!player.use_custom_io_&&!player.stream_.open(player.profile_,player.key_,player.closing_,&stage)){
-            if(!player.closing_)player.set_error(stage);
+            if(!player.closing_)player.set_error(stage,player.stream_.last_error());
             player.running_=false;
             return nullptr;
         }
+        if (!player.use_custom_io_) player.ahead_.start();
         player.decode_loop();
+        player.ahead_.stop();
         player.stream_.close();
         return nullptr;
     }
@@ -703,7 +770,7 @@ class NativeVideoPlayer {
             return;
         }
         // PS5 8-core Zen 2: multi-threaded frame + slice decode.
-        vctx->thread_count = vctx->width>1920||vctx->height>1080?3:6;
+        vctx->thread_count = 6;
         vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         rc = avcodec_open2(vctx, vdec, nullptr);
         if (rc < 0) {
@@ -714,6 +781,8 @@ class NativeVideoPlayer {
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            auto rate=av_guess_frame_rate(fmt,fmt->streams[vidx],nullptr);
+            if(rate.den>0)diag_.target_fps=static_cast<int>(std::round(av_q2d(rate)));
             diag_.video_codec = vdec->name ? vdec->name : "";
         }
 
@@ -755,14 +824,12 @@ class NativeVideoPlayer {
         int64_t base_pts_ms = 0;
         bool got_first_pts = false;
         bool eof = false;
-        alignas(64) int16_t audio_grain[kAudioGrainFrames * 2];
+        bool audio_anchored=false;
         int16_t* resample_buf=nullptr;
         unsigned resample_capacity=0;
 
         auto update_clock = [&] {
-            if (audio_active_.load()) {
-                position_ms_.store(audio_base_pts_ms_.load() + (audio_played_samples_.load() * 1000) / 48000);
-            } else {
+            if (!audio_active_.load() && got_first_pts) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - start_clock).count() - paused_offset_ms;
                 position_ms_.store(base_pts_ms + std::max<int64_t>(0, elapsed));
@@ -782,7 +849,8 @@ class NativeVideoPlayer {
                     if (!got_first_pts) {
                         got_first_pts = true;
                         base_pts_ms = yf.pts_ms;
-                        audio_base_pts_ms_.store(yf.pts_ms);
+                        if(!audio_anchored)audio_base_pts_ms_.store(yf.pts_ms);
+                        if(!audio_active_)position_ms_=yf.pts_ms;
                         start_clock = std::chrono::steady_clock::now();
                         paused_offset_ms = 0;
                     }
@@ -793,6 +861,9 @@ class NativeVideoPlayer {
                     diag_.bit_depth = yf.bit_depth;
                     diag_.colorspace = yf.colorspace;
                     diag_.transfer = yf.transfer;
+                    const auto now=position_ms_.load();
+                    vctx->skip_frame=skip_nonref(yf.pts_ms,now)?AVDISCARD_NONREF:AVDISCARD_DEFAULT;
+                    if (presentation(yf.pts_ms,now)==Presentation::Drop) continue;
                     if(queued_==kMaxQueuedFrames)pop_frame();
                     frame_queue_[queued_++]=std::move(yf);
                 }
@@ -802,7 +873,8 @@ class NativeVideoPlayer {
         auto drain_audio = [&] {
             if (!actx || !swr) return;
             while (avcodec_receive_frame(actx, aframe) == 0 && !closing_.load()) {
-                if (!got_first_pts && aframe->best_effort_timestamp != AV_NOPTS_VALUE) {
+                if (!audio_anchored && aframe->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    audio_anchored=true;
                     audio_base_pts_ms_.store(static_cast<int64_t>(av_rescale_q(aframe->best_effort_timestamp, atb, AVRational{1, 1000})));
                 }
                 const int out_samples = swr_get_out_samples(swr, aframe->nb_samples);
@@ -833,12 +905,14 @@ class NativeVideoPlayer {
             if (seek_ms >= 0) {
                 const int64_t target_ts = seek_ms * (AV_TIME_BASE / 1000);
                 (void)av_seek_frame(fmt, -1, target_ts, AVSEEK_FLAG_BACKWARD);
+                vctx->skip_frame=AVDISCARD_DEFAULT;
                 avcodec_flush_buffers(vctx);
                 if (actx) avcodec_flush_buffers(actx);
                 if (swr) { swr_close(swr); (void)swr_init(swr); }
                 clear_queues();
                 eof = false;
                 base_pts_ms = seek_ms;
+                audio_anchored=true;
                 audio_base_pts_ms_.store(seek_ms);
                 audio_played_samples_.store(0);
                 position_ms_.store(seek_ms);
@@ -862,23 +936,14 @@ class NativeVideoPlayer {
                 continue;
             }
 
-            // Pump audio grain when audio hardware port is active.
 #ifndef TROFY_HOST_VIDEO_TEST
-            if (audio_active_.load() && audio_port_ >= 0 && audio_output_) {
-                if (pop_audio_grain(audio_grain)) {
-                    if (audio_output_(audio_port_, audio_grain) < 0) release_audio();
-                    else audio_played_samples_.fetch_add(static_cast<int64_t>(kAudioGrainFrames));
-                }else if(eof){
-                    // The last video frame may outlive the last complete PCM grain.
-                    // Continue from the audio clock so the queue can drain.
-                    base_pts_ms=position_ms_.load();
-                    start_clock=std::chrono::steady_clock::now();
-                    paused_offset_ms=0;
-                    release_audio();
-                }
+            if (audio_started_ && (!audio_active_ || (eof && audio_empty_))) {
+                release_audio();
+                base_pts_ms=position_ms_.load();
+                start_clock=std::chrono::steady_clock::now();
+                paused_offset_ms=0;
+                has_audio=false;
             }
-#else
-            (void)audio_grain;
 #endif
             // Always update playback clock even when the video queue is full or at EOF.
             update_clock();
@@ -888,14 +953,19 @@ class NativeVideoPlayer {
                 std::lock_guard<std::mutex> lock(mutex_);
                 qlen = queued_;
             }
-            if (qlen >= kMaxQueuedFrames) {
+            // A full video queue must not prevent demuxing the next audio packet.
+            bool wait_for_video=qlen>=kMaxQueuedFrames;
+#ifndef TROFY_HOST_VIDEO_TEST
+            if(audio_active_ && audio_empty_ && !eof)wait_for_video=false;
+#endif
+            if (wait_for_video) {
 #ifndef TROFY_HOST_VIDEO_TEST
                 sceKernelUsleep(4000);
 #endif
                 continue;
             }
             if (eof) {
-                if (qlen == 0) break;
+                if (qlen == 0 && !audio_active_) break;
 #ifndef TROFY_HOST_VIDEO_TEST
                 sceKernelUsleep(8000);
 #endif
@@ -1006,11 +1076,19 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (!queued_) return false;
         const int64_t clock_ms = position_ms_.load();
-        // Frame-drop catchup: discard stale frames when more than 60ms behind playback clock.
-        while (queued_ > 1 && frame_queue_.front().pts_ms + 60 < clock_ms && frame_queue_[1].pts_ms <= clock_ms + 20) {
+        while (queued_ && presentation(frame_queue_.front().pts_ms,clock_ms)==Presentation::Drop)
             pop_frame();
+        if (!queued_ || presentation(frame_queue_.front().pts_ms,clock_ms)==Presentation::Wait) return false;
+        diag_.sync_ms=frame_queue_.front().pts_ms-clock_ms;
+        const auto now=std::chrono::steady_clock::now();
+        if (!presented_) fps_epoch_=now;
+        ++presented_;
+        auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-fps_epoch_).count();
+        if(elapsed>=1000){
+            diag_.actual_fps=static_cast<int>((presented_-1)*1000LL/elapsed);
+            fps_epoch_=now;
+            presented_=1;
         }
-        if (frame_queue_.front().pts_ms > clock_ms + 30 && queued_ < kMaxQueuedFrames) return false;
         out = std::move(frame_queue_.front());
         pop_frame();
         return true;

@@ -132,10 +132,9 @@ cross=build/'renderer'
 run([sdk/'bin/prospero-cmake','-S',framework/'native/ps5','-B',cross,'-DERUI_XFORM_W=672',f'-DER_ROOT={er}',f'-DFETCHCONTENT_SOURCE_DIR_QUICKJS={deps/"quickjsSource"}','-DCMAKE_BUILD_TYPE=Release'],'renderer-config')
 run(['cmake','--build',cross,'--target','er-bridge-quickjs','er-software','-j','4'],'renderer')
 
-# Prefer 512 MiB, with bounded fallback arenas. Image cache adapts to the
-# successful arena: 192/128/96 MiB, never consuming the UI's reserved margin.
+# Keep the native arena independent of the QuickJS limit.
 heap=(hui/'src/runtime/app_heap.c').read_text()
-heap,n=re.subn(r'static const size_t hui_heap_sizes\[\] = \{.*?\};','static const size_t hui_heap_sizes[] = {512 * HUI_MIB, 320 * HUI_MIB, 256 * HUI_MIB, 192 * HUI_MIB};',heap,flags=re.S)
+heap,n=re.subn(r'static const size_t hui_heap_sizes\[\] = \{.*?\};','static const size_t hui_heap_sizes[] = {384 * HUI_MIB};',heap,flags=re.S)
 if n!=1:raise RuntimeError('Heap source changed; review the budget before building')
 (build/'app_heap.c').write_text(heap)
 bundle=(generated/'app.bundle.js').read_bytes()
@@ -175,21 +174,10 @@ if not (ffmpeg_src/'configure').is_file():
                 dest.write_bytes(archive.extractfile(member).read())
                 if member.mode&0o111:dest.chmod(dest.stat().st_mode|0o111)
 nasm_bin=shutil.which('nasm')
-ffmpeg_asm_flags=['--enable-x86asm','--enable-pic','--disable-inline-asm'] if nasm_bin else ['--disable-asm','--disable-x86asm','--disable-inline-asm']
-ffmpeg_stamp=ffmpeg_lock['sha256']+':n7.1.1-ps5-v3-hevc-swscale-noavx512-'+('nasm' if nasm_bin else 'c')
-ffmpeg_stamp_file=ffmpeg_build/'stamp.txt'
-if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_stamp and all(lib.is_file() for lib in ffmpeg_libs)):
-    ffmpeg_build.mkdir(parents=True,exist_ok=True)
-    ps5_ff_cflags=f'-target x86_64-sie-ps5 -march=x86-64 -mno-avx512f -fvisibility-nodllstorageclass=default -isysroot {sdk} -isystem {sdk}/target/include -fno-stack-protector -fno-plt -femulated-tls -O2 -DPROSPERO=1 -ffunction-sections -fdata-sections'
-    ff_env={**env,'PATH':str(llvm)+':'+os.environ.get('PATH',''),'LLVM_CONFIG':str(llvm/'llvm-config')}
-    def run_ff(cmd,name):
-        print('Building:',name,flush=True)
-        with (build/(name+'.log')).open('w') as out:
-            r=subprocess.run([str(x) for x in cmd],env=ff_env,cwd=ffmpeg_build,stdout=out,stderr=subprocess.STDOUT)
-        if r.returncode:
-            print((build/(name+'.log')).read_text()[-6000:])
-            raise RuntimeError(name+' failed')
-    run_ff([
+if not nasm_bin:raise RuntimeError('NASM required for Zen 2 FFmpeg')
+ffmpeg_asm_flags=['--enable-x86asm','--enable-pic','--disable-inline-asm']
+ps5_ff_cflags=f'-target x86_64-sie-ps5 -march=znver2 -msse4.2 -mavx -mavx2 -mfma -mno-avx512f -fvisibility-nodllstorageclass=default -isysroot {sdk} -isystem {sdk}/target/include -fno-stack-protector -fno-plt -femulated-tls -O2 -DPROSPERO=1 -ffunction-sections -fdata-sections'
+ffmpeg_config=[
         ffmpeg_src/'configure',
         f'--prefix={ffmpeg_build}/install',
         '--enable-cross-compile','--arch=x86_64','--target-os=freebsd',
@@ -207,7 +195,21 @@ if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_st
         '--enable-decoder=vp9,vp8,h264,hevc,opus,aac,vorbis',
         '--enable-parser=vp9,vp8,h264,hevc,opus,aac,vorbis',
         '--enable-swresample','--enable-swscale',
-    ],'ffmpeg-config')
+]
+ffmpeg_stamp=hashlib.sha256(json.dumps([ffmpeg_lock['sha256'],*map(str,ffmpeg_config)]).encode()).hexdigest()
+ffmpeg_stamp_file=ffmpeg_build/'stamp.txt'
+if not (ffmpeg_stamp_file.is_file() and ffmpeg_stamp_file.read_text()==ffmpeg_stamp and all(lib.is_file() for lib in ffmpeg_libs)):
+    if ffmpeg_build.exists():shutil.rmtree(ffmpeg_build)
+    ffmpeg_build.mkdir(parents=True)
+    ff_env={**env,'PATH':str(llvm)+':'+os.environ.get('PATH',''),'LLVM_CONFIG':str(llvm/'llvm-config')}
+    def run_ff(cmd,name):
+        print('Building:',name,flush=True)
+        with (build/(name+'.log')).open('w') as out:
+            r=subprocess.run([str(x) for x in cmd],env=ff_env,cwd=ffmpeg_build,stdout=out,stderr=subprocess.STDOUT)
+        if r.returncode:
+            print((build/(name+'.log')).read_text()[-6000:])
+            raise RuntimeError(name+' failed')
+    run_ff(ffmpeg_config,'ffmpeg-config')
     run_ff(['make','-j',str(os.cpu_count() or 4)],'ffmpeg-build')
     ffmpeg_stamp_file.write_text(ffmpeg_stamp)
 
@@ -414,7 +416,7 @@ for source in sources:
 if source_inventory()!=source_inputs:
     raise RuntimeError('Trofy sources changed during compilation; rebuild from a stable source snapshot')
 receipt={'app':'Play Hub','author':'flamer','version':version,'hardware_tested':False,'initial_test_reference_firmware':'13.60','hardware_validated_firmwares':[],'firmware_policy':'capability-and-format-based; no exact-version gate','loader_target':'ShadowMountPlus + kstuff Lite','native_capabilities':['current-user-name','graphics','controller','app-exit','bounded-read-only-local-data'],'managed_heap_limit_MiB':512,'managed_heap_fallbacks_MiB':[320,256,192],'quickjs_limit_MiB':24,'statistics_collector':'bounded startup index + on-demand foreground metadata; hardware untested','network':False,'files':{str(p.relative_to(package)):common.digest(p) for p in sorted(package.rglob('*')) if p.is_file()},'app_sources':source_inputs,'dependencies':common.LOCK,'reader_dependencies':reader_lock}
-receipt['original_images']={'strategy':'native-resolution on demand; one retained home hero; 4-slot GL 4K photo LRU','pixel_cache_MiB':256,'pixel_cache_fallbacks_MiB':[192,128,96],'transport_budget_MiB':96,'asset_slots':192,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
+receipt['original_images']={'strategy':'native-resolution on demand; 640x360 Gallery; single native photo','arena_MiB':384,'gallery_MiB':96,'photo_MiB':64,'icons_MiB':48,'transport_budget_MiB':96,'asset_slots':253,'peek_cached_sources':True,'bounded_cover_prefetch':True,'small_image_batch':16,'metadata_cache_MiB_estimate':2,'decoder_quota_MiB':80,'video_playback':'native FFmpeg 7.1.1 VP9/VP8/H.264/HEVC (8/10/12-bit SDR & BT.2020 PQ/HLG HDR) + Opus/AAC/Vorbis + swresample/swscale (TFV1 read-only stream + libSceAudioOut)'+(' [x86asm/nasm]' if nasm_bin else ' [portable-c]'),'input_limits':{'source_MiB':16,'pixels':8388608},'dependencies':json.loads((ROOT/'scripts/image-dependencies.json').read_text())}
 receipt['local_reader']={'enabled':True,'destination':'127.0.0.1:9021','uses_existing_loader':True,'one_shot':True,'sdk_process_permissions_changed':True,'trofy_app_permissions_changed':False,'payload_sha256':common.digest(payload),'payload_bytes':len(raw_payload),'main_expiry_seconds':5,'capture_expiry_seconds':13,'sdk_review':payload_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['updater']={'enabled':args.local_reader,'on_demand_only':True,'https_only':True,'tls_stack':'mbedtls-3.6.4+mozilla-cacert','payload_sha256':common.digest(updater_payload),'payload_bytes':len(raw_updater),'dependencies':updater_lock['mbedtls']['version'],'cacert_version':updater_lock['cacert']['version'],'sdk_review':updater_review} if args.local_reader else {'enabled':False,'reason':'Not requested for this build'}
 receipt['web']={'enabled_in_build':args.local_reader,'browser_diagnostics_default':args.web_diagnostics,'port':9111,'automatic':True,'persisted_per_profile':True,'catalog':'last saved foreground snapshot','read_only':True,'hardware_tested':False}

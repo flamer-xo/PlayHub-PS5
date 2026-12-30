@@ -95,7 +95,7 @@ bool run() {
         config.screen_scale = 1;
         config.log = log;
         config.max_stack_size = 1024 * 1024;
-        config.memory_limit = 24 * 1024 * 1024;
+        config.memory_limit = 24 * 1024 * 1024 - 4096;
         config.malloc_functions = js_heap_functions();
         config.install_host_globals = ps5_react_install_host_api;
         if(!er_runtime_init(&config))return;
