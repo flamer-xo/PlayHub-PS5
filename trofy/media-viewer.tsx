@@ -3,7 +3,7 @@ import { FocusScope, Image, View, useNavigationEvents } from "@ps5-react/core";
 import type { Memory } from "./model";
 import { playedDate } from "./model";
 import { useCollectionPage } from "./collection-pages";
-import { useOriginalArtState, prefetchArtwork } from "./original-art";
+import { useOriginalArtState, prefetchArtwork, cancelPrefetchArtwork } from "./original-art";
 import { captureTitle } from "./i18n";
 import { playTone, useExperience } from "./experience";
 import { ControlHint } from "./footer";
@@ -90,12 +90,14 @@ export function MediaViewer({
   // bind it immediately on frame 1 with zero blurry thumbnail flash.
   const cachedInDisplay = !video && !active.artKey && Boolean(display?.hasPhoto?.(active.id));
   const original = useOriginalArtState("photo", active.id, !active.artKey && !video);
-  // Lease only a resident grid image. Never enqueue a thumbnail ahead of a photo.
-  const preview = !cachedInDisplay && !original.source && !active.artKey
-    ? globalThis.__trofyArtwork?.peek?.("mediaThumb", active.id)?.source
-    : undefined;
-  useOriginalArtState("mediaThumb", active.id, Boolean(preview) && !video);
-  const source = original.source ?? preview ?? art[active.artKey as keyof typeof art];
+  // Present the original directly. Keep the dark transition quiet for fast hits.
+  const [waitingFor,setWaitingFor]=useState("");
+  useEffect(()=>{
+    if(video||active.artKey||cachedInDisplay||original.source)return;
+    const timer=setTimeout(()=>setWaitingFor(active.id),200);
+    return ()=>clearTimeout(timer);
+  },[active.id,video,active.artKey,cachedInDisplay,original.source]);
+  const source = original.source ?? art[active.artKey as keyof typeof art];
   const photoError = !video && !cachedInDisplay && !original.source && original.error
     ? `${original.error}${original.error.includes("errno=") ? "" : " errno=n/a"} · ${Array.from(active.id).slice(-48).join("")}`
     : "";
@@ -106,11 +108,14 @@ export function MediaViewer({
   const showHud = hudVisible;
 
   useEffect(() => {
-    for (const offset of [1, -1]) {
+    if(!live||video||active.artKey)return;
+    const slots=globalThis.__trofyArtwork?.memory?.().photoNeighbors??0;
+    for (const offset of [1, -1].slice(0,slots)) {
       const neighbor = items[currentIdx + offset];
-      if (neighbor && !neighbor.artKey) prefetchArtwork("mediaThumb", neighbor.id);
+      if (neighbor && !neighbor.artKey && neighbor.kind!=="video") prefetchArtwork("photo", neighbor.id);
     }
-  }, [currentIdx, items]);
+    return ()=>cancelPrefetchArtwork("photo");
+  }, [currentIdx, items, live, video, active.artKey]);
 
   useLayoutEffect(() => {
     if (!display) return;
@@ -248,7 +253,7 @@ export function MediaViewer({
         />
         {!cachedInDisplay && source ? (
           <Image source={source} resizeMode="contain" style={{ width: 1600, height: 900 }} />
-        ) : !cachedInDisplay && !playing && !video && !photoError ? (
+        ) : !cachedInDisplay && !playing && !video && !photoError && waitingFor===active.id ? (
           <Box w={1600} h={900} style={{ alignItems: "center", justifyContent: "center" }}>
             <Label size={22} color="#B7C9DD">
               Carregando imagem

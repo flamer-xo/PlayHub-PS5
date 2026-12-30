@@ -132,6 +132,10 @@ bool original_raster(const std::vector<unsigned char>& png,OriginalImage& result
     result.argb.resize(std::size_t(w)*h);
     for(std::size_t i=0;i<result.argb.size();i++){
         auto p=source+i*4;unsigned a=p[3];
+        if(a==255){
+            result.argb[i]=0xff000000u|(unsigned(p[0])<<16)|(unsigned(p[1])<<8)|p[2];
+            continue;
+        }
         result.argb[i]=(a<<24)|(((p[0]*a+127)/255)<<16)|(((p[1]*a+127)/255)<<8)|((p[2]*a+127)/255);
     }
     stbi_image_free(source);result.width=w;result.height=h;return true;

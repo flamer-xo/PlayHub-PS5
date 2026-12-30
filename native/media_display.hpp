@@ -2,6 +2,8 @@
 // All textures live strictly in GL memory. QuickJS only receives controls and IDs.
 #pragma once
 #include "boot_timing.hpp"
+#include "display_mode.hpp"
+#include "ui_viewport.hpp"
 #include "demand_artwork.hpp"
 #include "platform/ps5/system.hpp"
 #include "video_player.hpp"
@@ -33,7 +35,7 @@ out vec4 color;
 uniform sampler2D imagePlane, uPlane, vPlane;
 uniform int mode, bitDepth, colorSpace, transfer;
 uniform float seconds, alpha;
-uniform vec2 fit, surface;
+uniform vec2 fit, surface, hudBounds;
 uniform bool hud, fullRange, bt709;
 
 vec3 launch(vec3 base){
@@ -98,13 +100,17 @@ vec3 bt2020ToBt709(vec3 c){
 void main(){
     if(mode==0){color=vec4(launch(texture(imagePlane,uv).bgr),alpha);return;}
     // Leave exact logical HUD safe bars (top 92px, bottom 116px on 1600x900) visible over media.
-    if(hud&&(uv.y<92./900.||uv.y>784./900.))discard;
+    if(hud&&(uv.y<hudBounds.x||uv.y>hudBounds.y))discard;
     vec2 p=(uv-.5)/fit+.5;
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
-    if(mode==2){color=vec4(photo(p),1.);return;}
+    if(mode==2){color=vec4(photo(p).bgr,1.);return;}
     // mode==5: 3-plane YUV420P 8/10/12-bit GPU conversion + BT.601/709/2020 + PQ/HLG HDR tone-mapping.
     // RG8 stores the low and high bytes. Reconstruction commutes with linear filtering.
     vec2 weights=bitDepth==8 ? vec2(1.,0.) : vec2(255.,65280.)/(bitDepth==10?1023.:4095.);
+    // Plane uploads exclude coded padding, so visible/texture is 1.
+    // Clamp to the outer visible texel centers for linear filtering.
+    vec2 edge=.5/vec2(textureSize(imagePlane,0));
+    p=clamp(p,edge,1.-edge);
     float y=dot(texture(imagePlane,p).rg,weights);
     float u=dot(texture(uPlane,p).rg,weights);
     float v=dot(texture(vPlane,p).rg,weights);
@@ -265,6 +271,8 @@ void main(){
         glUniform1f(uniform("alpha"), opacity);
         glUniform1f(uniform("seconds"), seconds);
         glUniform1i(uniform("hud"), hud_);
+        glUniform2f(uniform("hudBounds"),UiViewport::design_y(92)/UiViewport::height,
+                    UiViewport::design_y(784)/UiViewport::height);
         glUniform1i(uniform("fullRange"), fullRange_);
         glUniform1i(uniform("bt709"), bt709_);
         const float ratio = mediaH_ ? float(mediaW_) * height_ / (float(mediaH_) * width_) : 1.f;
@@ -445,6 +453,9 @@ public:
     static void install(JSContext* ctx) {
         auto global = JS_GetGlobalObject(ctx);
         auto api = JS_NewObject(ctx);
+        const auto mode=std::to_string(active_mode.width)+"x"+std::to_string(active_mode.height)
+            +" @ "+(active_mode.hz ? std::to_string(active_mode.hz)+" Hz" : "unknown Hz");
+        JS_SetPropertyStr(ctx,api,"displayMode",JS_NewString(ctx,mode.c_str()));
         const char* names[] = {"transition", "photo", "video", "control", "playing", "hasPhoto", "prefetchPhoto", "progress"};
         const int arities[] = {1, 2, 1, 1, 0, 1, 1, 0};
         for (int i = 0; i < 8; i++)

@@ -2,6 +2,7 @@
 #define TROFY_HOST_VIDEO_TEST 1
 #include "../native/video_player.hpp"
 #include <cassert>
+#include "../native/ui_viewport.hpp"
 #include <fstream>
 #include <iterator>
 
@@ -27,8 +28,8 @@ static void check_rows(int y,int w,int h,GLenum format,const void* data) {
     for(int row=0;row<h;++row){
         const auto* line=bytes+row*w*bpp;
         if(format==GL_RGBA){
-            assert(line[0]==123&&line[1]==45&&line[2]==(y+row)%251&&line[3]==255);
-            assert(line[(w-1)*4+2]==(y+row+w-1)%251);
+            assert(line[2]==123&&line[1]==45&&line[0]==(y+row)%251&&line[3]==255);
+            assert(line[(w-1)*4]==(y+row+w-1)%251);
         }else{
             assert(line[0]==(y+row)%251&&line[w*bpp-1]==207);
         }
@@ -84,6 +85,11 @@ struct Reader {
 
 int main(){
     using namespace trofy;
+    constexpr UiViewport uhd{3840,2160}, hd{1920,1080};
+    static_assert(uhd.x(960)==1920 && uhd.y(540)==1080);
+    static_assert(uhd.x(1920)==3840 && uhd.y(1080)==2160);
+    static_assert(hd.x(1920)==1920 && hd.y(1080)==1080);
+    static_assert(UiViewport::design_y(900)==1080);
     for(int64_t samples=0;samples<480000; samples+=480){
         auto ms=samples*1000/48000;
         assert(presentation(ms+1,ms)==Presentation::Wait);
@@ -104,6 +110,17 @@ int main(){
     std::string gl{std::istreambuf_iterator<char>(file),{}};
     assert(gl.find("GL_RG8 : GL_R8")!=gl.npos&&gl.find("255.,65280.")!=gl.npos);
     assert(gl.find("GL_R16")==gl.npos&&gl.find("GL_TEXTURE_MAX_LEVEL, 0")!=gl.npos);
+    assert(gl.find("photo(p).bgr")!=gl.npos);
+    assert(visible_height(1920,1088,true)==1080);
+    assert(visible_height(1920,1088,false)==1088);
+    assert(visible_height(3840,2160,true)==2160);
+    for(int64_t base:{3163000,5297000}){
+        const ClipTimeline clip{base};
+        assert(clip.relative(base)==0 && clip.relative(base+5000)==5000);
+        assert(clip.target(5000-10000,299000)==base);
+        assert(clip.target(295000+10000,299000)==base+299000);
+        assert(clip.target(12000+10000,299000)==base+22000);
+    }
     Reader reader;
     std::atomic<bool> cancel=false;
     VideoReadAhead<Reader> ahead(reader,cancel);

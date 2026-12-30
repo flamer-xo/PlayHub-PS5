@@ -149,7 +149,7 @@ globalThis.__trofyCollection = {
       due=Date.now();
       return true;
     }
-    if (kind !== "media" || (cursor&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
+    if (kind !== "media" || (cursor&&__case!=="gallery-large"&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
     __qa.requests++;
     pendingMeta={kind,game,cursor};
     pending = { ...data, memories: [
@@ -167,6 +167,12 @@ globalThis.__trofyCollection = {
       pending.memories=Array.from({length:cursor?2:12},(_,i)=>({id:game+"-"+(cursor?"next-"+i:i===0?"one":i===1?"two":i),gameId:game,title:i===1?"Local clip":"Local photo",date:"2026-10-16T09:00:00Z",kind:i===1?"video":"image"}));
       pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"next";
     }
+    if(__case==="gallery-large"){
+      const start=Number(cursor||0),end=Math.min(53,start+18);
+      pending.memories=Array.from({length:end-start},(_,i)=>({id:game+"-"+(start+i),gameId:game,title:"Capture",date:"2026-10-16T09:00:00Z",kind:(start+i)%2?"video":"image"}));
+      Object.assign(pending,{mediaTotal:53,mediaPhotos:27,mediaVideos:26,mediaCountsComplete:true,mediaMore:end<53,mediaCursor:end<53?String(end):""});
+      if(cursor)__qa.nextPage=cursor;
+    }
     if(__case==="gallery-atomic"){
       if(game==="PPSA00001"){
         pending.memories=Array.from({length:cursor?5:10},(_,i)=>({id:game+"-"+(cursor?"p2-"+i:"p1-"+i),gameId:game,title:i===0?"Clip":"Photo",date:"2026-10-16T09:00:00Z",kind:i===0?"video":"image"}));
@@ -183,7 +189,7 @@ globalThis.__trofyCollection = {
         pending.mediaTotal=3;pending.mediaPhotos=2;pending.mediaVideos=1;pending.mediaCountsComplete=true;
       }
     }
-    due = Date.now() + (__case === "slow-media" || __case === "gallery-window" || (__case === "gallery-atomic" && game === "PPSA00001" && cursor === "p2") ? 2500 : 0);
+    due = Date.now() + ((__case==="gallery-large"&&cursor)||__case === "slow-media" || __case === "gallery-window" || (__case === "gallery-atomic" && game === "PPSA00001" && cursor === "p2") ? 2500 : 0);
     return true;
   },
   cancel(kind, game, cursor) {
@@ -230,6 +236,7 @@ if(__case==="gallery-polish"||layoutStress){
     : {source:(kind==="mediaThumb"?"pc-thumb-":"pc-")+key,width:3840,height:2160,pending:false};
   __trofyArtwork={
     peek:image,
+    memory(){return {heapCapacity:256*1048576,photoNeighbors:1};},
     warmCovers(ids){__qa.warmed=ids;},
     prefetch(kind,key){if(kind==="photo"){__qa.prefetchedPhotos.push(key);__qa.cachedPhotos.add(key);}if(kind==="mediaThumb")__qa.prefetchedThumbs.push(key);},
     cancelPrefetch(){},

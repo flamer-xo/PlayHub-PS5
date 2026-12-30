@@ -21,20 +21,9 @@ inline void upload_rows(int w, int h, GLenum format, const void* pixels,
     if (format != GL_RGBA) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
-// The software registry still owns ARGB words. Convert bounded strips for GL
-// without mutating that image or allocating a second full-size photo.
+// Little-endian ARGB words arrive as BGRA bytes. Swizzle in the shader
+// so a 4K capture needs one upload and no CPU staging allocation.
 inline void upload_photo(const std::uint32_t* argb, int w, int h) {
-    constexpr int rows = 64;
-    std::vector<std::uint32_t> rgba(std::size_t(w) * std::min(h, rows));
-    upload_rows(w, h, GL_RGBA, nullptr, GL_RGBA8);
-    for (int y = 0; y < h; y += rows) {
-        const int n = std::min(rows, h - y);
-        for (int i = 0; i < w * n; ++i) {
-            const auto p = argb[i];
-            rgba[i] = (p & 0xff00ff00u) | ((p & 255u) << 16) | ((p >> 16) & 255u);
-        }
-        upload_rows(w, n, GL_RGBA, rgba.data(), 0, y);
-        argb += w * n;
-    }
+    upload_rows(w,h,GL_RGBA,argb,GL_RGBA8);
 }
 }

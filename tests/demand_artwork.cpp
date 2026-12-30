@@ -106,9 +106,12 @@ int main(){
     assert(assets.contains("thumb0")&&assets.contains("thumb127"));
     assert(assets.contains("hero")&&assets.contains("cover:game")&&failure_history.empty());
     assert(trofy_active_photo("4k")->argb.size()==3840*2160);
+    assert(make_room(PixelPool::Photo,32*mib));
+    mock_arena_bytes=192u*mib;
     assert(!make_room(PixelPool::Photo,32*mib));
     full.refs=0;
     assert(make_room(PixelPool::Photo,32*mib)&&!assets.contains("photo:4k"));
+    mock_arena_bytes=384u*mib;
     for(unsigned i=0;i<20;i++)record_failure("photo:"+std::to_string(i),"ART:ERROR:3");
     assert(failure_history.size()==12);
     assets.erase("thumb1");assert(failure_history.size()==12);

@@ -51,9 +51,24 @@ void trofy_clip_audio(bool active);
 
 namespace trofy {
 
+constexpr int64_t clip_time(int64_t ms, int64_t duration) {
+    return std::max<int64_t>(0, duration > 0 ? std::min(ms,duration) : ms);
+}
+struct ClipTimeline {
+    int64_t base_ms;
+    constexpr int64_t relative(int64_t pts) const { return std::max<int64_t>(0,pts-base_ms); }
+    constexpr int64_t target(int64_t request, int64_t duration) const {
+        return base_ms+clip_time(request,duration);
+    }
+};
+constexpr int visible_height(int w, int h, bool vp9) {
+    return vp9 && w==1920 && h==1088 ? 1080 : h;
+}
+
 // colorspace: 0=BT.601, 1=BT.709, 2=BT.2020 NCL
 // transfer:   0=SDR (BT.709/sRGB), 1=PQ (SMPTE ST 2084), 2=HLG (ARIB STD-B67)
 struct YuvFrame {
+    int coded_width = 0, coded_height = 0;
 #ifdef TROFY_HAVE_FFMPEG
     struct FreeFrame { void operator()(AVFrame* frame) const { av_frame_free(&frame); } };
     std::unique_ptr<AVFrame,FreeFrame> owner;
@@ -159,6 +174,17 @@ inline float hlg_inv_oetf(float e) {
 inline float srgb_oetf(float lin) {
     lin = clamp01(lin);
     return lin <= 0.0031308f ? lin * 12.92f : 1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f;
+}
+
+// Apply container and frame visibility before conversion or upload. Plane
+// pitch still describes the coded storage owned by the decoder.
+inline bool crop_video(AVFrame* frame, const AVCodecParameters& stream) {
+    if (av_frame_apply_cropping(frame,AV_FRAME_CROP_UNALIGNED)<0) return false;
+    if (stream.width>0) frame->width=std::min(frame->width,stream.width);
+    if (stream.height>0) frame->height=std::min(frame->height,stream.height);
+    frame->width &= ~1;
+    frame->height=visible_height(frame->width,frame->height,stream.codec_id==AV_CODEC_ID_VP9) & ~1;
+    return frame->width>0 && frame->height>0;
 }
 
 // Convert one decoded YUV frame (8/10/12-bit planar, NV12, P010LE, or any swscale format)
@@ -346,6 +372,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                     if (avcodec_open2(vctx, dec, nullptr) == 0) {
                         if (fmt->duration > 2 * AV_TIME_BASE) {
                             int64_t target = std::min<int64_t>(fmt->duration / 10, 5 * AV_TIME_BASE);
+                            if(fmt->start_time!=AV_NOPTS_VALUE)target+=fmt->start_time;
                             (void)av_seek_frame(fmt, -1, target, AVSEEK_FLAG_BACKWARD);
                         }
                         int reads = 0;
@@ -354,7 +381,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                                 int sr = avcodec_send_packet(vctx, pkt);
                                 if (sr == 0 || sr == AVERROR(EAGAIN)) {
                                     if (avcodec_receive_frame(vctx, frame) == 0) {
-                                        ok = avframe_to_argb(frame, out, max_w, max_h);
+                                        ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h);
                                         av_packet_unref(pkt);
                                         break;
                                     }
@@ -365,7 +392,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                         if (!ok) {
                             (void)avcodec_send_packet(vctx, nullptr);
                             if (avcodec_receive_frame(vctx, frame) == 0) {
-                                ok = avframe_to_argb(frame, out, max_w, max_h);
+                                ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h);
                             }
                         }
                     }
@@ -586,10 +613,13 @@ class NativeVideoPlayer {
     }
 
 #ifdef TROFY_HAVE_FFMPEG
-    static int take_yuv_frame(AVFrame* src, YuvFrame& dst, const AVRational& tb, SwsContext*& sws) {
+    static int take_yuv_frame(AVFrame* src, YuvFrame& dst, SwsContext*& sws,
+                              const AVCodecParameters& stream) {
         if (!src || src->width <= 0 || src->height <= 0 || !src->data[0]) return AVERROR(EINVAL);
-        const int w = src->width & ~1;
-        const int h = src->height & ~1;
+        dst.coded_width=src->width;
+        dst.coded_height=src->height;
+        if (!crop_video(src,stream)) return AVERROR(EINVAL);
+        const int w=src->width, h=src->height;
         if (w <= 0 || h <= 0 || w > 4096 || h > 2160) return AVERROR(EINVAL);
         const int cw = w / 2, ch = h / 2;
 
@@ -602,9 +632,6 @@ class NativeVideoPlayer {
         dst.colorspace = detect_colorspace(src, h);
         dst.transfer = detect_transfer(src);
         dst.bt709 = (dst.colorspace == 1);
-        dst.pts_ms = (src->best_effort_timestamp != AV_NOPTS_VALUE)
-            ? static_cast<int64_t>(av_rescale_q(src->best_effort_timestamp, tb, AVRational{1, 1000}))
-            : 0;
 
         // Retain FFmpeg's reference-counted planes until the render thread has
         // uploaded them. A second 4K 10-bit copy would cost ~24 MiB per frame.
@@ -824,7 +851,27 @@ class NativeVideoPlayer {
         int64_t paused_offset_ms = 0;
         bool was_paused = false;
         auto pause_begin = start_clock;
-        int64_t base_pts_ms = 0;
+        // The container origin survives seeks. The presentation epoch does not.
+        int64_t origin = fmt->start_time == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : fmt->start_time/1000;
+        if (origin == AV_NOPTS_VALUE) {
+            for (int index : {vidx,aidx}) {
+                if (index<0) continue;
+                const auto* stream=fmt->streams[index];
+                if (stream->start_time==AV_NOPTS_VALUE) continue;
+                const auto ms=av_rescale_q(stream->start_time,stream->time_base,{1,1000});
+                if (origin==AV_NOPTS_VALUE || ms<origin) origin=ms;
+            }
+        }
+        ClipTimeline timeline{origin};
+        auto relative_pts = [&](const AVFrame* frame, AVRational tb) -> int64_t {
+            const auto pts=frame->best_effort_timestamp!=AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
+            if (pts==AV_NOPTS_VALUE) return position_ms_.load();
+            const auto ms=av_rescale_q(pts,tb,{1,1000});
+            if (timeline.base_ms==AV_NOPTS_VALUE) timeline.base_ms=ms;
+            return timeline.relative(ms);
+        };
+        int64_t discard_before=0;
+        int64_t wall_epoch_ms = 0;
         bool got_first_pts = false;
         bool eof = false;
         bool audio_anchored=false;
@@ -835,14 +882,16 @@ class NativeVideoPlayer {
             if (!audio_active_.load() && got_first_pts) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - start_clock).count() - paused_offset_ms;
-                position_ms_.store(base_pts_ms + std::max<int64_t>(0, elapsed));
+                position_ms_.store(wall_epoch_ms + std::max<int64_t>(0, elapsed));
             }
         };
 
         auto drain_video = [&] {
             while (avcodec_receive_frame(vctx, vframe) == 0 && !closing_.load()) {
                 YuvFrame yf;
-                const int transfer=take_yuv_frame(vframe,yf,vtb,sws);
+                yf.pts_ms=relative_pts(vframe,vtb);
+                if (yf.pts_ms<discard_before) continue;
+                const int transfer=take_yuv_frame(vframe,yf,sws,*vpar);
                 if(transfer<0){
                     set_error("video frame",AVUNERROR(transfer));
                     closing_=true;
@@ -851,7 +900,7 @@ class NativeVideoPlayer {
                 {
                     if (!got_first_pts) {
                         got_first_pts = true;
-                        base_pts_ms = yf.pts_ms;
+                        wall_epoch_ms = yf.pts_ms;
                         if(!audio_anchored)audio_base_pts_ms_.store(yf.pts_ms);
                         if(!audio_active_)position_ms_=yf.pts_ms;
                         start_clock = std::chrono::steady_clock::now();
@@ -869,6 +918,9 @@ class NativeVideoPlayer {
                     if (presentation(yf.pts_ms,now)==Presentation::Drop) continue;
                     if(queued_==kMaxQueuedFrames)pop_frame();
                     frame_queue_[queued_++]=std::move(yf);
+                    // EOF can release several frame-threaded pictures at once.
+                    // Leave the rest in FFmpeg until presentation frees a slot.
+                    if(eof && queued_==kMaxQueuedFrames)return;
                 }
             }
         };
@@ -876,9 +928,12 @@ class NativeVideoPlayer {
         auto drain_audio = [&] {
             if (!actx || !swr) return;
             while (avcodec_receive_frame(actx, aframe) == 0 && !closing_.load()) {
-                if (!audio_anchored && aframe->best_effort_timestamp != AV_NOPTS_VALUE) {
+                const auto pts=relative_pts(aframe,atb);
+                if (pts<discard_before) continue;
+                if (!audio_anchored) {
                     audio_anchored=true;
-                    audio_base_pts_ms_.store(static_cast<int64_t>(av_rescale_q(aframe->best_effort_timestamp, atb, AVRational{1, 1000})));
+                    audio_base_pts_ms_.store(pts);
+                    if (audio_active_) position_ms_=pts;
                 }
                 const int out_samples = swr_get_out_samples(swr, aframe->nb_samples);
                 if (out_samples > 0) {
@@ -904,25 +959,33 @@ class NativeVideoPlayer {
         };
 
         while (!closing_.load()) {
-            const int64_t seek_ms = seek_request_ms_.exchange(-1);
-            if (seek_ms >= 0) {
-                const int64_t target_ts = seek_ms * (AV_TIME_BASE / 1000);
-                (void)av_seek_frame(fmt, -1, target_ts, AVSEEK_FLAG_BACKWARD);
+            const auto request = timeline.base_ms==AV_NOPTS_VALUE ? -1 : seek_request_ms_.exchange(-1);
+            if (request >= 0) {
+                const auto seek_ms=clip_time(request,duration_ms_.load());
+                const auto target_ts=av_rescale(timeline.target(request,duration_ms_.load()),AV_TIME_BASE,1000);
+                if (av_seek_frame(fmt, -1, target_ts, AVSEEK_FLAG_BACKWARD)<0) continue;
+                av_packet_unref(pkt);
+                av_frame_unref(vframe);
+                av_frame_unref(aframe);
                 vctx->skip_frame=AVDISCARD_DEFAULT;
                 avcodec_flush_buffers(vctx);
                 if (actx) avcodec_flush_buffers(actx);
-                if (swr) { swr_close(swr); (void)swr_init(swr); }
+                if (swr) {
+                    swr_close(swr);
+                    if (swr_init(swr)<0) { has_audio=false; release_audio(); }
+                }
                 clear_queues();
                 eof = false;
-                base_pts_ms = seek_ms;
-                audio_anchored=true;
+                discard_before=seek_ms;
+                wall_epoch_ms = seek_ms;
+                audio_anchored=false;
                 audio_base_pts_ms_.store(seek_ms);
                 audio_played_samples_.store(0);
                 position_ms_.store(seek_ms);
                 start_clock = std::chrono::steady_clock::now();
                 paused_offset_ms = 0;
                 pause_begin = start_clock;
-                got_first_pts = true;
+                got_first_pts = false;
             }
 
             const bool is_paused = paused_.load();
@@ -942,7 +1005,7 @@ class NativeVideoPlayer {
 #ifndef TROFY_HOST_VIDEO_TEST
             if (audio_started_ && (!audio_active_ || (eof && audio_empty_))) {
                 release_audio();
-                base_pts_ms=position_ms_.load();
+                wall_epoch_ms=position_ms_.load();
                 start_clock=std::chrono::steady_clock::now();
                 paused_offset_ms=0;
                 has_audio=false;
@@ -968,7 +1031,11 @@ class NativeVideoPlayer {
                 continue;
             }
             if (eof) {
-                if (qlen == 0 && !audio_active_) break;
+                drain_video();
+                if (!audio_active_) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!queued_) break;
+                }
 #ifndef TROFY_HOST_VIDEO_TEST
                 sceKernelUsleep(8000);
 #endif
@@ -984,7 +1051,8 @@ class NativeVideoPlayer {
                     (void)avcodec_send_packet(actx, nullptr);
                     drain_audio();
                 }
-                if(!closing_ && (rc!=AVERROR_EOF || !got_first_pts)){
+                // Seeking exactly to the end can legitimately drain no frames.
+                if(!closing_ && (rc!=AVERROR_EOF || (!got_first_pts && !discard_before))){
                     if(rc==AVERROR_EOF)set_error("decode: no video frames",EINVAL);
                     else set_error(ff_err_str("av_read_frame",rc),AVUNERROR(rc));
                     break;
@@ -1102,29 +1170,18 @@ public:
         if (!running_.load()) return;
         if (action == "pause") paused_.store(true);
         else if (action == "resume") paused_.store(false);
-        else if (action == "rewind") {
-            const int64_t cur = position_ms_.load();
-            seek_request_ms_.store(std::max<int64_t>(0, cur - 10000));
-        } else if (action == "forward") {
-            const int64_t cur = position_ms_.load();
-            const int64_t dur = duration_ms_.load();
-            const int64_t tgt = cur + 10000;
-            seek_request_ms_.store(dur > 0 ? std::min(tgt, dur) : tgt);
-        }
+        else if (action == "rewind") seek_ms(position_ms_.load()-10000);
+        else if (action == "forward") seek_ms(position_ms_.load()+10000);
     }
 
     void seek_ms(int64_t target_ms) {
-        if (!running_.load()) return;
-        const int64_t dur = duration_ms_.load();
-        int64_t clamped = std::max<int64_t>(0, target_ms);
-        if (dur > 0) clamped = std::min(clamped, dur);
-        seek_request_ms_.store(clamped);
+        if (running_.load()) seek_request_ms_.store(clip_time(target_ms,duration_ms_.load()));
     }
 
     VideoProgress progress() const {
         VideoProgress p;
-        p.position_ms = position_ms_.load();
         p.duration_ms = duration_ms_.load();
+        p.position_ms = clip_time(position_ms_.load(),p.duration_ms);
         p.paused = paused_.load();
         p.playing = running_.load();
         std::lock_guard<std::mutex> lock(mutex_);

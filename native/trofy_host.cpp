@@ -76,10 +76,12 @@ bool run() {
     int square_progress=-1;
     hui::PadSample samples[64];
     bool runtime = false, software = false;
-    bool ok = display.open(PS5_REACT_SURFACE_WIDTH, PS5_REACT_SURFACE_HEIGHT);
+    bool ok = display.open(3840,2160) || display.open(1920,1080);
+    const trofy::UiViewport viewport{display.width(),display.height()};
     // The first successful swap is the same artwork as the OS, without
     // animation at t=0. The platform wrapper releases the splash shim here.
     if(ok)ok=media.init(display.width(),display.height())&&display.swap();
+    if(ok)trofy::read_active_mode(display.width(),display.height());
     if(ok)hui::sys::hide_splash_screen();
     if (ok) ok = presenter.init(PS5_REACT_WIDTH, PS5_REACT_HEIGHT);
     if (ok) {
@@ -171,7 +173,8 @@ bool run() {
         if(trofy_take_text_repaint())er_force_full_repaint();
         er_commit();
         if (*er_runtime_last_error()) { ok = false; break; }
-        ok = ok && presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),display.width(),display.height());
+        ok = ok && presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),
+                                  viewport.x(viewport.width),viewport.y(viewport.height));
         damage_tracker_clear();
         if(ok)media.draw(trofy_home_ready());
         ok = ok && display.swap();

@@ -282,6 +282,22 @@ if(__case==='gallery'){
  __ps5ReactDispatch('back');frames();check(JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey==='gallery-album-PPSA00001'&&n.focused),'circle from grid returns to albums');
  check(__qa.errors.length===0,'album gallery and cursor navigation have no errors');
 }
+if(__case==="gallery-large"){
+ const frames=(n=8)=>{while(n--){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const key=a=>{__ps5ReactDispatch(a);frames();};
+ const tile=i=>JSON.parse(__ps5ReactInspect()).some(n=>n.focused&&n.focusKey==="memory-PPSA00001-"+i);
+ __ps5ReactFocus("nav-gallery");key("confirm");frames(20);
+ __ps5ReactFocus("gallery-album-PPSA00001");key("right");key("right");
+ for(let i=1;i<=17;i++){
+  key("down");
+  if(i===4)check(__qa.nextPage==="18","prefetch two rows from edge");
+  if(i===6||i===12){check(tile(i*3-2),"focus stays pending");frames(165);}
+  check(tile(i*3+1),"single Down to row "+i);
+ }
+ key("left");key("up");check(tile(48),"horizontal and upward scroll");
+ key("back");key("down");
+ check(JSON.parse(__ps5ReactInspect()).some(n=>n.focused&&n.focusKey==="gallery-album-PPSA00002"),"sidebar stays locked");
+}
 if(__case==='gallery-atomic'){
  const frames=(n=20)=>{for(let i=0;i<n;i++){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith('memory-'));
@@ -608,12 +624,12 @@ if(__case==="gallery-polish"){
  __qa.prefetchedThumbs=[];
  __qa.delayedPhoto="PPSA00001-1.png";
  press("confirm");
- check(!__qa.photo&&[...__qa.nodes.values()].some(n=>n.imageName==="pc-thumb-PPSA00001-1.png"&&n.width===1600),"resident thumbnail stays full-screen while waiting for 4K");
+ check(!__qa.photo&&![...__qa.nodes.values()].some(n=>n.imageName==="pc-thumb-PPSA00001-1.png"&&n.width===1600),"no stretched thumbnail while waiting for 4K");
  __qa.completedPhoto=__qa.delayedPhoto;__qa.delayedPhoto="";frames(6);
- check(__qa.photo===__qa.completedPhoto,"resolved 4K replaces thumbnail");
+ check(__qa.photo===__qa.completedPhoto,"resolved 4K is presented directly");
  __qa.completedPhoto="";
  check(__qa.livePhotos.size===1&&!__qa.hud&&!textExists("Slideshow"),"photo opens directly edge-to-edge with HUD OFF");
- check(!__qa.prefetchedPhotos.includes("PPSA00001-2.png")&&__qa.prefetchedThumbs.includes("PPSA00001-2.png"),"neighbor N+1 prefetches thumbnail only, not native 4K");
+ check(__qa.prefetchedPhotos.includes("PPSA00001-2.png"),"256 MiB arena warms the next original");
  // L1/R1 full-screen switching without backing out keeps HUD OFF.
  press("r1");check(__qa.photo==="PPSA00001-2.png"&&!__qa.hud&&!textExists("Slideshow"),"R1 advances straight to next item with HUD OFF");
  press("l1");check(__qa.photo==="PPSA00001-1.png"&&!__qa.hud&&!textExists("Slideshow"),"L1 returns straight to previous item with HUD OFF");
