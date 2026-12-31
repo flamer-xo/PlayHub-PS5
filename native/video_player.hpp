@@ -589,12 +589,12 @@ class NativeVideoPlayer {
 #ifndef TROFY_HOST_VIDEO_TEST
         audio_empty_=false;
 #endif
-        for (std::size_t i = 0; i < count; ++i) {
-            if (audio_count_ == kAudioRingSamples) break;
-            audio_ring_[audio_write_] = samples[i];
-            audio_write_ = (audio_write_ + 1) % kAudioRingSamples;
-            audio_count_++;
-        }
+        count=std::min(count,kAudioRingSamples-audio_count_);
+        const auto first=std::min(count,kAudioRingSamples-audio_write_);
+        std::memcpy(audio_ring_.get()+audio_write_,samples,first*sizeof(*samples));
+        if(count>first)std::memcpy(audio_ring_.get(),samples+first,(count-first)*sizeof(*samples));
+        audio_write_=(audio_write_+count)%kAudioRingSamples;
+        audio_count_+=count;
     }
 
 #ifndef TROFY_HOST_VIDEO_TEST
@@ -609,10 +609,13 @@ class NativeVideoPlayer {
             audio_empty_=true;
             return false;
         }
-        for (std::size_t i = 0; i < need; ++i) {
-            dst[i] = audio_ring_[audio_read_];
-            audio_read_ = (audio_read_ + 1) % kAudioRingSamples;
-        }
+        const auto first=std::min(need,kAudioRingSamples-audio_read_);
+        std::memcpy(dst,audio_ring_.get()+audio_read_,first*sizeof(*dst));
+        if(need>first)std::memcpy(dst+first,audio_ring_.get(),(need-first)*sizeof(*dst));
+        audio_read_=(audio_read_+need)%kAudioRingSamples;
+        // Interpolate the very first in-flight grain too. Waiting for its
+        // completion would jump the clock by 21 ms after the first swap.
+        if(!audio_tick_.time_since_epoch().count())audio_tick_=std::chrono::steady_clock::now();
         audio_count_ -= need;
         return true;
     }

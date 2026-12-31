@@ -71,7 +71,13 @@ static int audio_output(int,const void* data){
         assert(std::chrono::steady_clock::now()<limit);
         ::usleep(1000);
     }
-    ::usleep(21333);
+    // A device drains samples at a fixed rate. Sleeping for a whole
+    // grain on every call would accumulate scheduler delay as clock drift.
+    using namespace std::chrono;
+    thread_local auto deadline=steady_clock::now();
+    if(steady_clock::now()-deadline>milliseconds(21))deadline=steady_clock::now();
+    deadline+=nanoseconds(1024LL*1000000000/48000);
+    std::this_thread::sleep_until(deadline);
     in_output=false;
     return 0;
 }
