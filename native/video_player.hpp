@@ -12,10 +12,12 @@
 #include <span>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <pthread.h>
 #ifdef PROSPERO
@@ -635,6 +637,9 @@ class NativeVideoPlayer {
     static constexpr std::size_t kMaxQueuedFrames = 8;
     static constexpr std::size_t kAudioGrainFrames = 1024;
     static constexpr std::size_t kAudioRingSamples = 48000 * 2 * 2; // 2 seconds stereo S16LE
+    static constexpr std::size_t kAudioLowSamples = 16 * kAudioGrainFrames * 2; // ~341 ms lookahead watermark
+    static constexpr std::size_t kMaxPendingVideoPackets = 240; // ~4s @ 60fps compressed lookahead
+    static constexpr std::size_t kMaxPendingVideoBytes = 8 * 1024 * 1024; // 8 MiB compressed cap
 
     VideoStreamClient stream_;
     std::string key_;
@@ -665,6 +670,7 @@ class NativeVideoPlayer {
     }
 
     mutable std::mutex mutex_;
+    std::condition_variable queue_cv_;
     std::string error_;
     VideoDiagnostics diag_;
     std::chrono::steady_clock::time_point fps_epoch_{};
@@ -858,6 +864,7 @@ class NativeVideoPlayer {
         if(!video_ready_ && audio_count_<16*need)return false;
         if (audio_count_ < need) {
             audio_empty_=true;
+            queue_cv_.notify_one();
             return false;
         }
         const auto first=std::min(need,kAudioRingSamples-audio_read_);
@@ -868,6 +875,7 @@ class NativeVideoPlayer {
         // completion would jump the clock by 21 ms after the first swap.
         if(!audio_tick_.time_since_epoch().count())audio_tick_=std::chrono::steady_clock::now();
         audio_count_ -= need;
+        if(audio_count_ < kAudioLowSamples) queue_cv_.notify_one();
         return true;
     }
 
@@ -1023,8 +1031,20 @@ class NativeVideoPlayer {
         AVPacket* pkt = av_packet_alloc();
         AVFrame* vframe = av_frame_alloc();
         AVFrame* aframe = av_frame_alloc();
+        std::deque<AVPacket*> pending_video_pkts;
+        std::size_t pending_video_bytes = 0;
+
+        auto clear_pending_video = [&] {
+            while (!pending_video_pkts.empty()) {
+                AVPacket* p = pending_video_pkts.front();
+                pending_video_pkts.pop_front();
+                av_packet_free(&p);
+            }
+            pending_video_bytes = 0;
+        };
 
         auto cleanup = [&] {
+            clear_pending_video();
             if (sws) sws_freeContext(sws);
             if (aframe) av_frame_free(&aframe);
             if (vframe) av_frame_free(&vframe);
@@ -1168,6 +1188,7 @@ class NativeVideoPlayer {
         bool has_last_video_pts = false;
         bool got_first_pts = false;
         bool eof = false;
+        bool video_flushed = false;
         bool audio_anchored=false;
         bool skip_nonref_active = false;
         bool skip_loop_active = false;
@@ -1200,15 +1221,11 @@ class NativeVideoPlayer {
             decode_ms+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
             return result;
         };
-        auto drain_video = [&](bool force_evict = false) {
+        auto drain_video = [&] {
             while (!closing_) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    if (!force_evict && queued_ >= active_max_queued_ && !eof) {
-                        const auto now = position_ms_.load();
-                        if (presentation(frame_at(0).pts_ms, now) != Presentation::Drop) return;
-                    }
-                    if (eof && queued_ >= active_max_queued_) return;
+                    if (queued_ >= active_max_queued_) return;
                 }
                 const auto begin=Clock::now();
                 const int result=avcodec_receive_frame(vctx,vframe);
@@ -1299,7 +1316,7 @@ class NativeVideoPlayer {
                         ++diag_.dropped_frames;
                         continue;
                     }
-                    if(queued_>=active_max_queued_) {
+                    if(queued_>=kMaxQueuedFrames) {
                         ++diag_.dropped_frames;
                         pop_frame();
                     }
@@ -1317,10 +1334,43 @@ class NativeVideoPlayer {
                         }
                         position_ms_.store(anchor, std::memory_order_release);
                     }
-                    // EOF can release several frame-threaded pictures at once.
-                    // Leave the rest in FFmpeg until presentation frees a slot.
-                    if(eof && queued_>=active_max_queued_)return;
+                    if(queued_>=active_max_queued_)return;
                 }
+            }
+        };
+
+        auto enqueue_pending_video = [&](AVPacket* src) -> bool {
+            AVPacket* copy = av_packet_alloc();
+            if (!copy) return false;
+            av_packet_move_ref(copy, src);
+            pending_video_bytes += static_cast<std::size_t>(std::max(0, copy->size));
+            pending_video_pkts.push_back(copy);
+            return true;
+        };
+
+        auto feed_pending_video = [&] {
+            while (!closing_ && !pending_video_pkts.empty()) {
+                drain_video();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (queued_ >= active_max_queued_) return;
+                }
+                AVPacket* pending = pending_video_pkts.front();
+                const int sr = send_video(pending);
+                if (sr == AVERROR(EAGAIN)) {
+                    drain_video();
+                    bool can_send = false;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex_);
+                        can_send = (queued_ < active_max_queued_);
+                    }
+                    if (!can_send) return;
+                    if (send_video(pending) == AVERROR(EAGAIN)) return;
+                }
+                pending_video_bytes -= static_cast<std::size_t>(std::max(0, pending->size));
+                pending_video_pkts.pop_front();
+                av_packet_free(&pending);
+                drain_video();
             }
         };
 
@@ -1408,8 +1458,10 @@ class NativeVideoPlayer {
                         release_audio();
                     }
                 }
+                clear_pending_video();
                 clear_queues_for_seek(active_seek_gen);
                 eof = false;
+                video_flushed = false;
                 discard_before=seek_ms;
                 wall_epoch_ms = seek_ms;
                 audio_anchored=false;
@@ -1435,9 +1487,10 @@ class NativeVideoPlayer {
             }
 
             if (is_paused) {
-#ifndef TROFY_HOST_VIDEO_TEST
-                sceKernelUsleep(10000);
-#endif
+                std::unique_lock<std::mutex> lock(mutex_);
+                queue_cv_.wait_for(lock, std::chrono::milliseconds(10), [&] {
+                    return closing_.load() || !paused_.load() || seek_request_ms_.load() >= 0;
+                });
                 continue;
             }
 
@@ -1453,40 +1506,61 @@ class NativeVideoPlayer {
             // Always update playback clock even when the video queue is full or at EOF.
             update_clock();
 
-            std::size_t qlen = 0, qmax = 3;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                qlen = queued_;
-                qmax = active_max_queued_;
-            }
-            // A full video queue must not prevent demuxing the next audio packet.
-            bool wait_for_video=qlen>=qmax;
-#ifndef TROFY_HOST_VIDEO_TEST
-            if(audio_active_ && audio_empty_ && !eof)wait_for_video=false;
-#endif
-            if (wait_for_video) {
-#ifndef TROFY_HOST_VIDEO_TEST
-                sceKernelUsleep(1000);
-#endif
-                continue;
-            }
+            // First drain any ready frames from FFmpeg and feed deferred video packets
+            // strictly in decode order without evicting on-time frames from frame_queue_.
+            feed_pending_video();
+
             if (eof) {
+                if (pending_video_pkts.empty() && !video_flushed) {
+                    (void)send_video(nullptr);
+                    video_flushed = true;
+                }
                 drain_video();
                 if (!audio_active_) {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    if (!queued_) break;
+                    if (!queued_ && pending_video_pkts.empty()) break;
                 }
+                std::unique_lock<std::mutex> lock(mutex_);
+                queue_cv_.wait_for(lock, std::chrono::milliseconds(8), [&] {
+                    return closing_.load() || seek_request_ms_.load() >= 0 || queued_ < active_max_queued_;
+                });
+                continue;
+            }
+
+            bool wait_for_video = false;
+            const bool pending_full = (pending_video_pkts.size() >= kMaxPendingVideoPackets ||
+                                       pending_video_bytes >= kMaxPendingVideoBytes);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                wait_for_video = (queued_ >= active_max_queued_) || !pending_video_pkts.empty();
 #ifndef TROFY_HOST_VIDEO_TEST
-                sceKernelUsleep(8000);
+                // Demux ahead to the next audio chunk before the audio ring runs dry,
+                // buffering intervening video packets losslessly instead of evicting frames.
+                const bool need_audio = audio_active_ && (audio_empty_ || audio_count_ < kAudioLowSamples);
+                if (need_audio && !pending_full) wait_for_video = false;
 #endif
+            }
+            if (wait_for_video) {
+                std::unique_lock<std::mutex> lock(mutex_);
+                queue_cv_.wait_for(lock, std::chrono::milliseconds(2), [&] {
+                    if (closing_.load() || seek_request_ms_.load() >= 0 || paused_.load()) return true;
+                    if (queued_ < active_max_queued_ && pending_video_pkts.empty()) return true;
+#ifndef TROFY_HOST_VIDEO_TEST
+                    if (audio_active_ && (audio_empty_ || audio_count_ < kAudioLowSamples) && !pending_full) return true;
+#endif
+                    return false;
+                });
                 continue;
             }
 
             rc=av_read_frame(fmt, pkt);
             if (rc < 0) {
                 eof = true;
-                (void)send_video(nullptr);
-                drain_video();
+                if (pending_video_pkts.empty() && !video_flushed) {
+                    (void)send_video(nullptr);
+                    video_flushed = true;
+                    drain_video();
+                }
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (seek_generation_.load(std::memory_order_acquire) == active_seek_gen) {
@@ -1494,7 +1568,7 @@ class NativeVideoPlayer {
                             video_ready_ = true;
                             position_ms_.store(frame_at(0).pts_ms, std::memory_order_release);
                         }
-                        if (waiting_post_seek) {
+                        if (waiting_post_seek && (queued_ || pending_video_pkts.empty())) {
                             waiting_post_seek = false;
                             seeking_ = false;
                         }
@@ -1504,9 +1578,9 @@ class NativeVideoPlayer {
                     (void)avcodec_send_packet(actx, nullptr);
                     drain_audio();
                 }
-                if(!got_first_pts && discard_before)release_audio();
+                if(!got_first_pts && discard_before && pending_video_pkts.empty())release_audio();
                 // Seeking exactly to the end can legitimately drain no frames.
-                if(!closing_ && (rc!=AVERROR_EOF || (!got_first_pts && !discard_before))){
+                if(!closing_ && (rc!=AVERROR_EOF || (!got_first_pts && !discard_before && pending_video_pkts.empty()))){
                     if(rc==AVERROR_EOF)set_error("decode: no video frames",EINVAL);
                     else set_error(ff_err_str("av_read_frame",rc),AVUNERROR(rc));
                     break;
@@ -1515,11 +1589,36 @@ class NativeVideoPlayer {
             }
 
             if (pkt->stream_index == vidx) {
-                int sr = send_video(pkt);
-                drain_video(sr == AVERROR(EAGAIN));
-                if (sr == AVERROR(EAGAIN)) {
-                    (void)send_video(pkt);
-                    drain_video(true);
+                bool defer = !pending_video_pkts.empty();
+                if (!defer) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    defer = (queued_ >= active_max_queued_);
+                }
+                if (defer) {
+                    if (!enqueue_pending_video(pkt)) {
+                        set_error("Video packet OOM", ENOMEM);
+                        closing_ = true;
+                        av_packet_unref(pkt);
+                        break;
+                    }
+                } else {
+                    int sr = send_video(pkt);
+                    drain_video();
+                    if (sr == AVERROR(EAGAIN)) {
+                        bool can_send = false;
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            can_send = (queued_ < active_max_queued_);
+                        }
+                        if (can_send && send_video(pkt) != AVERROR(EAGAIN)) {
+                            drain_video();
+                        } else if (!enqueue_pending_video(pkt)) {
+                            set_error("Video packet OOM", ENOMEM);
+                            closing_ = true;
+                            av_packet_unref(pkt);
+                            break;
+                        }
+                    }
                 }
             } else if (has_audio && pkt->stream_index == aidx && actx && swr) {
                 int sr = avcodec_send_packet(actx, pkt);
@@ -1608,15 +1707,24 @@ public:
             clock_ms=audio_clock(clock_ms,std::chrono::duration_cast<std::chrono::microseconds>(now-audio_tick_).count());
         // Drain the backlog in one swap, keeping a small midpoint
         // deadband so jitter does not turn into alternating drops/repeats.
+        bool freed = false;
         while(queued_>1 && prefer_next(frame_at(0).pts_ms,frame_at(1).pts_ms,clock_ms)){
             ++diag_.dropped_frames;
             pop_frame();
+            freed = true;
         }
         while(queued_ && presentation(frame_at(0).pts_ms,clock_ms)==Presentation::Drop){
             ++diag_.dropped_frames;
             pop_frame();
+            freed = true;
         }
-        if(!queued_ || frame_at(0).pts_ms>clock_ms+8)return false;
+        if(!queued_ || frame_at(0).pts_ms>clock_ms+8){
+            if (freed) {
+                lock.unlock();
+                queue_cv_.notify_one();
+            }
+            return false;
+        }
         diag_.sync_ms=frame_at(0).pts_ms-clock_ms;
         if (!presented_) fps_epoch_=now;
         ++presented_;
@@ -1628,6 +1736,8 @@ public:
         }
         out = std::move(frame_at(0));
         pop_frame();
+        lock.unlock();
+        queue_cv_.notify_one();
         return true;
     }
 
@@ -1647,13 +1757,17 @@ public:
 #endif
         seek_request_ms_.store(clamped, std::memory_order_release);
         position_ms_.store(clamped, std::memory_order_release);
+        queue_cv_.notify_all();
     }
 
     void command(const std::string& action) {
         if (action == "stop") { shutdown(); return; }
         if (!running_.load()) return;
         if (action == "pause") paused_.store(true);
-        else if (action == "resume") paused_.store(false);
+        else if (action == "resume") {
+            paused_.store(false);
+            queue_cv_.notify_all();
+        }
         else if (action == "rewind") seek_delta_ms(-10000);
         else if (action == "forward") seek_delta_ms(10000);
     }
@@ -1672,6 +1786,7 @@ public:
 #endif
         seek_request_ms_.store(clamped, std::memory_order_release);
         position_ms_.store(clamped, std::memory_order_release);
+        queue_cv_.notify_all();
     }
 
     VideoProgress progress() const {
@@ -1697,7 +1812,11 @@ public:
     }
 
     void shutdown() {
-        closing_.store(true);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closing_.store(true);
+        }
+        queue_cv_.notify_all();
         if (thread_started_) {
             pthread_join(thread_, nullptr);
             thread_started_ = false;

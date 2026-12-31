@@ -220,6 +220,9 @@ int main(){
     assert(player_src.find("sceKernelLoadStartModule")==player_src.npos);
     assert(player_src.find("sceAudioOutOpen(")!=player_src.npos);
     assert(player_src.find("sceAudioOutSetVolume(")!=player_src.npos);
+    assert(player_src.find("force_evict")==player_src.npos);
+    assert(player_src.find("pending_video_pkts")!=player_src.npos);
+    assert(player_src.find("queue_cv_")!=player_src.npos);
 
     // Stage-tagged hex audio telemetry.
     assert(format_audio_status(AudioStage::None,0,false)=="aud:none");

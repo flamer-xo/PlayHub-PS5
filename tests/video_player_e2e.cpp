@@ -626,6 +626,52 @@ int main(int argc, char** argv) {
     if (argc >= 8 && argv[7][0]) {
         verify_h264_high("H264-1080p30-High-BFrames-YUVJ420P-MP4", argv[7], 29, 31, "yuvj420p");
     }
+    if (argc >= 9 && argv[8][0]) {
+        // Reproduces PS5 drp explosion: 1-second video chunk followed by 1-second audio chunk.
+        // Before the fix, audio_empty_ bypassed queue backpressure and send_video(EAGAIN) called
+        // drain_video(true), evicting on-time frames from frame_queue_ and collapsing fps to ~10-20/60.
+        trofy::NativeVideoPlayer cp;
+        const int initial = nonzero_grains;
+        assert(cp.open(1, argv[8]));
+        int64_t prev_pts = -1;
+        int shown = 0;
+        bool started = false;
+        auto start = std::chrono::steady_clock::now();
+        const auto wait_first = start + std::chrono::seconds(5);
+        while (!started && std::chrono::steady_clock::now() < wait_first && cp.running()) {
+            trofy::YuvFrame f;
+            if (cp.next_frame(f)) {
+                started = true;
+                prev_pts = f.pts_ms;
+                ++shown;
+                start = std::chrono::steady_clock::now();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        assert(started);
+        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 2600 && cp.running()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            trofy::YuvFrame f;
+            if (cp.next_frame(f)) {
+                assert(f.width == 1920 && f.height == 1080);
+                assert(f.pts_ms > prev_pts);
+                prev_pts = f.pts_ms;
+                ++shown;
+            }
+        }
+        const auto d = cp.diagnostics();
+        cp.shutdown();
+        assert(d.target_fps >= 59 && d.target_fps <= 60);
+        assert(d.audio_status == "aud:ok" && nonzero_grains > initial);
+        assert(d.dropped_frames == 0);
+        assert(shown >= 145 && d.actual_fps >= 55 && d.actual_fps <= 62);
+        std::printf("PASS [H264-1080p60-Chunked-1s-MP4]: shown=%d fps=%d/%d bframes=%d drp=%llu sk=%llu fmt=%s aud=%s\n",
+                    shown, d.actual_fps, d.target_fps, d.has_b_frames,
+                    static_cast<unsigned long long>(d.dropped_frames),
+                    static_cast<unsigned long long>(d.avio_seeks),
+                    d.pix_fmt.c_str(), d.audio_status.c_str());
+    }
 
     {
         auto expect_audio_err=[&](const char* expected, bool released_before_status){
