@@ -1,6 +1,6 @@
 import {Image,View,useFocus} from "@ps5-react/core";
 import {useOriginalArtState} from "./original-art";
-import type {Memory} from "./model";
+import {isVideoMemory,type Memory} from "./model";
 import {art} from "./art";
 import {Box,Label,Icon,type Colors} from "./ui";
 import {captureTitle} from "./i18n";
@@ -34,6 +34,7 @@ export function GalleryCard({
  const key="memory-"+memory.id;
  const focused=focusedKey===key;
  const height=Math.round(width*9/16);
+ const isVideo=isVideoMemory(memory);
  const sec=Math.floor((memory.durationMs??0)/1000);
  const duration=sec>0?Math.floor(sec/60)+":"+String(sec%60).padStart(2,"0"):"";
  const pillH=Math.max(24,Math.round(34*pillScale));
@@ -51,7 +52,7 @@ export function GalleryCard({
     <Box w={width} h={height} c={p.soft} style={{alignItems:"center",justifyContent:"center",borderRadius:radius}}>
      <Icon name="image" color={p.muted} size={Math.max(24,Math.round(32*pillScale))}/>
     </Box>}
-  {memory.kind==="video"?<Box x={pillPad} y={height-pillH-pillPad} w={pillW} h={pillH} c="#09182DBA"
+  {isVideo?<Box x={pillPad} y={height-pillH-pillPad} w={pillW} h={pillH} c="#09182DBA"
     style={{borderRadius:Math.round(pillH/2),borderWidth:1,borderColor:"#FFFFFF45",flexDirection:"row",alignItems:"center",justifyContent:"center",gap:Math.max(4,Math.round(6*pillScale))}}>
     <Icon name="play" color="#FFFFFF" size={iconSize}/>
     {duration?<Label translate={false} size={fontSize} bold color="#FFFFFF">{duration}</Label>:null}

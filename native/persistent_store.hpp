@@ -15,6 +15,7 @@ void store_stop();
 std::string cached_catalog(unsigned profile);
 std::string public_catalog(const std::string&);
 std::string update_catalog(unsigned profile,const std::string& fresh);
+void update_recent_memories(unsigned profile,const std::string& media_index_or_page);
 std::string cached_preferences(unsigned profile);
 bool save_preferences(unsigned profile,const std::string& value);
 std::string load_custom_games_json();

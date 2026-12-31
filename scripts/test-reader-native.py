@@ -39,7 +39,10 @@ if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/us
         vp9_10_key="video/_QkVidEdt/Cyberpunk 2077 (PS5)/HDR Clip (PQ).webm"
         h264_key="video/_ContExpt/Gran Turismo 7/Replay Clip.mp4"
         hevc_key="video/_QkVidEdt/Alan Wake 2/HEVC Clip.mp4"
-        for k in (vp9_8_key,vp9_10_key,h264_key,hevc_key):
+        h264_trophy_key="video/NPXS40087/PPSA01234/000/TrophyClip60.MP4"
+        h264_30_key="video/NPXS40087/PPSA01234/000/RegularClip30.mp4"
+        h264_frag_key="video/NPXS40087/PPSA01234/000/ChunkedH264_60.mp4"
+        for k in (vp9_8_key,vp9_10_key,h264_key,hevc_key,h264_trophy_key,h264_30_key,h264_frag_key):
             (vroot/k).parent.mkdir(parents=True,exist_ok=True)
         ff_base=["ffmpeg","-hide_banner","-loglevel","error","-y",
                  "-f","lavfi","-i","testsrc=size=320x180:rate=30:duration=2",
@@ -60,7 +63,21 @@ if shutil.which("ffmpeg") and (os.environ.get("FFMPEG_INCLUDE_DIR") or Path("/us
              "-c:a","aac","-b:a","64k","-movflags","+faststart",vroot/h264_key])
         run([*ff_base,"-c:v","libx265","-pix_fmt","yuv420p","-preset","ultrafast","-x265-params","log-level=error",
              "-c:a","aac","-b:a","64k","-movflags","+faststart",vroot/hevc_key])
-        run([out/"video-player-e2e-host",vroot,vp9_8_key,vp9_10_key,h264_key,hevc_key])
+        h264_60=[arg.replace("testsrc=size=320x180:rate=30","color=c=steelblue:size=1920x1080:rate=60") for arg in ff_base]
+        run([*h264_60,"-c:v","libx264","-profile:v","high","-level:v","4.2","-bf","3","-x264-params","slices=1","-pix_fmt","yuv420p","-preset","veryfast",
+             "-c:a","aac","-b:a","64k","-output_ts_offset","2.5","-movflags","+faststart",vroot/h264_trophy_key])
+        h264_30=[arg.replace("testsrc=size=320x180:rate=30","color=c=darkgreen:size=1920x1080:rate=30") for arg in ff_base]
+        run([*h264_30,"-c:v","libx264","-profile:v","high","-level:v","4.0","-bf","3","-x264-params","slices=1","-pix_fmt","yuvj420p","-preset","veryfast",
+             "-c:a","aac","-b:a","64k","-max_interleave_delta","0",vroot/h264_30_key])
+        # 1-second chunk-interleaved 1080p60 High-profile B-frame MP4 reproducing PS5 drp explosion.
+        run(["ffmpeg","-hide_banner","-loglevel","error","-y",
+             "-f","lavfi","-i","color=c=teal:size=1920x1080:rate=60:duration=4",
+             "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=4",
+             "-c:v","libx264","-profile:v","high","-level:v","4.2","-bf","3","-x264-params","slices=1",
+             "-pix_fmt","yuv420p","-preset","ultrafast",
+             "-c:a","aac","-b:a","64k",
+             "-frag_duration","1000000","-movflags","+frag_keyframe+empty_moov",vroot/h264_frag_key])
+        run([out/"video-player-e2e-host",vroot,vp9_8_key,vp9_10_key,h264_key,hevc_key,h264_trophy_key,h264_30_key,h264_frag_key])
 else:
     print("SKIP: video_player_e2e (install ffmpeg libavformat-dev libavcodec-dev libswresample-dev libswscale-dev libavutil-dev)")
 jxr=root/"vendor/trofy-jxrlib";jxr_out=out/"jxr";jxr_out.mkdir(exist_ok=True)

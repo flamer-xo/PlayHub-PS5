@@ -56,24 +56,41 @@ std::map<int, MockConn> g_conns;
 } // namespace
 
 // Exercise the production AudioOut worker with a blocking, grain-paced device.
-static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false};
+static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false},saw_drain{false};
 static const auto render_thread=std::this_thread::get_id();
 void trofy_clip_audio(bool active){ assert(audio_owned.exchange(active)!=active); }
-static int audio_init(){return 0;}
-static std::atomic<int> nonzero_grains{0},open_error{0};
+static std::atomic<int> nonzero_grains{0},init_error{0},open_error{0},open_busy_retries{0},open_calls{0},vol_error{0},out_error{0};
 static bool volume_set=false;
-static int audio_open(int user,int type,int index,unsigned grain,unsigned rate,unsigned format){
+extern "C" {
+int sceAudioOutInit(void){
+    assert(audio_owned);
+    return init_error.load();
+}
+int sceAudioOutOpen(int user,int type,int index,unsigned grain,unsigned rate,unsigned format){
     assert(audio_owned && user==255 && !type && !index && format==1 && grain==1024 && rate==48000);
     volume_set=false;
+    saw_drain=false;
+    ++open_calls;
+    if(int left=open_busy_retries.load(); left>0){
+        open_busy_retries=left-1;
+        return static_cast<int>(left%2?0x80260002u:0x80260005u);
+    }
     return open_error ? open_error.load() : 0; // handle zero is valid
 }
-static int audio_volume(int port,int mask,const int* levels){
+int sceAudioOutSetVolume(int port,int mask,const int* levels){
     assert(!port && mask==3 && levels[0]==32768 && levels[1]==32768);
+    if(vol_error)return vol_error.load();
     volume_set=true;
     return 0;
 }
-static int audio_output(int port,const void* data){
-    assert(!port && volume_set && data && std::this_thread::get_id()!=render_thread);
+int sceAudioOutOutput(int port,const void* data){
+    assert(!port && volume_set);
+    if(!data){
+        saw_drain=true;
+        return 0;
+    }
+    assert(std::this_thread::get_id()!=render_thread);
+    if(out_error)return out_error.load();
     auto pcm=static_cast<const int16_t*>(data);
     if(std::any_of(pcm,pcm+2048,[](int16_t v){return v!=0;}))++nonzero_grains;
     in_output=true;
@@ -92,19 +109,7 @@ static int audio_output(int port,const void* data){
     in_output=false;
     return 0;
 }
-static int audio_close(int){assert(!in_output);return 0;}
-extern "C" {
-int sceKernelLoadStartModule(const char*,std::size_t,const void*,unsigned,const void*,int*){return 1;}
-int sceKernelStopUnloadModule(int,std::size_t,const void*,unsigned,const void*,int*){return 0;}
-int sceKernelDlsym(int,const char* name,void** fn){
-    if(!std::strcmp(name,"sceAudioOutInit"))*fn=reinterpret_cast<void*>(audio_init);
-    else if(!std::strcmp(name,"sceAudioOutOpen"))*fn=reinterpret_cast<void*>(audio_open);
-    else if(!std::strcmp(name,"sceAudioOutSetVolume"))*fn=reinterpret_cast<void*>(audio_volume);
-    else if(!std::strcmp(name,"sceAudioOutOutput"))*fn=reinterpret_cast<void*>(audio_output);
-    else if(!std::strcmp(name,"sceAudioOutClose"))*fn=reinterpret_cast<void*>(audio_close);
-    else return -1;
-    return 0;
-}
+int sceAudioOutClose(int){assert(!in_output);return 0;}
 extern const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
 extern const unsigned long trofy_reader_elf_size = 64;
 
@@ -555,17 +560,157 @@ int main(int argc, char** argv) {
     if (argc >= 6 && argv[5][0]) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
+    auto verify_h264_high = [&](const char* name, const char* key, int min_fps, int max_fps, const char* expected_pix_fmt) {
+        trofy::NativeVideoPlayer hp;
+        const int initial = nonzero_grains;
+        assert(hp.open(1, key));
+        int64_t prev_pts = -1;
+        int frames_seen = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline && hp.running()) {
+            trofy::YuvFrame f;
+            if (hp.next_frame(f)) {
+                assert(f.width == 1920 && f.height == 1080);
+                if (frames_seen == 0) assert(f.pts_ms >= 0 && f.pts_ms < 500);
+                if (expected_pix_fmt && std::strcmp(expected_pix_fmt, "yuvj420p") == 0) {
+                    assert(f.full_range);
+                }
+                assert(f.pts_ms > prev_pts);
+                prev_pts = f.pts_ms;
+                ++frames_seen;
+            }
+            const auto d = hp.diagnostics();
+            if (frames_seen >= 8 && d.audio_status == "aud:ok" && nonzero_grains > initial) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto d = hp.diagnostics();
+        assert(frames_seen >= 8);
+        assert((d.active_thread_type & FF_THREAD_FRAME) != 0);
+        assert(d.thread_count == 4);
+        assert(d.has_b_frames > 0);
+        assert(d.target_fps >= min_fps && d.target_fps <= max_fps);
+        assert(d.audio_status == "aud:ok");
+        assert(!d.pix_fmt.empty());
+        if (expected_pix_fmt) assert(d.pix_fmt == expected_pix_fmt);
+        assert(hp.progress().error.empty());
+        // Verify instant coalesced +/-10s seeks never snap back to pre-seek frames.
+        const auto before_seek = hp.progress();
+        const int64_t dur = before_seek.duration_ms;
+        if (dur >= 35000) {
+            hp.command("forward");
+            hp.command("forward");
+            hp.command("forward");
+            const auto after_3 = hp.progress();
+            assert(after_3.seeking);
+            assert(after_3.position_ms == trofy::clip_time(before_seek.position_ms + 30000, dur));
+            hp.command("rewind");
+            const auto after_rev = hp.progress();
+            assert(after_rev.seeking);
+            assert(after_rev.position_ms == trofy::clip_time(after_3.position_ms - 10000, dur));
+        } else {
+            hp.seek_ms(1200);
+            const auto after_s = hp.progress();
+            assert(after_s.seeking && after_s.position_ms == trofy::clip_time(1200, dur));
+        }
+        hp.shutdown();
+        std::printf("PASS [%s]: frames=%d target_fps=%d bframes=%d thr=%d/%d sk=%llu drp=%llu fmt=%s aud=%s\n",
+                    name, frames_seen, d.target_fps, d.has_b_frames,
+                    d.active_thread_type, d.thread_count,
+                    static_cast<unsigned long long>(d.avio_seeks),
+                    static_cast<unsigned long long>(d.dropped_frames),
+                    d.pix_fmt.c_str(), d.audio_status.c_str());
+    };
+    if (argc >= 7 && argv[6][0]) {
+        verify_h264_high("H264-1080p60-High-BFrames-MP4", argv[6], 59, 60, "yuv420p");
+    }
+    if (argc >= 8 && argv[7][0]) {
+        verify_h264_high("H264-1080p30-High-BFrames-YUVJ420P-MP4", argv[7], 29, 31, "yuvj420p");
+    }
+    if (argc >= 9 && argv[8][0]) {
+        // Reproduces PS5 drp explosion: 1-second video chunk followed by 1-second audio chunk.
+        // Before the fix, audio_empty_ bypassed queue backpressure and send_video(EAGAIN) called
+        // drain_video(true), evicting on-time frames from frame_queue_ and collapsing fps to ~10-20/60.
+        trofy::NativeVideoPlayer cp;
+        const int initial = nonzero_grains;
+        assert(cp.open(1, argv[8]));
+        int64_t prev_pts = -1;
+        int shown = 0;
+        bool started = false;
+        auto start = std::chrono::steady_clock::now();
+        const auto wait_first = start + std::chrono::seconds(5);
+        while (!started && std::chrono::steady_clock::now() < wait_first && cp.running()) {
+            trofy::YuvFrame f;
+            if (cp.next_frame(f)) {
+                started = true;
+                prev_pts = f.pts_ms;
+                ++shown;
+                start = std::chrono::steady_clock::now();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        assert(started);
+        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() < 2600 && cp.running()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            trofy::YuvFrame f;
+            if (cp.next_frame(f)) {
+                assert(f.width == 1920 && f.height == 1080);
+                assert(f.pts_ms > prev_pts);
+                prev_pts = f.pts_ms;
+                ++shown;
+            }
+        }
+        const auto d = cp.diagnostics();
+        cp.shutdown();
+        assert(d.target_fps >= 59 && d.target_fps <= 60);
+        assert(d.audio_status == "aud:ok" && nonzero_grains > initial);
+        assert(d.dropped_frames == 0);
+        assert(shown >= 145 && d.actual_fps >= 55 && d.actual_fps <= 62);
+        std::printf("PASS [H264-1080p60-Chunked-1s-MP4]: shown=%d fps=%d/%d bframes=%d drp=%llu sk=%llu fmt=%s aud=%s\n",
+                    shown, d.actual_fps, d.target_fps, d.has_b_frames,
+                    static_cast<unsigned long long>(d.dropped_frames),
+                    static_cast<unsigned long long>(d.avio_seeks),
+                    d.pix_fmt.c_str(), d.audio_status.c_str());
+    }
 
     {
+        auto expect_audio_err=[&](const char* expected, bool released_before_status){
+            trofy::NativeVideoPlayer player;
+            assert(player.open(1,argv[4]));
+            for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
+            const auto status=player.diagnostics().audio_status;
+            assert(status==expected && (!released_before_status || !audio_owned));
+            player.shutdown();
+            assert(!audio_owned);
+        };
+        init_error=static_cast<int>(0x80260001u);
+        expect_audio_err("aud:err:init:0x80260001", true);
+        init_error=0;
+
+        open_error=static_cast<int>(0x80020002u);
+        expect_audio_err("aud:err:open:0x80020002", true);
+        open_error=0;
+
+        vol_error=static_cast<int>(0x80260009u);
+        expect_audio_err("aud:err:vol:0x80260009", true);
+        vol_error=0;
+
+        out_error=static_cast<int>(0x80260003u);
+        expect_audio_err("aud:err:out:0x80260003", false);
+        out_error=0;
+
+        // Transient PORT_FULL / BUSY collisions during UI mixer handoff must retry and succeed.
+        open_calls=0;
+        open_busy_retries=2;
         trofy::NativeVideoPlayer player;
-        open_error=-71;
         assert(player.open(1,argv[4]));
         for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
-        assert(player.diagnostics().audio_status=="aud:err:-71" && !audio_owned);
+        assert(player.diagnostics().audio_status=="aud:ok" && open_calls==3);
         player.shutdown();
-        open_error=0;
+        assert(saw_drain && !audio_owned);
+        std::puts("PASS: stage-tagged AudioOut errors, busy/port-full retry, drain, and UI handoff");
     }
-    // Block AudioOut while the decoder fills all three slots. Neither
+    // Block AudioOut while the decoder fills the frame ring. Neither
     // presentation nor seek invalidation may wait on the device write.
     {
         trofy::NativeVideoPlayer player;
@@ -576,11 +721,15 @@ int main(int argc, char** argv) {
             assert(std::chrono::steady_clock::now()<deadline);
             ::usleep(1000);
         }
-        assert(player.diagnostics().decoded_video_frames==3);
+        const auto max_q=static_cast<int64_t>(trofy::max_queued_frames_for(320,180,8));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto filled=player.diagnostics().decoded_video_frames;
+        assert(filled>=3 && filled<=max_q);
         trofy::YuvFrame frame;
         assert(player.next_frame(frame));
         player.command("pause");
         player.seek_ms(1000);
+        assert(player.progress().position_ms == 1000 && player.progress().seeking);
         assert(!player.next_frame(frame));
         hold_audio=false;
         player.shutdown();

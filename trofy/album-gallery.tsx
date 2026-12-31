@@ -4,7 +4,7 @@ import {cue,playSectionTone,playTone,useExperience,useNavigationSound} from "./e
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {FocusScope,View,useFocus,useNavigationEvents} from "@ps5-react/core";
 import type {ScreenProps} from "./screens";
-import type {Memory} from "./model";
+import {isVideoMemory,type Memory} from "./model";
 import {galleryCounts,hasCollectionPage,isMediaIndexed,startMediaIndex,useGameMediaLibrary,useMediaIndexVersion} from "./collection-pages";
 import {cancelPrefetchArtwork,prefetchArtwork} from "./original-art";
 import {ConsoleHeader} from "./console-header";
@@ -65,7 +65,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   let total=0,photos=0,videos=0;
   if(s.mode!=="live"){
    total=allRows.length;
-   for(const m of allRows){if(m.kind==="video")videos++;else photos++;}
+   for(const m of allRows){if(isVideoMemory(m))videos++;else photos++;}
   }else{
    total=counts.total;
    photos=counts.photos;
@@ -75,7 +75,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   // Reset empty filter automatically when switching to a game that has other media.
   const reset=explicit.current!==key&&requested!=="all"&&countsKnown&&!hasFilterItems&&total>0;
   const mediaFilter:MediaFilter=reset?"all":requested;
-  const rows=mediaFilter==="all"?allRows:allRows.filter(m=>mediaFilter==="video"?m.kind==="video":m.kind!=="video");
+  const rows=mediaFilter==="all"?allRows:allRows.filter(m=>mediaFilter==="video"?isVideoMemory(m):!isVideoMemory(m));
   return {totalCount:total,photoCount:photos,videoCount:videos,filteredRows:rows,mediaFilter};
  },[s.mode,key,allRows,requested,countsKnown,counts.total,counts.photos,counts.videos]);
 
@@ -139,10 +139,10 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  useEffect(()=>{
   if(s.mode!=="live"||pane!=="grid")return;
   const focused=rows[at];
-  if(!focused||focused.kind==="video"||focused.artKey)return;
+  if(!focused||isVideoMemory(focused)||focused.artKey)return;
   const timer=setTimeout(()=>prefetchArtwork("photo",focused.id),PHOTO_PREDECODE_MS);
   return ()=>{clearTimeout(timer);cancelPrefetchArtwork("photo");};
- },[s.mode,pane,at,rows[at]?.id,rows[at]?.kind,rows[at]?.artKey]);
+ },[s.mode,pane,at,rows[at]?.id,rows[at]?.kind,rows[at]?.format,rows[at]?.artKey]);
 
  useEffect(()=>{selectedFilter=mediaFilter;if(mediaFilter!==requested)setMediaFilter(mediaFilter);},[mediaFilter,requested]);
  useNavigationSound(["gallery-album-","gallery-filter-","memory-"],`${key}:${mediaFilter}:${startRow}:${grid.id}`,true,true);
@@ -302,9 +302,11 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   };
  });
 
+ const activeFilterCount=mediaFilter==="video"?videoCount:mediaFilter==="photo"?photoCount:totalCount;
+ const filterLoading=s.mode==="live"&&!rows.length&&!media.error&&(media.loading||media.hasMore||(countsKnown&&activeFilterCount>0));
  const emptyTitle=media.error&&!rows.length
   ?"Não foi possível consultar as capturas."
-  :s.mode==="live"&&!countsKnown&&!rows.length
+  :s.mode==="live"&&(!countsKnown||filterLoading)&&!rows.length
   ?"Carregando capturas deste jogo…"
   :countsKnown&&totalCount===0
   ?"Nenhuma captura acessível para este jogo e perfil."
@@ -426,7 +428,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
     {game&&!rows.length?<Box x={22} y={102} w={1116} h={410} c={p.bg} style={{alignItems:"center",justifyContent:"center",gap:12,borderRadius:16}}>
      <Icon name="image" size={46} color={p.accent}/>
      <Label size={23} bold color={p.ink}>{emptyTitle}</Label>
-     {(media.error||countsKnown)?<Label size={17} color={p.muted}>{emptySubtitle}</Label>:null}
+     {(media.error||(countsKnown&&!filterLoading))?<Label size={17} color={p.muted}>{emptySubtitle}</Label>:null}
     </Box>:null}
    </Box>
    {!s.games.length?<Box x={70} y={290}><Empty p={p} title="Nenhum jogo disponível" subtitle="A galeria usa os registros da sua coleção local."/></Box>:null}

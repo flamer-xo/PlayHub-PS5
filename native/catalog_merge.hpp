@@ -62,6 +62,61 @@ inline bool valid_catalog(const CatalogJson& value){
     return true;
 }
 inline std::string catalog_date(const CatalogJson& g){auto i=g.find("lastPlayed");if(i==g.end()||!i->is_string())return {};auto d=i->get<std::string>();return d.size()>=10&&d[4]=='-'&&d[7]=='-'?d:std::string{};}
+inline bool valid_recent_memory(const CatalogJson& m){
+    if(!m.is_object())return false;
+    auto id_it=m.find("id"),gid_it=m.find("gameId");
+    if(id_it==m.end()||!id_it->is_string()||gid_it==m.end()||!gid_it->is_string())return false;
+    const auto& id=id_it->get_ref<const std::string&>();
+    const auto& gid=gid_it->get_ref<const std::string&>();
+    if(id.empty()||id.size()>240||id.find("..")!=std::string::npos||id.find('\\')!=std::string::npos)return false;
+    if(!catalog_title(gid))return false;
+    if(m.contains("date")&&(!m["date"].is_string()||m["date"].get_ref<const std::string&>().size()>48))return false;
+    if(m.contains("title")&&(!m["title"].is_string()||m["title"].get_ref<const std::string&>().size()>200))return false;
+    if(m.contains("kind")&&(!m["kind"].is_string()||(m["kind"]!="image"&&m["kind"]!="video")))return false;
+    if(m.contains("format")&&(!m["format"].is_string()||m["format"].get_ref<const std::string&>().size()>16))return false;
+    if(m.contains("durationMs")&&(!m["durationMs"].is_number()||m["durationMs"].get<double>()<0))return false;
+    return true;
+}
+inline CatalogJson compact_recent_memory(const CatalogJson& m){
+    CatalogJson out={
+        {"id",m["id"]},
+        {"gameId",m["gameId"]},
+        {"title",m.value("title",std::string{})},
+        {"kind",m.value("kind","image")},
+        {"date",m.value("date",std::string{})},
+        {"durationMs",m.value("durationMs",0)},
+        {"trophyIds",CatalogJson::array()},
+    };
+    if(m.contains("format")&&m["format"].is_string())out["format"]=m["format"];
+    if(m.contains("hdr")&&m["hdr"].is_boolean())out["hdr"]=m["hdr"];
+    return out;
+}
+inline CatalogJson merge_recent_memories(const CatalogJson& old_mems,const CatalogJson& fresh_mems,
+                                         const std::set<std::string>& allowed_games,std::size_t limit=12){
+    std::map<std::string,CatalogJson> by_id;
+    auto ingest=[&](const CatalogJson& list){
+        if(!list.is_array())return;
+        for(const auto& m:list){
+            if(!valid_recent_memory(m))continue;
+            const auto& gid=m["gameId"].get_ref<const std::string&>();
+            if(!allowed_games.empty()&&!allowed_games.contains(gid))continue;
+            const auto& id=m["id"].get_ref<const std::string&>();
+            by_id[id]=compact_recent_memory(m);
+        }
+    };
+    ingest(old_mems);
+    ingest(fresh_mems);
+    std::vector<CatalogJson> sorted;
+    sorted.reserve(by_id.size());
+    for(auto& pair:by_id)sorted.push_back(std::move(pair.second));
+    std::sort(sorted.begin(),sorted.end(),[](const CatalogJson& a,const CatalogJson& b){
+        const auto ad=a.value("date",std::string{}),bd=b.value("date",std::string{});
+        return ad==bd?a.value("id",std::string{})>b.value("id",std::string{}):ad>bd;
+    });
+    CatalogJson out=CatalogJson::array();
+    for(std::size_t i=0;i<sorted.size()&&i<limit;++i)out.push_back(std::move(sorted[i]));
+    return out;
+}
 inline CatalogJson merge_catalog(const CatalogJson& old,const CatalogJson& fresh,unsigned profile){
     if(!valid_catalog(fresh))return valid_catalog(old)?old:CatalogJson{};
     CatalogJson result=fresh;
@@ -91,7 +146,8 @@ inline CatalogJson merge_catalog(const CatalogJson& old,const CatalogJson& fresh
         games[id]=std::move(g);
     }
     result["games"]=CatalogJson::array();
-    for(auto& pair:games){if(result["games"].size()>=1024)break;result["games"].push_back(pair.second);}
+    std::set<std::string> game_ids;
+    for(auto& pair:games){if(result["games"].size()>=1024)break;game_ids.insert(pair.first);result["games"].push_back(pair.second);}
     std::sort(result["games"].begin(),result["games"].end(),[](const auto& a,const auto& b){auto ad=catalog_date(a),bd=catalog_date(b);return ad==bd?a.value("id","")<b.value("id",""):ad>bd;});
     std::map<std::string,CatalogJson> trophies;
     if(valid_old&&old.contains("trophies")&&old["trophies"].is_array())for(const auto& t:old["trophies"])
@@ -99,7 +155,15 @@ inline CatalogJson merge_catalog(const CatalogJson& old,const CatalogJson& fresh
     if(fresh.contains("trophies")&&fresh["trophies"].is_array())for(const auto& t:fresh["trophies"])
         if(t.is_object()&&t.contains("id")&&t["id"].is_string())trophies[t["id"].get<std::string>()]=t;
     result["trophies"]=CatalogJson::array();for(const auto& pair:trophies){if(result["trophies"].size()>=4096){result["partial"]=true;break;}result["trophies"].push_back(pair.second);}
-    if(!result.contains("memories")||!result["memories"].is_array())result["memories"]=CatalogJson::array();
+    const bool is_media_page=fresh.contains("mediaCursor")||fresh.contains("mediaMore")||fresh.contains("mediaCountsComplete");
+    if(!is_media_page){
+        result["memories"]=merge_recent_memories(
+            valid_old&&old.contains("memories")?old["memories"]:CatalogJson::array(),
+            fresh.contains("memories")?fresh["memories"]:CatalogJson::array(),
+            game_ids,12);
+    }else if(!result.contains("memories")||!result["memories"].is_array()){
+        result["memories"]=CatalogJson::array();
+    }
     if(valid_old&&!result.contains("_activity")&&old.contains("_activity")){result["_activity"]=old["_activity"];result["_activityRevision"]=old.value("_activityRevision","");if(old.contains("_sessions"))result["_sessions"]=old["_sessions"];}
     if(!result["games"].empty())result["mode"]="live";
     result["cacheProfile"]=profile;result["cacheVersion"]=1;

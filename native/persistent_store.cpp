@@ -593,7 +593,58 @@ void store_tick(){}
 void store_stop(){}
 std::string cached_catalog(unsigned profile){std::lock_guard<std::mutex> lock(store_mutex);auto j=catalog(profile);if(!j.is_object())return {};j["partial"]=true;j["fromCache"]=true;j["diagnostics"]=CatalogJson::array({"CACHE:AWAITING_REFRESH"});return j.dump();}
 std::string public_catalog(const std::string& bytes){auto j=parse_catalog(bytes);if(!valid_catalog(j))return bytes;for(auto key:{"_activity","_activityRevision","_sessions","_store"})j.erase(key);for(auto& g:j["games"]){g.erase("sourceRevision");g.erase("trophyBinding");g.erase("customTitle");g.erase("coverFile");g.erase("backgroundFile");g.erase("trophyNpwrId");g.erase("linked_npwr");g.erase("linkedTitleId");}return j.dump();}
-std::string update_catalog(unsigned profile,const std::string& fresh){std::lock_guard<std::mutex> lock(store_mutex);auto value=parse_catalog(fresh);auto old=catalog(profile);if(!valid_catalog(value)||value.value("mode","")=="unavailable"){if(valid_catalog(old)){old["partial"]=true;old["fromCache"]=true;old["diagnostics"]=CatalogJson::array({"CACHE:REFRESH_INVALID"});return old.dump();}return fresh;}auto merged=merge_catalog(old,value,profile);remember_revisions(profile,merged);auto bytes=merged.dump();if(bytes.size()>index_limit||!write_slot(profile,"index.json",bytes.data(),bytes.size())){merged["diagnostics"].push_back("CACHE:WRITE_UNAVAILABLE");return merged.dump();}return bytes;}
+std::string update_catalog(unsigned profile,const std::string& fresh){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto value=parse_catalog(fresh);
+    auto old=catalog(profile);
+    if(!valid_catalog(value)||value.value("mode","")=="unavailable"){
+        if(valid_catalog(old)){old["partial"]=true;old["fromCache"]=true;old["diagnostics"]=CatalogJson::array({"CACHE:REFRESH_INVALID"});return old.dump();}
+        return fresh;
+    }
+    auto merged=merge_catalog(old,value,profile);
+    const bool is_media_page=value.contains("mediaCursor")||value.contains("mediaMore")||value.contains("mediaCountsComplete");
+    auto disk=merged;
+    if(is_media_page){
+        std::set<std::string> game_ids;
+        for(const auto& g:disk["games"])if(g.is_object()&&g.contains("id")&&g["id"].is_string())game_ids.insert(g["id"].get<std::string>());
+        disk["memories"]=merge_recent_memories(
+            valid_catalog(old)&&old.value("cacheProfile",0u)==profile&&old.contains("memories")?old["memories"]:CatalogJson::array(),
+            value.contains("memories")?value["memories"]:CatalogJson::array(),
+            game_ids,12);
+    }
+    remember_revisions(profile,disk);
+    auto disk_bytes=disk.dump();
+    auto bytes=is_media_page?merged.dump():disk_bytes;
+    if(disk_bytes.size()>index_limit||!write_slot(profile,"index.json",disk_bytes.data(),disk_bytes.size())){
+        merged["diagnostics"].push_back("CACHE:WRITE_UNAVAILABLE");
+        return merged.dump();
+    }
+    return bytes;
+}
+void update_recent_memories(unsigned profile,const std::string& payload){
+    std::lock_guard<std::mutex> lock(store_mutex);
+    auto old=catalog(profile);
+    if(!valid_catalog(old)||old.value("cacheProfile",0u)!=profile)return;
+    auto parsed=parse_catalog(payload);
+    if(!parsed.is_object())return;
+    CatalogJson incoming=CatalogJson::array();
+    if(parsed.contains("mediaIndex")&&parsed["mediaIndex"].is_object()){
+        for(auto it=parsed["mediaIndex"].begin();it!=parsed["mediaIndex"].end();++it){
+            if(!it.value().is_object()||!it.value().contains("memories")||!it.value()["memories"].is_array())continue;
+            for(const auto& m:it.value()["memories"])incoming.push_back(m);
+        }
+    }else if(parsed.contains("memories")&&parsed["memories"].is_array()){
+        incoming=parsed["memories"];
+    }
+    if(incoming.empty())return;
+    std::set<std::string> game_ids;
+    for(const auto& g:old["games"])if(g.is_object()&&g.contains("id")&&g["id"].is_string())game_ids.insert(g["id"].get<std::string>());
+    auto next=merge_recent_memories(old.contains("memories")?old["memories"]:CatalogJson::array(),incoming,game_ids,12);
+    if(old.contains("memories")&&old["memories"]==next)return;
+    old["memories"]=std::move(next);
+    auto bytes=old.dump();
+    if(bytes.size()<=index_limit)(void)write_slot(profile,"index.json",bytes.data(),bytes.size());
+}
 std::string cached_preferences(unsigned profile){std::lock_guard<std::mutex> lock(store_mutex);auto b=read_slot(profile,"preferences.json",4096);return {b.begin(),b.end()};}
 std::string load_custom_games_json(){
     std::lock_guard<std::mutex> lock(store_mutex);

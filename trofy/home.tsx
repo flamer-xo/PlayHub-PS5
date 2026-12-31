@@ -1,6 +1,6 @@
 import { Image, Path, Svg, View, useFocus, useNavigationEvents } from "@ps5-react/core";
 import { useState } from "react";
-import { useCollectionPage } from "./collection-pages";
+import { getRecentIndexedMemories, useCollectionPage, useMediaIndexVersion } from "./collection-pages";
 import { CollectionMetrics } from "./console-header";
 import { cue, playNavigationIfQuiet, playSectionTone, useExperience } from "./experience";
 import { highlightedTrophy, recentMemories } from "./home-data";
@@ -19,6 +19,7 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   const [localPage, setLocalPage] = useState(0);
   const momentPage = homeMomentPage ?? localPage;
   const setMomentPage = setHomeMomentPage ?? setLocalPage;
+  useMediaIndexVersion();
   const latest = s.games[0];
   const key = latest?.id ?? "";
   // At most two first pages, never recurse through the collection.
@@ -26,7 +27,8 @@ export function Home({ p, s, go, open, show, inspect, demo, momentLimit = 3, hom
   const first = useCollectionPage("media", key, "", s.mode === "live");
   const second = useCollectionPage("media", s.games[1]?.id ?? "", "", s.mode === "live");
   const visibleIds=new Set(s.games.map(g=>g.id));
-  const recent = recentMemories(momentLimit, s.memories, first.value?.memories ?? [], second.value?.memories ?? []).filter(m=>visibleIds.has(m.gameId));
+  const indexed = getRecentIndexedMemories(visibleIds, momentLimit);
+  const recent = recentMemories(momentLimit, s.memories, first.value?.memories ?? [], second.value?.memories ?? [], indexed).filter(m=>visibleIds.has(m.gameId));
   const pageCount = Math.max(1, Math.ceil(recent.length / 3));
   const currentPage = Math.min(momentPage, pageCount - 1);
   const memories = recent.slice(currentPage * 3, currentPage * 3 + 3);
