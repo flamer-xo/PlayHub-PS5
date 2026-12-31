@@ -1189,10 +1189,9 @@ public:
         auto clock_ms=position_ms_.load();
         if(audio_active_ && audio_tick_.time_since_epoch().count())
             clock_ms=audio_clock(clock_ms,std::chrono::duration_cast<std::chrono::microseconds>(now-audio_tick_).count());
-        // Choose the nearest picture within half a refresh. Never work
-        // through a backlog one stale frame per swap.
-        while(queued_>1 && frame_at(1).pts_ms<=clock_ms+8 &&
-              std::abs(frame_at(1).pts_ms-clock_ms)<=std::abs(frame_at(0).pts_ms-clock_ms))
+        // Drain the backlog in one swap, keeping a small midpoint
+        // deadband so jitter does not turn into alternating drops/repeats.
+        while(queued_>1 && prefer_next(frame_at(0).pts_ms,frame_at(1).pts_ms,clock_ms))
             pop_frame();
         while(queued_ && presentation(frame_at(0).pts_ms,clock_ms)==Presentation::Drop)pop_frame();
         if(!queued_ || frame_at(0).pts_ms>clock_ms+8)return false;

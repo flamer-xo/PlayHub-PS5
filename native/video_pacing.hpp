@@ -19,6 +19,13 @@ constexpr int64_t audio_clock(int64_t completed, int64_t elapsed_us) {
     return completed+std::clamp<int64_t>(elapsed_us,0,1024LL*1000000/48000)/1000;
 }
 
+// Around the midpoint of two 60 Hz pictures, millisecond rounding and
+// AudioOut wake jitter can alternate a drop and a repeat. Keep the current
+// cadence unless the next picture is due or wins by at least 8 ms.
+constexpr bool prefer_next(int64_t current,int64_t next,int64_t clock) {
+    return next<=clock || (next<=clock+8 && clock-current>=next-clock+8);
+}
+
 struct HudRefresh {
     int64_t next=0;
     bool due(bool visible,bool changed,int64_t now) {

@@ -91,6 +91,14 @@ static void test_playback() {
         assert(std::abs(ms-us/1000)<=1);
     }
     assert(audio_clock(100,500000)==121);
+    assert(prefer_next(0,17,39) && prefer_next(17,33,39));
+    assert(!prefer_next(33,50,39));
+    // Repeatedly cross the midpoint without losing any of the 60 pictures.
+    for(int i=0;i<60;++i){
+        const int pts=(i*1000+30)/60;
+        const int next=((i+1)*1000+30)/60;
+        assert(!prefer_next(pts,next,pts+7+i%4));
+    }
 
     allocations=updates=0;
     unsigned names[2][3]{};
