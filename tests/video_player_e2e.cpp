@@ -39,6 +39,7 @@ struct MockConn {
     std::string rx_buf;
     std::size_t rx_off = 0;
     bool sending = false;
+    bool interrupted=false;
     bool got_elf = false;
     bool got_frame = false;
     bool stream_open = false;
@@ -59,12 +60,22 @@ static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false};
 static const auto render_thread=std::this_thread::get_id();
 void trofy_clip_audio(bool active){ assert(audio_owned.exchange(active)!=active); }
 static int audio_init(){return 0;}
-static int audio_open(int,int,int,unsigned grain,unsigned rate,unsigned){
-    assert(grain==1024 && rate==48000);
-    return 1;
+static std::atomic<int> nonzero_grains{0},open_error{0};
+static bool volume_set=false;
+static int audio_open(int user,int type,int index,unsigned grain,unsigned rate,unsigned format){
+    assert(audio_owned && user==255 && !type && !index && format==1 && grain==1024 && rate==48000);
+    volume_set=false;
+    return open_error ? open_error.load() : 0; // handle zero is valid
 }
-static int audio_output(int,const void* data){
-    assert(data && std::this_thread::get_id()!=render_thread);
+static int audio_volume(int port,int mask,const int* levels){
+    assert(!port && mask==3 && levels[0]==32768 && levels[1]==32768);
+    volume_set=true;
+    return 0;
+}
+static int audio_output(int port,const void* data){
+    assert(!port && volume_set && data && std::this_thread::get_id()!=render_thread);
+    auto pcm=static_cast<const int16_t*>(data);
+    if(std::any_of(pcm,pcm+2048,[](int16_t v){return v!=0;}))++nonzero_grains;
     in_output=true;
     const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
     while(hold_audio){
@@ -88,6 +99,7 @@ int sceKernelStopUnloadModule(int,std::size_t,const void*,unsigned,const void*,i
 int sceKernelDlsym(int,const char* name,void** fn){
     if(!std::strcmp(name,"sceAudioOutInit"))*fn=reinterpret_cast<void*>(audio_init);
     else if(!std::strcmp(name,"sceAudioOutOpen"))*fn=reinterpret_cast<void*>(audio_open);
+    else if(!std::strcmp(name,"sceAudioOutSetVolume"))*fn=reinterpret_cast<void*>(audio_volume);
     else if(!std::strcmp(name,"sceAudioOutOutput"))*fn=reinterpret_cast<void*>(audio_output);
     else if(!std::strcmp(name,"sceAudioOutClose"))*fn=reinterpret_cast<void*>(audio_close);
     else return -1;
@@ -108,6 +120,13 @@ int sceNetSocket(const char*, int family, int type, int proto) {
     g_conns[s] = MockConn{};
     g_open_sockets++;
     return s;
+}
+int sceNetShutdown(int s,int how){
+    std::lock_guard lock(g_mock_mu);
+    assert(how==2);
+    g_conns.at(s).interrupted=true;
+    g_conns.at(s).reset_file();
+    return 0;
 }
 int sceNetSocketClose(int s) {
     std::lock_guard<std::mutex> lock(g_mock_mu);
@@ -148,6 +167,7 @@ int sceNetSend(int s, const void* data, std::size_t size, int flags) {
     auto it = g_conns.find(s);
     if (it == g_conns.end()) return -1;
     auto& c = it->second;
+    if(c.interrupted){g_fake_errno=EPIPE;return -1;}
     if(!c.got_elf && resets>0){
         const int errors[]={EAGAIN,EPIPE,54};
         g_fake_errno=errors[--resets];
@@ -305,6 +325,7 @@ static void test_clip(const std::string& label, const std::string& key, int expe
     trofy::NativeVideoPlayer player;
     // Call shutdown() first to reproduce the original closing_=true regression!
     player.shutdown();
+    const int initial=nonzero_grains;
     const bool opened = player.open(1, key);
     if (!opened) {
         std::fprintf(stderr, "FAIL [%s]: open() failed: %s\n", label.c_str(), player.progress().error.c_str());
@@ -326,7 +347,7 @@ static void test_clip(const std::string& label, const std::string& key, int expe
         if (!got_frame && player.next_frame(first_frame)) {
             got_frame = true;
         }
-        if (got_frame && diag.decoded_video_frames >= 2 && (!expect_audio || diag.decoded_audio_samples > 0)) break;
+        if (got_frame && diag.decoded_video_frames >= 2 && (!expect_audio || (diag.audio_status=="aud:ok" && nonzero_grains>initial))) break;
         if (!prog.playing) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -343,6 +364,7 @@ static void test_clip(const std::string& label, const std::string& key, int expe
                      label.c_str(), static_cast<long long>(diag.decoded_audio_samples), diag.audio_codec.c_str());
         std::abort();
     }
+    assert(!expect_audio || (diag.audio_status=="aud:ok" && nonzero_grains>initial));
     assert(diag.decode.initialized && diag.decode.ms>=0);
     assert(first_frame.pts_ms>=0 && first_frame.pts_ms<500 && prog.position_ms<1000);
     assert(first_frame.width > 0 && first_frame.height > 0);
@@ -391,6 +413,9 @@ static void test_clip(const std::string& label, const std::string& key, int expe
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         assert(post_seek);
+        const int submitted=nonzero_grains;
+        while(nonzero_grains==submitted && std::chrono::steady_clock::now()<seek_deadline)::usleep(1000);
+        assert(nonzero_grains>submitted);
         if (label=="VP9-8bit-Opus-WebM") {
             player.command("rewind");
             bool restarted=false;
@@ -466,10 +491,14 @@ int main(int argc, char** argv) {
         trofy::VideoStreamClient stream;
         unsigned char buf[16]{};
         assert(stream.open(1,argv[2],stop)&&stream.seek(100,SEEK_SET)==100&&stream.read(buf,16,stop)==16);
-        stop=true;stream.close();
         covers.join();gallery.join();avatar.join();
-        assert(!resets&&attempts==8&&!uploading);
-        assert(stream.open(1,"video/test/missing.mp4",cancel)&&stream.read(buf,16,cancel)==4&&!std::memcmp(buf,"test",4));
+        trofy::VideoStreamClient ranged;
+        assert(ranged.open(1,"video/test/missing.mp4",cancel)&&ranged.read(buf,16,cancel)==4&&!std::memcmp(buf,"test",4));
+        ranged.close();
+        trofy::interrupt_reader_sessions();
+        assert(stream.read(buf,16,stop)==16&&stream.seek(0,SEEK_CUR)==132);
+        stop=true;stream.close();
+        assert(!resets&&attempts==9&&!uploading);
         stream.close();trofy::close_web_session();
         assert(!g_open_sockets&&!g_open_pools&&!g_net_refs);
         std::puts("PASS: serialized concurrent uploads, reset/pipe/again retries, avatar event, seek/cancel, private Range fallback");
@@ -527,6 +556,15 @@ int main(int argc, char** argv) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
 
+    {
+        trofy::NativeVideoPlayer player;
+        open_error=-71;
+        assert(player.open(1,argv[4]));
+        for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
+        assert(player.diagnostics().audio_status=="aud:err:-71" && !audio_owned);
+        player.shutdown();
+        open_error=0;
+    }
     // Block AudioOut while the decoder fills all three slots. Neither
     // presentation nor seek invalidation may wait on the device write.
     {

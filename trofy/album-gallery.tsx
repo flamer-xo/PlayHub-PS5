@@ -5,7 +5,7 @@ import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {FocusScope,View,useFocus,useNavigationEvents} from "@ps5-react/core";
 import type {ScreenProps} from "./screens";
 import type {Memory} from "./model";
-import {galleryCounts,getIndexedMediaMemories,hasCollectionPage,isMediaIndexed,peekCollectionPage,startMediaIndex,useGameMediaLibrary,useMediaIndexVersion} from "./collection-pages";
+import {galleryCounts,hasCollectionPage,isMediaIndexed,startMediaIndex,useGameMediaLibrary,useMediaIndexVersion} from "./collection-pages";
 import {cancelPrefetchArtwork,prefetchArtwork} from "./original-art";
 import {ConsoleHeader} from "./console-header";
 import {Artwork,Box,Empty,Icon,Label} from "./ui";
@@ -125,26 +125,15 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
   const timer=setTimeout(()=>{
    // Prioritize visible cards for the active game first.
    if(thumbsEnabled){
-    const activeSlice=rows.slice(visibleStart,visibleStart+grid.prefetchCount);
+    const first=visibleStart+grid.perView;
+    const activeSlice=rows.slice(first,first+grid.cols*2);
     for(const m of activeSlice){
      if(!m.artKey)prefetchArtwork("mediaThumb",m.id);
     }
    }
-   // Quietly warm first thumbnails for adjacent games only while resting in sidebar.
-   if(paneRef.current==="sidebar"){
-    for(const ni of [index+1,index-1]){
-     if(ni<0||ni>=s.games.length)continue;
-     const gid=s.games[ni].id;
-     const cached=getIndexedMediaMemories(gid)??peekCollectionPage("media",gid,"")?.memories;
-     if(!cached||!cached.length)continue;
-     for(const m of cached.slice(0,Math.min(4,grid.cols))){
-      if(!m.artKey)prefetchArtwork("mediaThumb",m.id);
-     }
-    }
-   }
   },THUMB_DEBOUNCE_MS);
   return ()=>clearTimeout(timer);
- },[index,key,mediaFilter,s.mode,s.games.length,mediaIndexVersion,thumbsEnabled,visibleStart,grid.prefetchCount,grid.cols,rows.length]);
+ },[index,key,mediaFilter,s.mode,s.games.length,mediaIndexVersion,thumbsEnabled,visibleStart,grid.perView,grid.cols,rows.length]);
 
  // Speculative native 4K photo pre-decode on grid focus (~100ms rest).
  useEffect(()=>{
@@ -170,6 +159,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
 
  function applyFilter(next:MediaFilter,fromShortcut=false){
   if(next===mediaFilter)return;
+  cancelPrefetchArtwork("mediaThumb");
   if(fromShortcut)playTone(cue.key);
   pendingDown.current=null;
   explicit.current=key;
@@ -189,6 +179,7 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
    if(requestFocus){setPane("sidebar");focusTarget(albumId(n));}
    return;
   }
+  cancelPrefetchArtwork("mediaThumb");
   activeAlbum.current=n;
   setItemIndex(0);
   setScrollRow(0);
@@ -240,10 +231,12 @@ export function AlbumGallery({p,s,go,search,show}:ScreenProps&{search:()=>void})
  }
 
  useEffect(()=>{
-  // Filtered pages can add no matching tiles. Follow their cursors too.
-  if(media.hasMore && (totalRows===0 || (pane==="grid" && focusedRow>=totalRows-2)))
+  // The cursor counts all captures. Demand is measured in matching tiles,
+  // including while the filter pill owns focus or a page has zero matches.
+  const short=rows.length<visibleStart+grid.perView+2*grid.cols;
+  if(media.hasMore && (short || (pane==="grid" && focusedRow>=totalRows-2)))
    media.requestNext?.();
- },[pane,focusedRow,totalRows,media.hasMore,media.requestNext]);
+ },[pane,focusedRow,totalRows,visibleStart,rows.length,grid.cols,grid.perView,media.hasMore,media.requestNext]);
 
  useLayoutEffect(()=>{
   const pending=pendingDown.current;

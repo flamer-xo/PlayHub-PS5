@@ -10,6 +10,7 @@
 #include "audio/mixer.hpp"
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <string>
 extern "C" {
 int sceUserServiceGetForegroundUser(int*);
@@ -59,8 +60,10 @@ void apply_music_gain(){
     mixer.set_bus_gain(hui::audio::Bus::music,1.0f);
     mixer.set_stream_gain(0,gain,0.35f);
 }
+std::mutex audio_mutex;
 bool clip_active=false;
 bool ensure_audio(){
+    std::lock_guard lock(audio_mutex);
     if(clip_active)return false;
     if(!audio_tried){
         mixer.attach_stream(0,&music_ring);
@@ -237,6 +240,7 @@ JSValue storage_ready(JSContext* ctx,JSValueConst,int,JSValueConst*){return JS_N
 JSValue preference_state(JSContext* ctx,JSValueConst,int,JSValueConst*){return JS_NewInt32(ctx,trofy::preferences_state());}
 }
 void trofy_clip_audio(bool active){
+    std::lock_guard lock(audio_mutex);
     clip_active=active;
     if(active){audio.stop();audio_ready=false;audio_tried=false;}
 }

@@ -235,13 +235,22 @@ public:
         if (cursor_ >= file_size_) return 0; // Clean EOF for FFmpeg AVIOContext.
         const std::uint32_t want = static_cast<std::uint32_t>(
             std::min<std::uint64_t>(static_cast<std::uint64_t>(std::min(max_bytes, 512 * 1024)), file_size_ - cursor_));
-        VideoStreamRead req{cursor_, want, 1};
         VideoStreamHeader hdr{};
-        if(!send_all(&req,sizeof req,cancel,2000)||!recv_all(&hdr,sizeof hdr,cancel,2000)
-           ||hdr.size!=file_size_||hdr.status||!hdr.length||hdr.length>want||!recv_all(dst,hdr.length,cancel,2000)){
-            socket_.close();
-            if(!fallback()||range_.size()!=file_size_||range_.seek(cursor_,0)<0){range_.close();return -1;}
-            return range_.read(dst,max_bytes);
+        auto read_block=[&]{
+            VideoStreamRead req{cursor_,want,1};
+            return send_all(&req,sizeof req,cancel,2000)&&recv_all(&hdr,sizeof hdr,cancel,2000)
+                &&hdr.size==file_size_&&!hdr.status&&hdr.length&&hdr.length<=want
+                &&recv_all(dst,hdr.length,cancel,2000);
+        };
+        if(!read_block()){
+            // A suspended helper or broken pipe must not discard the AVIO offset.
+            const auto offset=cursor_,length=file_size_;
+            const auto key=key_;
+            if(cancel||!open(profile_,key,cancel)||size()!=length||seek(offset,0)<0){
+                close();return -1;
+            }
+            if(range_.size())return range_.read(dst,max_bytes);
+            if(!read_block()){close();return -1;}
         }
         cursor_ += hdr.length;
         return static_cast<int>(hdr.length);

@@ -23,17 +23,35 @@ int sceUserServiceGetForegroundUser(int*);
 
 namespace trofy {
 class MediaDisplay {
-    static constexpr const char* vertex = R"(#version 410 core
+    static constexpr const char* vertex = R"(#version 430 core
 out vec2 uv;
 void main(){
     vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
     gl_Position=vec4(p*2.-1.,0.,1.);
     uv=vec2(p.x,1.-p.y);
 })";
-    static constexpr const char* fragment = R"(#version 410 core
+    static constexpr const char* fragment = R"(#version 430 core
 in vec2 uv;
 out vec4 color;
-uniform sampler2D imagePlane, uPlane, vPlane, hudPlane;
+uniform sampler2D imagePlane, hudPlane;
+layout(std430,binding=0) readonly buffer Video { uint words[]; };
+uniform ivec2 visible;
+uniform ivec4 planes; // Y/UV row pitches and U/V offsets, in words
+
+float sampleAt(ivec2 xy,int offset,int pitch,int bits){
+    int shift=bits==8 ? 2 : 1;
+    uint word=words[offset+xy.y*pitch+(xy.x>>shift)];
+    int lane=bits==8 ? (xy.x&3)*8 : (xy.x&1)*16;
+    uint mask=(1u<<bits)-1u;
+    return float((word>>lane)&mask)/float(mask);
+}
+float planeAt(vec2 p,ivec2 extent,int offset,int pitch,int bits){
+    vec2 pos=clamp(p*vec2(extent)-.5,vec2(0.),vec2(extent-1));
+    ivec2 lo=ivec2(pos),hi=min(lo+1,extent-1);
+    vec2 t=fract(pos);
+    return mix(mix(sampleAt(lo,offset,pitch,bits),sampleAt(ivec2(hi.x,lo.y),offset,pitch,bits),t.x),
+               mix(sampleAt(ivec2(lo.x,hi.y),offset,pitch,bits),sampleAt(hi,offset,pitch,bits),t.x),t.y);
+}
 uniform int mode, bitDepth, colorSpace, transfer;
 uniform float seconds, alpha;
 uniform vec2 fit, surface, hudBounds;
@@ -114,15 +132,9 @@ void main(){
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p).bgr,1.);return;}
     // mode==5: 3-plane YUV420P 8/10/12-bit GPU conversion + BT.601/709/2020 + PQ/HLG HDR tone-mapping.
-    // RG8 stores the low and high bytes. Reconstruction commutes with linear filtering.
-    vec2 weights=bitDepth==8 ? vec2(1.,0.) : vec2(255.,65280.)/(bitDepth==10?1023.:4095.);
-    // Plane uploads exclude coded padding, so visible/texture is 1.
-    // Clamp to the outer visible texel centers for linear filtering.
-    vec2 edge=.5/vec2(textureSize(imagePlane,0));
-    p=clamp(p,edge,1.-edge);
-    float y=dot(texture(imagePlane,p).rg,weights);
-    float u=dot(texture(uPlane,p).rg,weights);
-    float v=dot(texture(vPlane,p).rg,weights);
+    float y=planeAt(p,visible,0,planes.x,bitDepth);
+    float u=planeAt(p,visible/2,planes.z,planes.y,bitDepth);
+    float v=planeAt(p,visible/2,planes.w,planes.y,bitDepth);
     if(bitDepth==10){
         if(!fullRange){y=(y-64./1023.)*(1023./876.);u=(u-512./1023.)*(1023./896.);v=(v-512./1023.)*(1023./896.);}
         else{u-=512./1023.;v-=512./1023.;}
@@ -170,14 +182,14 @@ void main(){
     static constexpr std::size_t kMaxCachedPhotos = 1;
 
     GLuint program_ = 0, vao_ = 0, launch_ = 0;
-    struct Planes { GLuint y=0,u=0,v=0; };
-    Planes planes_[2]{};
+    GLuint buffers_[3]{};
     PlaneRotation rotation_;
     GLuint hudTex_=0;
     HudRefresh refresh_;
     StageAverage upload_,ui_,loop_;
     void releasePlanes(){
-        for(auto& slot:planes_){ drop(slot.y); drop(slot.u); drop(slot.v); }
+        glDeleteBuffers(3,buffers_);
+        for(auto& buffer:buffers_)buffer=0;
         rotation_={};
     }
     std::vector<CachedTexture> photo_cache_;
@@ -190,7 +202,7 @@ void main(){
     std::string activePhotoKey_;
     GLuint activePhotoTex_ = 0;
 
-    std::vector<unsigned char> packed_;
+
     NativeVideoPlayer player_;
     BootTiming boot_;
     static inline MediaDisplay* instance_ = nullptr;
@@ -269,13 +281,13 @@ void main(){
     }
 
     struct Locations {
-        GLint mode,bitDepth,colorSpace,transfer,alpha,seconds,hud,hudBounds,fullRange,bt709,fit;
+        GLint mode,bitDepth,colorSpace,transfer,alpha,seconds,hud,hudBounds,fullRange,bt709,fit,visible,planes;
     } locations_{};
 
     GLint uniform(const char* name) { return glGetUniformLocation(program_, name); }
 
     void paint(GLuint texture, int mode, float opacity, float seconds = 0) {
-        if (!texture || !program_) return;
+        if ((!texture && mode!=5) || !program_) return;
         glViewport(0, 0, width_, height_);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
@@ -298,8 +310,7 @@ void main(){
         glUniform1i(locations_.bt709, bt709_);
         const float ratio = mediaH_ ? float(mediaW_) * height_ / (float(mediaH_) * width_) : 1.f;
         glUniform2f(locations_.fit, std::min(1.f, ratio), std::min(1.f, 1.f / ratio));
-        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, planes_[rotation_.slot].v);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, planes_[rotation_.slot].u);
+        if(mode==5)glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buffers_[rotation_.slot]);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_BLEND);
@@ -336,11 +347,10 @@ void main(){
     void videoFrame() {
         YuvFrame frame;
         if (!player_.next_frame(frame)) return;
-        const int cw = frame.width / 2, ch = frame.height / 2;
-        const bool hi_bit = (frame.bit_depth > 8);
+
         if(!rotation_.matches(frame.width,frame.height,frame.bit_depth))releasePlanes();
         if(!rotation_.advance(frame.width,frame.height,frame.bit_depth,frame.pts_ms))return;
-        auto& slot=planes_[rotation_.slot];
+        auto& slot=buffers_[rotation_.slot];
         const auto start=now();
         fullRange_ = frame.full_range;
         bt709_ = frame.bt709;
@@ -350,23 +360,24 @@ void main(){
         mediaW_ = static_cast<unsigned>(frame.width);
         mediaH_ = static_cast<unsigned>(frame.height);
 
-        const GLenum storage = hi_bit ? GL_RG8 : GL_R8;
-        const GLenum format = hi_bit ? GL_RG : GL_RED;
-        auto plane = [&](GLenum unit, GLuint& tex, auto data, int w, int h, int stride) {
-            const auto* pixels = pack_plane(packed_, data, w, h, stride, hi_bit ? 2 : 1);
-            glActiveTexture(unit);
-            upload_plane(tex,bind,w,h,format,storage,pixels);
-        };
-        plane(GL_TEXTURE0, slot.y, frame.y, frame.width, frame.height, frame.stride_y);
-        plane(GL_TEXTURE1, slot.u, frame.u, cw, ch, frame.stride_uv);
-        plane(GL_TEXTURE2, slot.v, frame.v, cw, ch, frame.stride_uv);
-        glActiveTexture(GL_TEXTURE0);
+        const VideoLayout layout(frame);
+        if(!slot)glGenBuffers(1,&slot);
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER,slot);
+        // Orphan before unsynchronized access, including after a seek or slow swap.
+        glBufferData(GL_SHADER_STORAGE_BUFFER,layout.size,nullptr,GL_STREAM_DRAW);
+        auto* dst=glMapBufferRange(GL_SHADER_STORAGE_BUFFER,0,layout.size,
+            GL_MAP_WRITE_BIT|GL_MAP_INVALIDATE_BUFFER_BIT|GL_MAP_UNSYNCHRONIZED_BIT);
+        if(!dst){releasePlanes();return;}
+        layout.write(dst,frame);
+        if(!glUnmapBuffer(GL_SHADER_STORAGE_BUFFER)){releasePlanes();return;}
+        glUseProgram(program_);
+        glUniform2i(locations_.visible,frame.width,frame.height);
+        glUniform4i(locations_.planes,layout.yPitch,layout.uvPitch,layout.uOffset,layout.vOffset);
         upload_.sample((now()-start)/1000.0);
     }
 
     void stopVideo() {
         player_.shutdown();
-        std::vector<unsigned char>().swap(packed_);
         releasePlanes();
         drop(hudTex_);
         refresh_={};
@@ -403,6 +414,7 @@ void main(){
             std::snprintf(stages,sizeof(stages)," · dec %.1fms · upl %.1fms · ui %.1fms · loop %.1fms",
                           d.decode.ms,self.upload_.ms,self.ui_.ms,self.loop_.ms);
             telemetry+=stages;
+            telemetry+=" · "+d.audio_status;
             JS_SetPropertyStr(ctx,obj,"telemetry",JS_NewString(ctx,telemetry.c_str()));
             if (!info.error.empty()) JS_SetPropertyStr(ctx, obj, "error", JS_NewString(ctx, info.error.c_str()));
             return obj;
@@ -468,14 +480,12 @@ public:
         if (!linked) return false;
         glUseProgram(program_);
         glUniform1i(uniform("imagePlane"), 0);
-        glUniform1i(uniform("uPlane"), 1);
-        glUniform1i(uniform("vPlane"), 2);
         glUniform1i(uniform("hudPlane"),3);
         glUniform2f(uniform("surface"), float(width_), float(height_));
         locations_={
             uniform("mode"),uniform("bitDepth"),uniform("colorSpace"),uniform("transfer"),
             uniform("alpha"),uniform("seconds"),uniform("hud"),uniform("hudBounds"),
-            uniform("fullRange"),uniform("bt709"),uniform("fit")
+            uniform("fullRange"),uniform("bt709"),uniform("fit"),uniform("visible"),uniform("planes")
         };
         glGenVertexArrays(1, &vao_);
         OriginalImage image;
@@ -521,10 +531,10 @@ public:
     void drawVideo(double ui_ms) {
         // Report cost per HUD update. Idle frames would dilute it to
         // almost zero by the time the next one-second poll reads it.
-        if(ui_ms>0)ui_.sample(ui_ms);
+        if(!hud_)ui_={};
+        else if(ui_ms>0)ui_.sample(ui_ms);
         videoFrame();
-        const auto y=planes_[rotation_.slot].y;
-        if(y)paint(y,5,1);
+        if(buffers_[rotation_.slot])paint(0,5,1);
         else {
             glDisable(GL_SCISSOR_TEST);
             glClearColor(0,0,0,1);

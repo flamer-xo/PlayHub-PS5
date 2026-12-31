@@ -150,3 +150,24 @@ test("a missing display name does not discard available native statistics", asyn
   assert.equal(result.mode, "live");
   assert.equal(result.games.length, 1);
 });
+
+test("disk frame is usable while the same startup request refreshes",async()=>{
+  globalThis.__trofyPreview=false;
+  let polls=0;
+  let publish!: (snapshot:typeof emptySnapshot)=>void;
+  const refreshed=new Promise<typeof emptySnapshot>(resolve=>{publish=resolve;});
+  const stop=subscribeStartupRefresh(publish);
+  globalThis.__trofyReadOnly={
+    readStartup:()=>({pending:true,name:"Local"}),
+    pollStartup:()=>++polls===1?{...demoSnapshot,mode:"live",refreshPending:true}:emptySnapshot,
+  };
+  try {
+    const first=await readStartup();
+    assert.equal(first.fromCache,true);
+    assert.equal(polls,1);
+    const fallback=await refreshed;
+    assert.equal(fallback.mode,"live");
+    assert.equal(fallback.profile,"Local");
+    assert.deepEqual(fallback.games,first.games);
+  } finally {stop();}
+});
