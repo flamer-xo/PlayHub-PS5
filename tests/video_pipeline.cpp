@@ -202,6 +202,67 @@ int main(){
     assert(gl.find("GL_RG8")==gl.npos && gl.find("GL_R8")==gl.npos);
     assert(gl.find("GL_R16")==gl.npos&&gl.find("GL_TEXTURE_MAX_LEVEL, 0")!=gl.npos);
     assert(gl.find("photo(p).bgr")!=gl.npos);
+    assert(gl.find("catmullRomWeights")!=gl.npos && gl.find("lumaAt")!=gl.npos);
+    assert(gl.find("clamp(sum,lo,hi)")!=gl.npos && gl.find("chromaLeft")!=gl.npos);
+    assert(gl.find("vec2(-0.25,-0.5)")!=gl.npos && gl.find("toneMapFilmic")!=gl.npos);
+    assert(gl.find("pow(ys,0.2)")!=gl.npos && gl.find("gamutCompressNegatives")!=gl.npos);
+    const auto pq_pos=gl.find("if(transfer==1)");
+    assert(pq_pos!=gl.npos);
+    assert(gl.find("bt2020ToBt709(lin)",pq_pos)<gl.find("toneMapFilmic(lin)",pq_pos));
+
+    std::ifstream player_file("native/video_player.hpp");
+    std::string player_src{std::istreambuf_iterator<char>(player_file),{}};
+    assert(player_src.find("sceKernelLoadStartModule")==player_src.npos);
+    assert(player_src.find("sceAudioOutOpen(")!=player_src.npos);
+    assert(player_src.find("sceAudioOutSetVolume(")!=player_src.npos);
+
+    // Stage-tagged hex audio telemetry.
+    assert(format_audio_status(AudioStage::None,0,false)=="aud:none");
+    assert(format_audio_status(AudioStage::None,0,true)=="aud:ok");
+    assert(format_audio_status(AudioStage::Open,static_cast<int>(0x80020002u),false)=="aud:err:open:0x80020002");
+    assert(format_audio_status(AudioStage::Vol,static_cast<int>(0x80260009u),false)=="aud:err:vol:0x80260009");
+    assert(format_audio_status(AudioStage::Out,static_cast<int>(0x80260003u),true)=="aud:err:out:0x80260003");
+    assert(format_audio_status(AudioStage::Init,static_cast<int>(0x80260001u),false)=="aud:err:init:0x80260001");
+
+    // Catmull-Rom upscale weights: partition of unity and sharper step transition than bilinear.
+    for(float f:{0.0f,0.25f,0.5f,0.75f,1.0f}){
+        const auto w=catmull_rom_weights(f);
+        assert(std::fabs((w[0]+w[1]+w[2]+w[3])-1.0f)<1e-5f);
+    }
+    const auto w25=catmull_rom_weights(0.25f);
+    const float cr_step=w25[2]+w25[3]; // step {0,0,1,1} evaluated at f=0.25
+    assert(cr_step<0.25f && cr_step>0.1f); // steeper edge than linear 0.25, no blowup
+
+    // Limited vs full range and BT.709 / BT.601 / BT.2020 color accuracy.
+    float r=0,g=0,b=0;
+    yuv_to_rgb_unit(16.0f/255.0f,128.0f/255.0f,128.0f/255.0f,8,false,1,r,g,b);
+    assert(std::fabs(r)<1e-4f && std::fabs(g)<1e-4f && std::fabs(b)<1e-4f); // TV black
+    yuv_to_rgb_unit(235.0f/255.0f,128.0f/255.0f,128.0f/255.0f,8,false,1,r,g,b);
+    assert(std::fabs(r-1.0f)<1e-4f && std::fabs(g-1.0f)<1e-4f && std::fabs(b-1.0f)<1e-4f); // TV white
+    yuv_to_rgb_unit(16.0f/255.0f,128.0f/255.0f,128.0f/255.0f,8,true,1,r,g,b);
+    assert(std::fabs(r-16.0f/255.0f)<1e-4f); // PC range keeps 16/255 above black
+    yuv_to_rgb_unit(64.0f/1023.0f,512.0f/1023.0f,512.0f/1023.0f,10,false,2,r,g,b);
+    assert(std::fabs(r)<1e-4f && std::fabs(g)<1e-4f && std::fabs(b)<1e-4f);
+    float r601=0,g601=0,b601=0,r709=0,g709=0,b709=0;
+    yuv_to_rgb_unit(0.5f,0.5f,0.8f,8,true,0,r601,g601,b601);
+    yuv_to_rgb_unit(0.5f,0.5f,0.8f,8,true,1,r709,g709,b709);
+    assert(r709>r601 && g709>g601); // BT.709 red/green weights differ from BT.601
+
+    // BT.2020 PQ/HLG HDR-to-SDR: true black, monotonic highlights up to 4000 nits, gamut safe.
+    auto map_nit=[&](float nits){
+        float rr=nits/203.0f, gg=nits/203.0f, bb=nits/203.0f;
+        tone_map_hdr_filmic(rr,gg,bb);
+        return srgb_oetf(rr);
+    };
+    assert(map_nit(0.0f)==0.0f);
+    const float t100=map_nit(100.0f), t203=map_nit(203.0f), t1000=map_nit(1000.0f), t4000=map_nit(4000.0f);
+    assert(t100>0.55f && t100<t203 && t203>0.75f && t203<t1000 && t1000<t4000 && t4000<=1.0f);
+    float fr=8.0f, fg=2.5f, fb=0.1f; // intense BT.2020 flame
+    bt2020_to_bt709(fr,fg,fb);
+    assert(fb<0.0f); // confirms out-of-gamut input exercises compression
+    tone_map_hdr_filmic(fr,fg,fb);
+    assert(fr>=0.0f && fg>=0.0f && fb>=0.0f && fr<=1.0f && fg<=1.0f && fb<=1.0f && fr>fg && fg>fb);
+
     assert(visible_height(1920,1088,true)==1080);
     assert(visible_height(1920,1088,false)==1088);
     assert(visible_height(3840,2160,true)==2160);

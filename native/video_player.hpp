@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -42,15 +43,55 @@ extern "C" {
 
 #ifndef TROFY_HOST_VIDEO_TEST
 extern "C" {
-int sceKernelLoadStartModule(const char*, std::size_t, const void*, unsigned, const void*, int*);
-int sceKernelStopUnloadModule(int, std::size_t, const void*, unsigned, const void*, int*);
-int sceKernelDlsym(int, const char*, void**);
+int sceAudioOutInit(void);
+int sceAudioOutOpen(int user, int type, int index, unsigned grain_frames,
+                    unsigned frequency, unsigned format);
+int sceAudioOutSetVolume(int handle, int flag, const int* vol);
+int sceAudioOutOutput(int handle, const void* samples);
+int sceAudioOutClose(int handle);
 int sceKernelUsleep(unsigned);
 }
 void trofy_clip_audio(bool active);
 #endif
 
 namespace trofy {
+
+enum class AudioStage : uint8_t {
+    None,
+    Init,
+    Open,
+    Vol,
+    Thread,
+    Out,
+    Codec,
+    Resample,
+    Ring,
+};
+
+inline const char* audio_stage_name(AudioStage stage) {
+    switch (stage) {
+        case AudioStage::Init: return "init";
+        case AudioStage::Open: return "open";
+        case AudioStage::Vol: return "vol";
+        case AudioStage::Thread: return "thread";
+        case AudioStage::Out: return "out";
+        case AudioStage::Codec: return "codec";
+        case AudioStage::Resample: return "swr";
+        case AudioStage::Ring: return "ring";
+        case AudioStage::None: break;
+    }
+    return "unknown";
+}
+
+inline std::string format_audio_status(AudioStage stage, int error, bool submitted) {
+    if (error != 0) {
+        char buf[64]{};
+        std::snprintf(buf, sizeof buf, "aud:err:%s:0x%08x",
+                      audio_stage_name(stage), static_cast<unsigned>(error));
+        return buf;
+    }
+    return submitted ? "aud:ok" : "aud:none";
+}
 
 constexpr int64_t clip_time(int64_t ms, int64_t duration) {
     return std::max<int64_t>(0, duration > 0 ? std::min(ms,duration) : ms);
@@ -86,6 +127,7 @@ struct YuvFrame {
     int64_t pts_ms = 0;
     bool full_range = false;
     bool bt709 = true;
+    bool chroma_left = true;
 };
 
 // Each row starts on a uint boundary. The shader uses the same word pitch.
@@ -158,27 +200,6 @@ struct CustomVideoIO {
     int64_t (*seek)(void* ctx, int64_t offset, int whence) = nullptr;
 };
 
-#ifdef TROFY_HAVE_FFMPEG
-inline std::string ff_err_str(const char* stage, int code) {
-    char avbuf[128]{};
-    av_strerror(code, avbuf, sizeof avbuf);
-    return std::string(stage) + ": " + avbuf;
-}
-
-inline int detect_colorspace(const AVFrame* f, int h) {
-    if (f->colorspace == AVCOL_SPC_BT2020_NCL || f->colorspace == AVCOL_SPC_BT2020_CL ||
-        f->color_primaries == AVCOL_PRI_BT2020) return 2;
-    if (f->colorspace == AVCOL_SPC_BT709) return 1;
-    if (f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M) return 0;
-    return h >= 720 ? 1 : 0;
-}
-
-inline int detect_transfer(const AVFrame* f) {
-    if (f->color_trc == AVCOL_TRC_SMPTE2084) return 1;
-    if (f->color_trc == AVCOL_TRC_ARIB_STD_B67) return 2;
-    return 0;
-}
-
 inline float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
 inline float pq_eotf(float v) {
@@ -204,6 +225,145 @@ inline float srgb_oetf(float lin) {
     return lin <= 0.0031308f ? lin * 12.92f : 1.055f * std::pow(lin, 1.0f / 2.4f) - 0.055f;
 }
 
+inline void bt2020_to_bt709(float& r, float& g, float& b) {
+    const float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
+    const float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
+    const float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
+    r = r7; g = g7; b = b7;
+}
+
+inline void gamut_compress_negatives(float& r, float& g, float& b) {
+    const float luma = std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.0f);
+    const float min_c = std::min({r, g, b});
+    if (min_c < 0.0f && luma > min_c) {
+        const float t = luma / (luma - min_c);
+        r = luma + (r - luma) * t;
+        g = luma + (g - luma) * t;
+        b = luma + (b - luma) * t;
+    }
+    r = std::max(r, 0.0f);
+    g = std::max(g, 0.0f);
+    b = std::max(b, 0.0f);
+}
+
+inline void tone_map_hdr_filmic(float& r, float& g, float& b) {
+    gamut_compress_negatives(r, g, b);
+    const float lum = std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 1e-6f);
+    const float x = lum * 0.70f;
+    constexpr float knee = 0.45f, peak = 14.0f;
+    float tm = x;
+    if (x > knee) {
+        const float t = x - knee;
+        constexpr float k = 1.0f - knee;
+        constexpr float p = peak - knee;
+        constexpr float coeff = (p - k) / (k * p);
+        tm = std::min(knee + t / (1.0f + t * coeff), 1.0f);
+    }
+    const float scale = tm / lum;
+    r *= scale; g *= scale; b *= scale;
+    const float max_c = std::max({r, g, b});
+    if (max_c > 1.0f) {
+        const float sat = tm < 1.0f ? clamp01((1.0f - tm) / std::max(max_c - tm, 1e-6f)) : 0.0f;
+        r = tm + (r - tm) * sat;
+        g = tm + (g - tm) * sat;
+        b = tm + (b - tm) * sat;
+    }
+    r = clamp01(r); g = clamp01(g); b = clamp01(b);
+}
+
+inline void yuv_to_rgb_unit(float y, float u, float v, int bit_depth, bool full_range,
+                            int colorspace, float& r, float& g, float& b) {
+    if (bit_depth == 10) {
+        if (!full_range) {
+            y = (y - 64.0f / 1023.0f) * (1023.0f / 876.0f);
+            u = (u - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+            v = (v - 512.0f / 1023.0f) * (1023.0f / 896.0f);
+        } else {
+            u -= 512.0f / 1023.0f; v -= 512.0f / 1023.0f;
+        }
+    } else if (bit_depth == 12) {
+        if (!full_range) {
+            y = (y - 256.0f / 4095.0f) * (4095.0f / 3504.0f);
+            u = (u - 2048.0f / 4095.0f) * (4095.0f / 3584.0f);
+            v = (v - 2048.0f / 4095.0f) * (4095.0f / 3584.0f);
+        } else {
+            u -= 2048.0f / 4095.0f; v -= 2048.0f / 4095.0f;
+        }
+    } else {
+        if (!full_range) {
+            y = (y - 16.0f / 255.0f) * (255.0f / 219.0f);
+            u = (u - 128.0f / 255.0f) * (255.0f / 224.0f);
+            v = (v - 128.0f / 255.0f) * (255.0f / 224.0f);
+        } else {
+            u -= 128.0f / 255.0f; v -= 128.0f / 255.0f;
+        }
+    }
+    if (colorspace == 2) {
+        r = y + 1.4746f * v;
+        g = y - 0.164553f * u - 0.571353f * v;
+        b = y + 1.8814f * u;
+    } else if (colorspace == 1) {
+        r = y + 1.5748f * v;
+        g = y - 0.187324f * u - 0.468124f * v;
+        b = y + 1.8556f * u;
+    } else {
+        r = y + 1.402f * v;
+        g = y - 0.344136f * u - 0.714136f * v;
+        b = y + 1.772f * u;
+    }
+}
+
+inline std::array<float, 4> catmull_rom_weights(float f) {
+    const float f2 = f * f, f3 = f2 * f;
+    return {
+        -0.5f * f + f2 - 0.5f * f3,
+        1.0f - 2.5f * f2 + 1.5f * f3,
+        0.5f * f + 2.0f * f2 - 1.5f * f3,
+        -0.5f * f2 + 0.5f * f3,
+    };
+}
+
+#ifdef TROFY_HAVE_FFMPEG
+inline std::string ff_err_str(const char* stage, int code) {
+    char avbuf[128]{};
+    av_strerror(code, avbuf, sizeof avbuf);
+    return std::string(stage) + ": " + avbuf;
+}
+
+inline int detect_colorspace(const AVFrame* f, int w, int h, const AVCodecParameters* stream = nullptr) {
+    const auto spc = f->colorspace != AVCOL_SPC_UNSPECIFIED ? f->colorspace
+                   : (stream ? stream->color_space : AVCOL_SPC_UNSPECIFIED);
+    const auto pri = f->color_primaries != AVCOL_PRI_UNSPECIFIED ? f->color_primaries
+                   : (stream ? stream->color_primaries : AVCOL_PRI_UNSPECIFIED);
+    if (spc == AVCOL_SPC_BT2020_NCL || spc == AVCOL_SPC_BT2020_CL || pri == AVCOL_PRI_BT2020) return 2;
+    if (spc == AVCOL_SPC_BT709) return 1;
+    if (spc == AVCOL_SPC_BT470BG || spc == AVCOL_SPC_SMPTE170M) return 0;
+    return (w >= 1280 || h >= 720) ? 1 : 0;
+}
+
+inline int detect_transfer(const AVFrame* f, const AVCodecParameters* stream = nullptr) {
+    const auto trc = f->color_trc != AVCOL_TRC_UNSPECIFIED ? f->color_trc
+                   : (stream ? stream->color_trc : AVCOL_TRC_UNSPECIFIED);
+    if (trc == AVCOL_TRC_SMPTE2084) return 1;
+    if (trc == AVCOL_TRC_ARIB_STD_B67) return 2;
+    return 0;
+}
+
+inline bool detect_full_range(const AVFrame* f, AVPixelFormat fmt, const AVCodecParameters* stream = nullptr) {
+    if (fmt == AV_PIX_FMT_YUVJ420P) return true;
+    const auto range = f->color_range != AVCOL_RANGE_UNSPECIFIED ? f->color_range
+                     : (stream ? stream->color_range : AVCOL_RANGE_UNSPECIFIED);
+    return range == AVCOL_RANGE_JPEG;
+}
+
+inline bool detect_chroma_left(const AVFrame* f, int colorspace, const AVCodecParameters* stream = nullptr) {
+    const auto loc = f->chroma_location != AVCHROMA_LOC_UNSPECIFIED ? f->chroma_location
+                   : (stream ? stream->chroma_location : AVCHROMA_LOC_UNSPECIFIED);
+    if (loc == AVCHROMA_LOC_CENTER) return false;
+    if (loc == AVCHROMA_LOC_LEFT) return true;
+    return colorspace >= 1;
+}
+
 // Apply container and frame visibility before conversion or upload. Plane
 // pitch still describes the coded storage owned by the decoder.
 inline bool crop_video(AVFrame* frame, const AVCodecParameters& stream) {
@@ -217,7 +377,8 @@ inline bool crop_video(AVFrame* frame, const AVCodecParameters& stream) {
 
 // Convert one decoded YUV frame (8/10/12-bit planar, NV12, P010LE, or any swscale format)
 // into a bounded ARGB OriginalImage with BT.2020 PQ/HLG-to-SDR tone-mapping.
-inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned max_w, unsigned max_h) {
+inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned max_w, unsigned max_h,
+                            const AVCodecParameters* stream = nullptr) {
     out = {};
     if (!frame || frame->width <= 0 || frame->height <= 0 || !frame->data[0]) return false;
     const int sw = frame->width, sh = frame->height;
@@ -254,14 +415,11 @@ inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned m
     const bool is_p010 = (sfmt == AV_PIX_FMT_P010LE);
     const bool is_10bit = (sfmt == AV_PIX_FMT_YUV420P10LE);
     const bool is_12bit = (sfmt == AV_PIX_FMT_YUV420P12LE);
-    const bool full = (sfmt == AV_PIX_FMT_YUVJ420P || src->color_range == AVCOL_RANGE_JPEG);
-    const int cs = detect_colorspace(src, sh);
-    const int trc = detect_transfer(src);
+    const int bit_depth = is_12bit ? 12 : ((is_10bit || is_p010) ? 10 : 8);
+    const bool full = detect_full_range(src, sfmt, stream);
+    const int cs = detect_colorspace(src, sw, sh, stream);
+    const int trc = detect_transfer(src, stream);
     const float max_val = (is_10bit || is_p010) ? 1023.0f : (is_12bit ? 4095.0f : 255.0f);
-    const float y_off = full ? 0.0f : ((is_10bit || is_p010) ? 64.0f / 1023.0f : (is_12bit ? 256.0f / 4095.0f : 16.0f / 255.0f));
-    const float y_scale = full ? 1.0f : ((is_10bit || is_p010) ? 1023.0f / 876.0f : (is_12bit ? 4095.0f / 3504.0f : 255.0f / 219.0f));
-    const float c_off = (is_10bit || is_p010) ? 512.0f / 1023.0f : (is_12bit ? 2048.0f / 4095.0f : 128.0f / 255.0f);
-    const float c_scale = full ? 1.0f : ((is_10bit || is_p010) ? 1023.0f / 896.0f : (is_12bit ? 4095.0f / 3584.0f : 255.0f / 224.0f));
 
     unsigned dw = static_cast<unsigned>(sw), dh = static_cast<unsigned>(sh);
     if (dw > max_w) { dh = std::max(1u, static_cast<unsigned>((uint64_t(dh) * max_w + dw / 2) / dw)); dw = max_w; }
@@ -309,43 +467,32 @@ inline bool avframe_to_argb(const AVFrame* frame, OriginalImage& out, unsigned m
         for (unsigned x = 0; x < dw; ++x) {
             const int sx = std::min(sw - 1, static_cast<int>((uint64_t(x) * sw) / dw));
             const int sx_uv = sx >> 1;
-            float Y = (sample_y(sx, sy) - y_off) * y_scale;
+            float Y = sample_y(sx, sy);
             float U = 0.0f, V = 0.0f;
             sample_uv(sx_uv, sy_uv, U, V);
-            U = (U - c_off) * c_scale;
-            V = (V - c_off) * c_scale;
             float r, g, b;
-            if (cs == 2) {
-                r = Y + 1.4746f * V;
-                g = Y - 0.164553f * U - 0.571353f * V;
-                b = Y + 1.8814f * U;
-            } else if (cs == 1) {
-                r = Y + 1.5748f * V;
-                g = Y - 0.187324f * U - 0.468124f * V;
-                b = Y + 1.8556f * U;
-            } else {
-                r = Y + 1.402f * V;
-                g = Y - 0.344136f * U - 0.714136f * V;
-                b = Y + 1.772f * U;
-            }
+            yuv_to_rgb_unit(Y, U, V, bit_depth, full, cs, r, g, b);
             if (trc == 1) {
-                // BT.2020 PQ -> linear nits -> Reinhard tone map (203 nits SDR ref) -> BT.709 -> sRGB.
                 r = pq_eotf(r) / 203.0f; g = pq_eotf(g) / 203.0f; b = pq_eotf(b) / 203.0f;
-                const float lum = std::max({r, g, b, 0.0001f});
-                const float tm = lum / (1.0f + lum) * 1.15f;
-                const float s = tm / lum;
-                r *= s; g *= s; b *= s;
-                float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
-                float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
-                float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
-                r = srgb_oetf(r7); g = srgb_oetf(g7); b = srgb_oetf(b7);
+                if (cs == 2) bt2020_to_bt709(r, g, b);
+                tone_map_hdr_filmic(r, g, b);
+                r = srgb_oetf(r); g = srgb_oetf(g); b = srgb_oetf(b);
             } else if (trc == 2) {
                 r = hlg_inv_oetf(r); g = hlg_inv_oetf(g); b = hlg_inv_oetf(b);
-                r = r / (1.0f + r * 0.6f); g = g / (1.0f + g * 0.6f); b = b / (1.0f + b * 0.6f);
-                float r7 = 1.6605f * r - 0.5876f * g - 0.0728f * b;
-                float g7 = -0.1246f * r + 1.1329f * g - 0.0083f * b;
-                float b7 = -0.0182f * r - 0.1006f * g + 1.1187f * b;
-                r = srgb_oetf(r7); g = srgb_oetf(g7); b = srgb_oetf(b7);
+                const float ys = std::max(cs == 2 ? (0.2627f * r + 0.6780f * g + 0.0593f * b)
+                                                  : (0.2126f * r + 0.7152f * g + 0.0722f * b), 1e-6f);
+                const float ootf = std::pow(ys, 0.2f) * (1000.0f / 203.0f);
+                r *= ootf; g *= ootf; b *= ootf;
+                if (cs == 2) bt2020_to_bt709(r, g, b);
+                tone_map_hdr_filmic(r, g, b);
+                r = srgb_oetf(r); g = srgb_oetf(g); b = srgb_oetf(b);
+            } else if (cs == 2) {
+                r = std::pow(std::max(clamp01(r), 1e-6f), 2.2f);
+                g = std::pow(std::max(clamp01(g), 1e-6f), 2.2f);
+                b = std::pow(std::max(clamp01(b), 1e-6f), 2.2f);
+                bt2020_to_bt709(r, g, b);
+                gamut_compress_negatives(r, g, b);
+                r = srgb_oetf(r); g = srgb_oetf(g); b = srgb_oetf(b);
             }
             dst[x] = 0xFF000000u | (clamp_u8(r) << 16) | (clamp_u8(g) << 8) | clamp_u8(b);
         }
@@ -409,7 +556,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                                 int sr = avcodec_send_packet(vctx, pkt);
                                 if (sr == 0 || sr == AVERROR(EAGAIN)) {
                                     if (avcodec_receive_frame(vctx, frame) == 0) {
-                                        ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h);
+                                        ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h, par);
                                         av_packet_unref(pkt);
                                         break;
                                     }
@@ -420,7 +567,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
                         if (!ok) {
                             (void)avcodec_send_packet(vctx, nullptr);
                             if (avcodec_receive_frame(vctx, frame) == 0) {
-                                ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h);
+                                ok = crop_video(frame,*par) && avframe_to_argb(frame, out, max_w, max_h, par);
                             }
                         }
                     }
@@ -460,9 +607,15 @@ class NativeVideoPlayer {
     std::atomic<int64_t> duration_ms_{0};
     std::atomic<int64_t> audio_played_samples_{0};
     std::atomic<int64_t> audio_base_pts_ms_{0};
+    std::atomic<AudioStage> audio_stage_{AudioStage::None};
     std::atomic<int> audio_error_{0};
     std::atomic<bool> submitted_{false};
     std::atomic<bool> audio_active_{false};
+
+    void set_audio_error(AudioStage stage, int code) {
+        audio_stage_.store(stage, std::memory_order_relaxed);
+        audio_error_.store(code, std::memory_order_release);
+    }
 
     mutable std::mutex mutex_;
     std::string error_;
@@ -488,23 +641,8 @@ class NativeVideoPlayer {
     std::size_t audio_count_ = 0;
 
 #ifndef TROFY_HOST_VIDEO_TEST
-    int audio_mod_ = -1;
     int audio_port_ = -1;
     bool owns_audio_ = false;
-    int (*audio_init_)() = nullptr;
-    int (*audio_open_)(int, int, int, unsigned, unsigned, unsigned) = nullptr;
-    int (*audio_volume_)(int,int,const int*) = nullptr;
-    int (*audio_output_)(int, const void*) = nullptr;
-    int (*audio_close_)(int) = nullptr;
-
-    template<class T>
-    static bool load_sym(int mod, const char* name, T& fn) {
-        void* addr = nullptr;
-        if (sceKernelDlsym(mod, name, &addr) || !addr) return false;
-        fn = reinterpret_cast<T>(addr);
-        return true;
-    }
-
     pthread_t audio_thread_{};
     bool audio_started_=false;
     std::atomic<bool> audio_empty_{true};
@@ -521,9 +659,9 @@ class NativeVideoPlayer {
                 continue;
             }
             if(generation!=p.audio_generation_ || p.closing_)continue;
-            const int rc=p.audio_output_(p.audio_port_,grain);
+            const int rc=sceAudioOutOutput(p.audio_port_,grain);
             if(rc<0){
-                p.audio_error_=rc;
+                p.set_audio_error(AudioStage::Out,rc);
                 p.audio_active_=false;
                 break;
             }
@@ -538,35 +676,38 @@ class NativeVideoPlayer {
     }
 
     bool init_audio() {
-        audio_mod_ = sceKernelLoadStartModule("/system/common/lib/libSceAudioOut.sprx", 0, nullptr, 0, nullptr, nullptr);
-        auto fail=[&](int code){
-            audio_error_=code;
+        auto fail=[&](AudioStage stage,int code){
+            set_audio_error(stage,code);
             release_audio();
             return false;
         };
-        if(audio_mod_<0)return fail(audio_mod_);
-        if (!load_sym(audio_mod_, "sceAudioOutInit", audio_init_) ||
-            !load_sym(audio_mod_, "sceAudioOutOpen", audio_open_) ||
-            !load_sym(audio_mod_, "sceAudioOutSetVolume", audio_volume_) ||
-            !load_sym(audio_mod_, "sceAudioOutOutput", audio_output_) ||
-            !load_sym(audio_mod_, "sceAudioOutClose", audio_close_))return fail(ENOSYS);
-
-        // The mixer also opens system user MAIN:0. Join it before acquiring the port.
+        // libSceAudioOut is directly linked alongside hui::ps5::AudioOut (UI SFX).
+        // Loading libSceAudioOut.sprx by path fails with 0x80020002 (ENOENT)
+        // in the sandboxed PS5 app environment.
+        // Stop the UI mixer first because it also owns system user MAIN:0.
         trofy_clip_audio(true);
         owns_audio_=true;
-        const int rc=audio_init_();
-        if(rc && static_cast<unsigned>(rc)!=0x8026000eu)return fail(rc);
-        constexpr unsigned s16_stereo=1;
-        audio_port_=audio_open_(0xff,0,0,kAudioGrainFrames,48000,s16_stereo);
-        if(audio_port_<0)return fail(audio_port_);
-        constexpr int unity=1<<15; // SCE_AUDIO_VOLUME_0DB
-        const int levels[8]={unity,unity};
-        const int volume=audio_volume_(audio_port_,3,levels);
-        if(volume<0)return fail(volume);
+        constexpr int kAlreadyInitialized=static_cast<int>(0x8026000eu);
+        const int rc=sceAudioOutInit();
+        if(rc && rc!=kAlreadyInitialized)return fail(AudioStage::Init,rc);
+        constexpr unsigned kS16Stereo=1;
+        constexpr int kBusy=static_cast<int>(0x80260002u);
+        constexpr int kPortFull=static_cast<int>(0x80260005u);
+        for(int attempt=0;attempt<10 && !closing_;++attempt){
+            audio_port_=sceAudioOutOpen(0xff,0,0,kAudioGrainFrames,48000,kS16Stereo);
+            if(audio_port_>=0)break;
+            if(audio_port_!=kBusy && audio_port_!=kPortFull)break;
+            sceKernelUsleep(10000);
+        }
+        if(audio_port_<0)return fail(AudioStage::Open,audio_port_);
+        constexpr int kUnity=1<<15; // SCE_AUDIO_VOLUME_0DB
+        const int levels[8]={kUnity,kUnity};
+        const int volume=sceAudioOutSetVolume(audio_port_,3,levels);
+        if(volume<0)return fail(AudioStage::Vol,volume);
         audio_empty_=true;
         audio_active_.store(true);
         const int thread_error=pthread_create(&audio_thread_,nullptr,play_pcm,this);
-        if(thread_error)return fail(thread_error);
+        if(thread_error)return fail(AudioStage::Thread,thread_error);
         audio_started_=true;
         return true;
     }
@@ -574,14 +715,13 @@ class NativeVideoPlayer {
     void release_audio() {
         audio_active_.store(false);
         if(audio_started_){pthread_join(audio_thread_,nullptr);audio_started_=false;}
-        if (audio_port_ >= 0 && audio_close_) { audio_close_(audio_port_); audio_port_ = -1; }
-        if (audio_mod_ >= 0) { sceKernelStopUnloadModule(audio_mod_, 0, nullptr, 0, nullptr, nullptr); audio_mod_ = -1; }
-        audio_init_ = nullptr;
-        audio_open_ = nullptr;
-        audio_volume_ = nullptr;
-        audio_output_ = nullptr;
-        audio_close_ = nullptr;
-        if (owns_audio_) { trofy_clip_audio(false); owns_audio_ = false; }
+        if(audio_port_>=0){
+            if(!audio_error_.load(std::memory_order_acquire))
+                (void)sceAudioOutOutput(audio_port_,nullptr); // drain queued grain
+            (void)sceAudioOutClose(audio_port_);
+            audio_port_=-1;
+        }
+        if(owns_audio_){trofy_clip_audio(false);owns_audio_=false;}
     }
 #else
     bool init_audio() { return false; }
@@ -605,7 +745,8 @@ class NativeVideoPlayer {
     void reset_diagnostics() {
         std::lock_guard<std::mutex> lock(mutex_);
         diag_ = {};
-        audio_error_=0;
+        audio_stage_.store(AudioStage::None, std::memory_order_relaxed);
+        audio_error_.store(0, std::memory_order_release);
         submitted_=false;
         fps_epoch_={}; presented_=0;
     }
@@ -691,10 +832,11 @@ class NativeVideoPlayer {
         dst.height = h;
         dst.stride_y = w;
         dst.stride_uv = cw;
-        dst.full_range = (fmt == AV_PIX_FMT_YUVJ420P || src->color_range == AVCOL_RANGE_JPEG);
-        dst.colorspace = detect_colorspace(src, h);
-        dst.transfer = detect_transfer(src);
+        dst.full_range = detect_full_range(src, fmt, &stream);
+        dst.colorspace = detect_colorspace(src, w, h, &stream);
+        dst.transfer = detect_transfer(src, &stream);
         dst.bt709 = (dst.colorspace == 1);
+        dst.chroma_left = detect_chroma_left(src, dst.colorspace, &stream);
 
         // Retain FFmpeg's reference-counted planes until the render thread has
         // uploaded them. A second 4K 10-bit copy would cost ~24 MiB per frame.
@@ -887,20 +1029,30 @@ class NativeVideoPlayer {
             const AVCodec* adec = avcodec_find_decoder(apar->codec_id);
             if(adec)actx=avcodec_alloc_context3(adec);
             if(actx)actx->pkt_timebase=fmt->streams[aidx]->time_base;
-            if (actx && avcodec_parameters_to_context(actx, apar) == 0 &&
-                avcodec_open2(actx, adec, nullptr) == 0) {
+            int arc = (!adec || !actx) ? AVERROR(EINVAL) : avcodec_parameters_to_context(actx, apar);
+            if (arc == 0) arc = avcodec_open2(actx, adec, nullptr);
+            if (arc != 0) {
+                set_audio_error(AudioStage::Codec, AVUNERROR(arc));
+            } else {
                 AVChannelLayout out_layout = AV_CHANNEL_LAYOUT_STEREO;
-                if (swr_alloc_set_opts2(&swr, &out_layout, AV_SAMPLE_FMT_S16, 48000,
-                                        &actx->ch_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr) == 0 &&
-                    swr_init(swr) == 0) {
+                int src_rc = swr_alloc_set_opts2(&swr, &out_layout, AV_SAMPLE_FMT_S16, 48000,
+                                                 &actx->ch_layout, actx->sample_fmt, actx->sample_rate, 0, nullptr);
+                if (src_rc == 0) src_rc = swr_init(swr);
+                if (src_rc != 0) {
+                    set_audio_error(AudioStage::Resample, AVUNERROR(src_rc));
+                } else {
                     // The console C++ allocator traps on OOM. Keep optional PCM
                     // buffers fallible, including when a large clip fills the heap.
                     audio_ring_.reset(static_cast<int16_t*>(std::malloc(kAudioRingSamples*sizeof(int16_t))));
+                    if (!audio_ring_) {
+                        set_audio_error(AudioStage::Ring, ENOMEM);
+                    } else {
 #ifdef TROFY_HOST_VIDEO_TEST
-                    has_audio = bool(audio_ring_); // verify PCM without a device
+                        has_audio = true; // verify PCM without a device
 #else
-                    has_audio = audio_ring_ && init_audio();
+                        has_audio = init_audio();
 #endif
+                    }
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         diag_.audio_codec = adec->name ? adec->name : "";
@@ -908,8 +1060,6 @@ class NativeVideoPlayer {
                 }
             }
         }
-
-        if(aidx>=0 && !has_audio && !audio_error_)audio_error_=audio_ring_?EINVAL:ENOMEM;
         const AVRational vtb = fmt->streams[vidx]->time_base;
         const AVRational atb = (aidx >= 0) ? fmt->streams[aidx]->time_base : AVRational{1, 1000};
         auto start_clock = std::chrono::steady_clock::now();
@@ -1022,6 +1172,7 @@ class NativeVideoPlayer {
                     const int need=av_samples_get_buffer_size(nullptr,2,out_samples,AV_SAMPLE_FMT_S16,1);
                     if(need>0)av_fast_malloc(&resample_buf,&resample_capacity,need);
                     if(need<=0||!resample_buf){
+                        set_audio_error(AudioStage::Resample, need<=0?EINVAL:ENOMEM);
                         has_audio=false;
                         release_audio();
                         return;
@@ -1059,7 +1210,12 @@ class NativeVideoPlayer {
                 if (actx) avcodec_flush_buffers(actx);
                 if (swr) {
                     swr_close(swr);
-                    if (swr_init(swr)<0) { has_audio=false; release_audio(); }
+                    const int src_rc = swr_init(swr);
+                    if (src_rc<0) {
+                        set_audio_error(AudioStage::Resample, AVUNERROR(src_rc));
+                        has_audio=false;
+                        release_audio();
+                    }
                 }
                 clear_queues();
                 eof = false;
@@ -1291,8 +1447,9 @@ public:
     VideoDiagnostics diagnostics() const {
         std::lock_guard<std::mutex> lock(mutex_);
         auto result=diag_;
-        if(const int error=audio_error_.load())result.audio_status="aud:err:"+std::to_string(error);
-        else if(submitted_)result.audio_status="aud:ok";
+        const int error = audio_error_.load(std::memory_order_acquire);
+        const auto stage = audio_stage_.load(std::memory_order_relaxed);
+        result.audio_status = format_audio_status(stage, error, submitted_.load(std::memory_order_relaxed));
         return result;
     }
 

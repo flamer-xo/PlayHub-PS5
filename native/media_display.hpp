@@ -45,17 +45,51 @@ float sampleAt(ivec2 xy,int offset,int pitch,int bits){
     uint mask=(1u<<bits)-1u;
     return float((word>>lane)&mask)/float(mask);
 }
-float planeAt(vec2 p,ivec2 extent,int offset,int pitch,int bits){
-    vec2 pos=clamp(p*vec2(extent)-.5,vec2(0.),vec2(extent-1));
+float planeAt(vec2 p,ivec2 extent,int offset,int pitch,int bits,vec2 shift){
+    vec2 pos=clamp(p*vec2(extent)+shift,vec2(0.),vec2(extent-1));
     ivec2 lo=ivec2(pos),hi=min(lo+1,extent-1);
     vec2 t=fract(pos);
     return mix(mix(sampleAt(lo,offset,pitch,bits),sampleAt(ivec2(hi.x,lo.y),offset,pitch,bits),t.x),
                mix(sampleAt(ivec2(lo.x,hi.y),offset,pitch,bits),sampleAt(hi,offset,pitch,bits),t.x),t.y);
 }
+vec4 catmullRomWeights(float f){
+    float f2=f*f, f3=f2*f;
+    return vec4(
+        -0.5*f + f2 - 0.5*f3,
+        1.0 - 2.5*f2 + 1.5*f3,
+        0.5*f + 2.0*f2 - 1.5*f3,
+        -0.5*f2 + 0.5*f3
+    );
+}
 uniform int mode, bitDepth, colorSpace, transfer;
 uniform float seconds, alpha;
 uniform vec2 fit, surface, hudBounds;
-uniform bool hud, fullRange, bt709;
+uniform bool hud, fullRange, bt709, chromaLeft;
+
+float lumaAt(vec2 p,ivec2 extent,int offset,int pitch,int bits){
+    vec2 outSize=surface*fit;
+    if(outSize.x<=float(extent.x)+0.5 && outSize.y<=float(extent.y)+0.5)
+        return planeAt(p,extent,offset,pitch,bits,vec2(-0.5));
+    vec2 pos=p*vec2(extent)-0.5;
+    ivec2 base=ivec2(floor(pos));
+    vec2 f=fract(pos);
+    vec4 wx=catmullRomWeights(f.x);
+    vec4 wy=catmullRomWeights(f.y);
+    float sum=0.0;
+    float lo=1.0, hi=0.0;
+    for(int j=-1;j<=2;j++){
+        int yy=clamp(base.y+j,0,extent.y-1);
+        float row=0.0;
+        for(int i=-1;i<=2;i++){
+            int xx=clamp(base.x+i,0,extent.x-1);
+            float s=sampleAt(ivec2(xx,yy),offset,pitch,bits);
+            if(i>=0&&i<=1&&j>=0&&j<=1){lo=min(lo,s);hi=max(hi,s);}
+            row+=s*wx[i+1];
+        }
+        sum+=row*wy[j+1];
+    }
+    return clamp(sum,lo,hi);
+}
 
 vec3 launch(vec3 base){
     vec2 d=(uv-0.5)*vec2(1.77778,1.);
@@ -116,6 +150,36 @@ vec3 bt2020ToBt709(vec3 c){
         -0.0182*c.r-0.1006*c.g+1.1187*c.b
     );
 }
+vec3 gamutCompressNegatives(vec3 c){
+    const vec3 lumaW=vec3(0.2126,0.7152,0.0722);
+    float luma=max(dot(c,lumaW),0.0);
+    float minC=min(min(c.r,c.g),c.b);
+    if(minC<0.0 && luma>minC)c=mix(vec3(luma),c,luma/(luma-minC));
+    return max(c,vec3(0.0));
+}
+vec3 toneMapFilmic(vec3 c){
+    const vec3 lumaW=vec3(0.2126,0.7152,0.0722);
+    c=gamutCompressNegatives(c);
+    // Monotonic soft-knee filmic rolloff calibrated for 203-nit SDR white and 4000-nit HDR peak.
+    float lum=max(dot(c,lumaW),1e-6);
+    float x=lum*0.70;
+    const float knee=0.45, peak=14.0;
+    float tm=x;
+    if(x>knee){
+        float t=x-knee;
+        const float k=1.0-knee;
+        const float p=peak-knee;
+        const float coeff=(p-k)/(k*p);
+        tm=min(knee+t/(1.0+t*coeff),1.0);
+    }
+    vec3 mapped=c*(tm/lum);
+    float maxC=max(max(mapped.r,mapped.g),mapped.b);
+    if(maxC>1.0){
+        float sat=tm<1.0 ? clamp((1.0-tm)/max(maxC-tm,1e-6),0.0,1.0) : 0.0;
+        mapped=mix(vec3(tm),mapped,sat);
+    }
+    return clamp(mapped,0.0,1.0);
+}
 void main(){
     if(mode==0){color=vec4(launch(texture(imagePlane,uv).bgr),alpha);return;}
     // Leave exact logical HUD safe bars (top 92px, bottom 116px on 1600x900) visible over media.
@@ -132,9 +196,10 @@ void main(){
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p).bgr,1.);return;}
     // mode==5: 3-plane YUV420P 8/10/12-bit GPU conversion + BT.601/709/2020 + PQ/HLG HDR tone-mapping.
-    float y=planeAt(p,visible,0,planes.x,bitDepth);
-    float u=planeAt(p,visible/2,planes.z,planes.y,bitDepth);
-    float v=planeAt(p,visible/2,planes.w,planes.y,bitDepth);
+    float y=lumaAt(p,visible,0,planes.x,bitDepth);
+    vec2 chromaShift=chromaLeft ? vec2(-0.25,-0.5) : vec2(-0.5,-0.5);
+    float u=planeAt(p,visible/2,planes.z,planes.y,bitDepth,chromaShift);
+    float v=planeAt(p,visible/2,planes.w,planes.y,bitDepth,chromaShift);
     if(bitDepth==10){
         if(!fullRange){y=(y-64./1023.)*(1023./876.);u=(u-512./1023.)*(1023./896.);v=(v-512./1023.)*(1023./896.);}
         else{u-=512./1023.;v-=512./1023.;}
@@ -154,20 +219,20 @@ void main(){
         rgb=vec3(y+1.402*v, y-0.344136*u-0.714136*v, y+1.772*u);
     }
     if(transfer==1){
-        // BT.2020 PQ (ST 2084) -> filmic SDR tone-map (203 nits ref) -> BT.709 -> sRGB.
+        // BT.2020 PQ (ST 2084) -> linear nits / 203 -> BT.709 gamut -> filmic SDR tone-map -> sRGB.
         vec3 lin=pqEotf(rgb)/203.;
-        float lum=max(max(lin.r,lin.g),max(lin.b,0.0001));
-        float tm=clamp((lum*(2.51*lum+.03))/(lum*(2.43*lum+.59)+.14),0.,1.);
-        lin*=tm/lum;
-        rgb=srgbOetf(colorSpace==2?bt2020ToBt709(lin):lin);
+        if(colorSpace==2)lin=bt2020ToBt709(lin);
+        rgb=srgbOetf(toneMapFilmic(lin));
     }else if(transfer==2){
-        // HLG (ARIB STD-B67) -> tone-map -> BT.709 -> sRGB.
+        // HLG (ARIB STD-B67, 1000-nit ref OOTF gamma 1.2) -> BT.709 gamut -> filmic SDR tone-map -> sRGB.
         vec3 lin=hlgInvOetf(rgb);
-        lin=lin/(1.+lin*0.6);
-        rgb=srgbOetf(bt2020ToBt709(lin));
+        float ys=max(dot(lin,colorSpace==2?vec3(0.2627,0.6780,0.0593):vec3(0.2126,0.7152,0.0722)),1e-6);
+        lin*=pow(ys,0.2)*(1000./203.);
+        if(colorSpace==2)lin=bt2020ToBt709(lin);
+        rgb=srgbOetf(toneMapFilmic(lin));
     }else if(colorSpace==2){
         vec3 lin=pow(max(clamp(rgb,0.,1.),vec3(1e-6)),vec3(2.2));
-        rgb=srgbOetf(bt2020ToBt709(lin));
+        rgb=srgbOetf(gamutCompressNegatives(bt2020ToBt709(lin)));
     }
     color=vec4(clamp(rgb,0.,1.),1.);
 })";
@@ -198,7 +263,7 @@ void main(){
     int width_ = 0, height_ = 0;
     unsigned mediaW_ = 0, mediaH_ = 0;
     int bitDepth_ = 8, colorSpace_ = 1, transfer_ = 0;
-    bool hud_ = true, fullRange_ = false, bt709_ = true;
+    bool hud_ = true, fullRange_ = false, bt709_ = true, chromaLeft_ = true;
     std::string activePhotoKey_;
     GLuint activePhotoTex_ = 0;
 
@@ -281,7 +346,7 @@ void main(){
     }
 
     struct Locations {
-        GLint mode,bitDepth,colorSpace,transfer,alpha,seconds,hud,hudBounds,fullRange,bt709,fit,visible,planes;
+        GLint mode,bitDepth,colorSpace,transfer,alpha,seconds,hud,hudBounds,fullRange,bt709,chromaLeft,fit,visible,planes;
     } locations_{};
 
     GLint uniform(const char* name) { return glGetUniformLocation(program_, name); }
@@ -308,6 +373,7 @@ void main(){
                     UiViewport::design_y(784)/UiViewport::height);
         glUniform1i(locations_.fullRange, fullRange_);
         glUniform1i(locations_.bt709, bt709_);
+        glUniform1i(locations_.chromaLeft, chromaLeft_);
         const float ratio = mediaH_ ? float(mediaW_) * height_ / (float(mediaH_) * width_) : 1.f;
         glUniform2f(locations_.fit, std::min(1.f, ratio), std::min(1.f, 1.f / ratio));
         if(mode==5)glBindBufferBase(GL_SHADER_STORAGE_BUFFER,0,buffers_[rotation_.slot]);
@@ -354,6 +420,7 @@ void main(){
         const auto start=now();
         fullRange_ = frame.full_range;
         bt709_ = frame.bt709;
+        chromaLeft_ = frame.chroma_left;
         bitDepth_ = frame.bit_depth;
         colorSpace_ = frame.colorspace;
         transfer_ = frame.transfer;
@@ -385,6 +452,7 @@ void main(){
         bitDepth_ = 8;
         colorSpace_ = 1;
         transfer_ = 0;
+        chromaLeft_ = true;
     }
 
     static std::string argument(JSContext* ctx, JSValueConst value) {
@@ -485,7 +553,7 @@ public:
         locations_={
             uniform("mode"),uniform("bitDepth"),uniform("colorSpace"),uniform("transfer"),
             uniform("alpha"),uniform("seconds"),uniform("hud"),uniform("hudBounds"),
-            uniform("fullRange"),uniform("bt709"),uniform("fit"),uniform("visible"),uniform("planes")
+            uniform("fullRange"),uniform("bt709"),uniform("chromaLeft"),uniform("fit"),uniform("visible"),uniform("planes")
         };
         glGenVertexArrays(1, &vao_);
         OriginalImage image;

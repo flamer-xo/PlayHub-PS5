@@ -56,24 +56,41 @@ std::map<int, MockConn> g_conns;
 } // namespace
 
 // Exercise the production AudioOut worker with a blocking, grain-paced device.
-static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false};
+static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false},saw_drain{false};
 static const auto render_thread=std::this_thread::get_id();
 void trofy_clip_audio(bool active){ assert(audio_owned.exchange(active)!=active); }
-static int audio_init(){return 0;}
-static std::atomic<int> nonzero_grains{0},open_error{0};
+static std::atomic<int> nonzero_grains{0},init_error{0},open_error{0},open_busy_retries{0},open_calls{0},vol_error{0},out_error{0};
 static bool volume_set=false;
-static int audio_open(int user,int type,int index,unsigned grain,unsigned rate,unsigned format){
+extern "C" {
+int sceAudioOutInit(void){
+    assert(audio_owned);
+    return init_error.load();
+}
+int sceAudioOutOpen(int user,int type,int index,unsigned grain,unsigned rate,unsigned format){
     assert(audio_owned && user==255 && !type && !index && format==1 && grain==1024 && rate==48000);
     volume_set=false;
+    saw_drain=false;
+    ++open_calls;
+    if(int left=open_busy_retries.load(); left>0){
+        open_busy_retries=left-1;
+        return static_cast<int>(left%2?0x80260002u:0x80260005u);
+    }
     return open_error ? open_error.load() : 0; // handle zero is valid
 }
-static int audio_volume(int port,int mask,const int* levels){
+int sceAudioOutSetVolume(int port,int mask,const int* levels){
     assert(!port && mask==3 && levels[0]==32768 && levels[1]==32768);
+    if(vol_error)return vol_error.load();
     volume_set=true;
     return 0;
 }
-static int audio_output(int port,const void* data){
-    assert(!port && volume_set && data && std::this_thread::get_id()!=render_thread);
+int sceAudioOutOutput(int port,const void* data){
+    assert(!port && volume_set);
+    if(!data){
+        saw_drain=true;
+        return 0;
+    }
+    assert(std::this_thread::get_id()!=render_thread);
+    if(out_error)return out_error.load();
     auto pcm=static_cast<const int16_t*>(data);
     if(std::any_of(pcm,pcm+2048,[](int16_t v){return v!=0;}))++nonzero_grains;
     in_output=true;
@@ -92,19 +109,7 @@ static int audio_output(int port,const void* data){
     in_output=false;
     return 0;
 }
-static int audio_close(int){assert(!in_output);return 0;}
-extern "C" {
-int sceKernelLoadStartModule(const char*,std::size_t,const void*,unsigned,const void*,int*){return 1;}
-int sceKernelStopUnloadModule(int,std::size_t,const void*,unsigned,const void*,int*){return 0;}
-int sceKernelDlsym(int,const char* name,void** fn){
-    if(!std::strcmp(name,"sceAudioOutInit"))*fn=reinterpret_cast<void*>(audio_init);
-    else if(!std::strcmp(name,"sceAudioOutOpen"))*fn=reinterpret_cast<void*>(audio_open);
-    else if(!std::strcmp(name,"sceAudioOutSetVolume"))*fn=reinterpret_cast<void*>(audio_volume);
-    else if(!std::strcmp(name,"sceAudioOutOutput"))*fn=reinterpret_cast<void*>(audio_output);
-    else if(!std::strcmp(name,"sceAudioOutClose"))*fn=reinterpret_cast<void*>(audio_close);
-    else return -1;
-    return 0;
-}
+int sceAudioOutClose(int){assert(!in_output);return 0;}
 extern const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
 extern const unsigned long trofy_reader_elf_size = 64;
 
@@ -557,13 +562,41 @@ int main(int argc, char** argv) {
     }
 
     {
+        auto expect_audio_err=[&](const char* expected){
+            trofy::NativeVideoPlayer player;
+            assert(player.open(1,argv[4]));
+            for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
+            const auto status=player.diagnostics().audio_status;
+            assert(status==expected && !audio_owned);
+            player.shutdown();
+            assert(!audio_owned);
+        };
+        init_error=static_cast<int>(0x80260001u);
+        expect_audio_err("aud:err:init:0x80260001");
+        init_error=0;
+
+        open_error=static_cast<int>(0x80020002u);
+        expect_audio_err("aud:err:open:0x80020002");
+        open_error=0;
+
+        vol_error=static_cast<int>(0x80260009u);
+        expect_audio_err("aud:err:vol:0x80260009");
+        vol_error=0;
+
+        out_error=static_cast<int>(0x80260003u);
+        expect_audio_err("aud:err:out:0x80260003");
+        out_error=0;
+
+        // Transient PORT_FULL / BUSY collisions during UI mixer handoff must retry and succeed.
+        open_calls=0;
+        open_busy_retries=2;
         trofy::NativeVideoPlayer player;
-        open_error=-71;
         assert(player.open(1,argv[4]));
         for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
-        assert(player.diagnostics().audio_status=="aud:err:-71" && !audio_owned);
+        assert(player.diagnostics().audio_status=="aud:ok" && open_calls==3);
         player.shutdown();
-        open_error=0;
+        assert(saw_drain && !audio_owned);
+        std::puts("PASS: stage-tagged AudioOut errors, busy/port-full retry, drain, and UI handoff");
     }
     // Block AudioOut while the decoder fills all three slots. Neither
     // presentation nor seek invalidation may wait on the device write.
