@@ -209,7 +209,13 @@ JSValue startup(JSContext* ctx, JSValueConst, int, JSValueConst*) {
     return result;
 }
 JSValue poll_startup(JSContext* ctx,JSValueConst,int,JSValueConst*) {
-    if(!trofy::collection_ready())return JS_NULL;
+    const bool ready=trofy::collection_ready();
+#ifdef TROFY_LOCAL_READER
+    auto disk=trofy::take_disk_snapshot(static_cast<unsigned>(startup_user));
+    if(!ready&&disk.empty())return JS_NULL;
+#else
+    if(!ready)return JS_NULL;
+#endif
     int current=-1;
     if(sceUserServiceGetForegroundUser(&current)!=0||current!=startup_user){
         trofy::cancel_collection();
@@ -217,6 +223,15 @@ JSValue poll_startup(JSContext* ctx,JSValueConst,int,JSValueConst*) {
         constexpr char message[]="{\"mode\":\"unavailable\",\"games\":[],\"trophies\":[],\"memories\":[],\"diagnostics\":[\"PROFILE:CHANGED\"]}";
         return JS_ParseJSON(ctx,message,sizeof(message)-1,"trofy.diagnostic");
     }
+#ifdef TROFY_LOCAL_READER
+    if(!ready){
+        auto bytes=trofy::public_catalog(disk);
+        auto snapshot=JS_ParseJSON(ctx,bytes.data(),bytes.size(),"trofy.disk");
+        if(!JS_IsException(snapshot)&&JS_IsObject(snapshot))
+            JS_SetPropertyStr(ctx,snapshot,"refreshPending",JS_TRUE);
+        return snapshot;
+    }
+#endif
     auto result=trofy::public_catalog(trofy::take_collection());
     if(!trofy::store_ready())trofy::store_startup_failed();
     if(result.empty())return JS_NewObject(ctx);

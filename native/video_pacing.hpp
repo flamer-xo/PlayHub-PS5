@@ -46,9 +46,7 @@ struct PlaneRotation {
     bool advance(int w,int h,int bits,int64_t timestamp) {
         if(!matches(w,h,bits))*this={w,h,bits};
         if(pts==timestamp)return false;
-        // Cap the *additional* GPU store at 9 MiB. UHD uses the
-        // original single store (a second 10-bit frame costs 24 MiB).
-        if(pts>=0 && int64_t(w)*h*3*(bits>8?2:1)/2<=9*1024*1024)slot^=1;
+        if(pts>=0)slot=(slot+1)%(int64_t(w)*h<=1920*1080 ? 3 : 2);
         pts=timestamp;
         return true;
     }

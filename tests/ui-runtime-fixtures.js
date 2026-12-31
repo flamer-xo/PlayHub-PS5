@@ -89,6 +89,11 @@ globalThis.__trofyArtwork = { retain(kind) {
   if (__case === "hero-cache" && kind === "background") { __qa.heroRetains++; return { token: 1, source: "pc-hero", pending: false }; }
   return null;
 }, release() {}, poll() { return []; } };
+if(__case==="gallery-filtered"){
+ __qa.warm=new Set();
+ __trofyArtwork.prefetch=(kind,id)=>{if(kind==="mediaThumb")__qa.warm.add(id);};
+ __trofyArtwork.cancelPrefetch=kind=>{if(kind==="mediaThumb")__qa.warm.clear();};
+}
 if(__case==="memory-diagnostics"){
  globalThis.__trofyArtwork.limitMiB=128;
  globalThis.__trofyArtwork.memory=()=>({heapCapacity:256*1048576,heapUsed:180*1048576,heapPeak:210*1048576,allocationFailures:0,pixelUsed:99*1048576,pixelPeak:111*1048576,pixelLimit:128*1048576});
@@ -149,7 +154,7 @@ globalThis.__trofyCollection = {
       due=Date.now();
       return true;
     }
-    if (kind !== "media" || (cursor&&__case!=="gallery-large"&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
+    if (kind !== "media" || (cursor&&__case!=="gallery-filtered"&&__case!=="gallery-large"&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
     __qa.requests++;
     pendingMeta={kind,game,cursor};
     pending = { ...data, memories: [
@@ -166,6 +171,15 @@ globalThis.__trofyCollection = {
     if(__case==="gallery"){
       pending.memories=Array.from({length:cursor?2:12},(_,i)=>({id:game+"-"+(cursor?"next-"+i:i===0?"one":i===1?"two":i),gameId:game,title:i===1?"Local clip":"Local photo",date:"2026-10-16T09:00:00Z",kind:i===1?"video":"image"}));
       pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"next";
+    }
+    if(__case==="gallery-filtered"){
+      const start=Number(cursor||0),end=Math.min(276,start+16);
+      pending.memories=Array.from({length:end-start},(_,i)=>{
+        const n=start+i;
+        return {id:game+"-"+n,gameId:game,title:"Capture",date:"2026-10-16T09:00:00Z",kind:n>=8&&n<47?"video":"image"};
+      });
+      Object.assign(pending,{mediaTotal:276,mediaPhotos:237,mediaVideos:39,mediaCountsComplete:true,mediaMore:end<276,mediaCursor:end<276?String(end):""});
+      __qa.loaded=end;
     }
     if(__case==="gallery-large"){
       const start=Number(cursor||0),end=Math.min(53,start+18);

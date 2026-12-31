@@ -63,6 +63,7 @@ struct ClipTimeline {
     }
 };
 constexpr int visible_height(int w, int h, bool vp9) {
+    if(w==3840 && h==2176)return 2160;
     return vp9 && w==1920 && h==1088 ? 1080 : h;
 }
 
@@ -85,6 +86,30 @@ struct YuvFrame {
     int64_t pts_ms = 0;
     bool full_range = false;
     bool bt709 = true;
+};
+
+// Each row starts on a uint boundary. The shader uses the same word pitch.
+// Copy directly into mapped GPU storage, excluding decoder stride and bottom padding.
+struct VideoLayout {
+    int bytes, yPitch, uvPitch, uOffset, vOffset, size;
+    explicit VideoLayout(const YuvFrame& f)
+        : bytes(f.bit_depth>8?2:1), yPitch((f.width*bytes+3)/4),
+          uvPitch((f.width/2*bytes+3)/4), uOffset(yPitch*f.height),
+          vOffset(uOffset+uvPitch*(f.height/2)), size(4*(vOffset+uvPitch*(f.height/2))) {}
+    void write(void* mapping,const YuvFrame& f) const {
+        auto copy=[&](int offset,int pitch,auto data,int stride,int w,int h){
+            auto* dst=static_cast<unsigned char*>(mapping)+4*offset;
+            if(stride==w && pitch*4==w*bytes){
+                std::memcpy(dst,data.data(),size_t(h)*pitch*4);
+                return;
+            }
+            for(int row=0;row<h;++row)
+                std::memcpy(dst+row*pitch*4,data.data()+row*stride*bytes,w*bytes);
+        };
+        copy(0,yPitch,f.y,f.stride_y,f.width,f.height);
+        copy(uOffset,uvPitch,f.u,f.stride_uv,f.width/2,f.height/2);
+        copy(vOffset,uvPitch,f.v,f.stride_uv,f.width/2,f.height/2);
+    }
 };
 
 inline const unsigned char* pack_plane(std::vector<unsigned char>& scratch,
@@ -111,6 +136,7 @@ struct VideoProgress {
 };
 
 struct VideoDiagnostics {
+    std::string audio_status="aud:none";
     StageAverage decode;
     int actual_fps=0, target_fps=0;
     int64_t sync_ms=0;
@@ -434,6 +460,8 @@ class NativeVideoPlayer {
     std::atomic<int64_t> duration_ms_{0};
     std::atomic<int64_t> audio_played_samples_{0};
     std::atomic<int64_t> audio_base_pts_ms_{0};
+    std::atomic<int> audio_error_{0};
+    std::atomic<bool> submitted_{false};
     std::atomic<bool> audio_active_{false};
 
     mutable std::mutex mutex_;
@@ -465,6 +493,7 @@ class NativeVideoPlayer {
     bool owns_audio_ = false;
     int (*audio_init_)() = nullptr;
     int (*audio_open_)(int, int, int, unsigned, unsigned, unsigned) = nullptr;
+    int (*audio_volume_)(int,int,const int*) = nullptr;
     int (*audio_output_)(int, const void*) = nullptr;
     int (*audio_close_)(int) = nullptr;
 
@@ -491,12 +520,16 @@ class NativeVideoPlayer {
                 sceKernelUsleep(1000);
                 continue;
             }
-            if(p.audio_output_(p.audio_port_,grain)<0){
+            if(generation!=p.audio_generation_ || p.closing_)continue;
+            const int rc=p.audio_output_(p.audio_port_,grain);
+            if(rc<0){
+                p.audio_error_=rc;
                 p.audio_active_=false;
                 break;
             }
             std::lock_guard lock(p.mutex_);
             if(generation!=p.audio_generation_)continue;
+            p.submitted_=true;
             const auto samples=(p.audio_played_samples_+=kAudioGrainFrames);
             p.audio_tick_=std::chrono::steady_clock::now();
             p.position_ms_=p.audio_base_pts_ms_.load()+samples*1000/48000;
@@ -506,30 +539,35 @@ class NativeVideoPlayer {
 
     bool init_audio() {
         audio_mod_ = sceKernelLoadStartModule("/system/common/lib/libSceAudioOut.sprx", 0, nullptr, 0, nullptr, nullptr);
-        if (audio_mod_ < 0) return false;
+        auto fail=[&](int code){
+            audio_error_=code;
+            release_audio();
+            return false;
+        };
+        if(audio_mod_<0)return fail(audio_mod_);
         if (!load_sym(audio_mod_, "sceAudioOutInit", audio_init_) ||
             !load_sym(audio_mod_, "sceAudioOutOpen", audio_open_) ||
+            !load_sym(audio_mod_, "sceAudioOutSetVolume", audio_volume_) ||
             !load_sym(audio_mod_, "sceAudioOutOutput", audio_output_) ||
-            !load_sym(audio_mod_, "sceAudioOutClose", audio_close_)) {
-            release_audio();
-            return false;
-        }
-        const int rc = audio_init_();
-        if (rc && static_cast<unsigned>(rc) != 0x8026000eu) {
-            release_audio();
-            return false;
-        }
-        audio_port_ = audio_open_(0xff, 0, 0, kAudioGrainFrames, 48000, 1);
-        if (audio_port_ < 0) {
-            release_audio();
-            return false;
-        }
+            !load_sym(audio_mod_, "sceAudioOutClose", audio_close_))return fail(ENOSYS);
+
+        // The mixer also opens system user MAIN:0. Join it before acquiring the port.
         trofy_clip_audio(true);
-        owns_audio_ = true;
+        owns_audio_=true;
+        const int rc=audio_init_();
+        if(rc && static_cast<unsigned>(rc)!=0x8026000eu)return fail(rc);
+        constexpr unsigned s16_stereo=1;
+        audio_port_=audio_open_(0xff,0,0,kAudioGrainFrames,48000,s16_stereo);
+        if(audio_port_<0)return fail(audio_port_);
+        constexpr int unity=1<<15; // SCE_AUDIO_VOLUME_0DB
+        const int levels[8]={unity,unity};
+        const int volume=audio_volume_(audio_port_,3,levels);
+        if(volume<0)return fail(volume);
         audio_empty_=true;
         audio_active_.store(true);
-        audio_started_=pthread_create(&audio_thread_,nullptr,play_pcm,this)==0;
-        if(!audio_started_){release_audio();return false;}
+        const int thread_error=pthread_create(&audio_thread_,nullptr,play_pcm,this);
+        if(thread_error)return fail(thread_error);
+        audio_started_=true;
         return true;
     }
 
@@ -540,6 +578,7 @@ class NativeVideoPlayer {
         if (audio_mod_ >= 0) { sceKernelStopUnloadModule(audio_mod_, 0, nullptr, 0, nullptr, nullptr); audio_mod_ = -1; }
         audio_init_ = nullptr;
         audio_open_ = nullptr;
+        audio_volume_ = nullptr;
         audio_output_ = nullptr;
         audio_close_ = nullptr;
         if (owns_audio_) { trofy_clip_audio(false); owns_audio_ = false; }
@@ -566,6 +605,8 @@ class NativeVideoPlayer {
     void reset_diagnostics() {
         std::lock_guard<std::mutex> lock(mutex_);
         diag_ = {};
+        audio_error_=0;
+        submitted_=false;
         fps_epoch_={}; presented_=0;
     }
 
@@ -604,7 +645,10 @@ class NativeVideoPlayer {
         generation=audio_generation_;
         // Frame threading buffers several packets before the first
         // picture. Do not spend that startup/seek latency on the audio clock.
-        if(seeking_ || !video_ready_)return false;
+        if(seeking_)return false;
+        // Bound the initial picture wait to 128 ms of buffered PCM. A delayed
+        // first frame must never indefinitely suppress already decoded audio.
+        if(!video_ready_ && audio_count_<6*need)return false;
         if (audio_count_ < need) {
             audio_empty_=true;
             return false;
@@ -819,7 +863,8 @@ class NativeVideoPlayer {
             return;
         }
         // PS5 8-core Zen 2: multi-threaded frame + slice decode.
-        vctx->thread_count = 6;
+        // Limit simultaneous UHD references without reducing the visible raster.
+        vctx->thread_count = int64_t(vpar->width)*vpar->height>1920*1088 ? 2 : 6;
         vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         rc = avcodec_open2(vctx, vdec, nullptr);
         if (rc < 0) {
@@ -864,6 +909,7 @@ class NativeVideoPlayer {
             }
         }
 
+        if(aidx>=0 && !has_audio && !audio_error_)audio_error_=audio_ring_?EINVAL:ENOMEM;
         const AVRational vtb = fmt->streams[vidx]->time_base;
         const AVRational atb = (aidx >= 0) ? fmt->streams[aidx]->time_base : AVRational{1, 1000};
         auto start_clock = std::chrono::steady_clock::now();
@@ -1244,7 +1290,10 @@ public:
 
     VideoDiagnostics diagnostics() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return diag_;
+        auto result=diag_;
+        if(const int error=audio_error_.load())result.audio_status="aud:err:"+std::to_string(error);
+        else if(submitted_)result.audio_status="aud:ok";
+        return result;
     }
 
     void shutdown() {

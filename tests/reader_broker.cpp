@@ -10,7 +10,7 @@
 #include <string>
 #include <thread>
 #include <chrono>
-namespace {int mode=0,closed=0,destroyed=0,terminated=0,error=EAGAIN;std::string reply;size_t offset=0;std::atomic<bool>* cancel=nullptr;trofy::ReaderFrame art_request{};}
+namespace {int shutdowns=0;int refused=0,reuse=0,nonblock=0;int mode=0,closed=0,destroyed=0,terminated=0,error=EAGAIN;std::string reply;size_t offset=0;std::atomic<bool>* cancel=nullptr;trofy::ReaderFrame art_request{};}
 extern "C" {
 extern const unsigned char trofy_reader_elf[64]={0x7f,'E','L','F'};
 extern const unsigned long trofy_reader_elf_size=64;
@@ -18,12 +18,18 @@ int sceNetInit(){return 0;}int sceNetTerm(){terminated++;return 0;}
 int sceNetPoolCreate(const char*,int size,int){assert(size==65536);return 1;}
 int sceNetPoolDestroy(int){destroyed++;return 0;}
 int sceNetSocket(const char*,int family,int type,int protocol){assert(family==2&&type==1&&protocol==6);return 2;}
+int sceNetShutdown(int fd,int how){assert(fd==2&&how==2);++shutdowns;return 0;}
 int sceNetSocketClose(int){closed++;return 0;}
-int sceNetSetsockopt(int,int,int,const void*,unsigned){return 0;}
+int sceNetSetsockopt(int,int,int option,const void*,unsigned){
+    if(option==4)++reuse;
+    if(option==0x1200)++nonblock;
+    return 0;
+}
 int* sceNetErrnoLoc(){return &error;}
 int sceNetConnect(int,const void* address,unsigned size){
     const auto p=static_cast<const unsigned char*>(address);
     assert(size==16&&p[0]==16&&p[1]==2&&p[2]==0x23&&p[3]==0x3d&&p[4]==127&&p[5]==0&&p[6]==0&&p[7]==1);
+    if(refused>0){--refused;error=61;return -1;}
     if(mode==1){error=ECONNREFUSED;return -1;}
     error=EAGAIN;return 0;
 }
@@ -90,16 +96,27 @@ int main(){
     std::atomic<bool> invalid_budget_cancel{false};
     auto invalid_budget=trofy::read_original_batch(1,invalid_budget_cancel,1000,{{"cover","PPSA00001"}},192*1024*1024);
     assert(invalid_budget.size()==1&&!invalid_budget[0].error.empty()&&closed==0);
+    {
+        std::atomic<bool> stop=false;
+        refused=2;
+        const auto start=std::chrono::steady_clock::now();
+        auto result=trofy::read_through_loader(1,stop,3500);
+        const auto elapsed=std::chrono::steady_clock::now()-start;
+        assert(elapsed>=std::chrono::seconds(1)&&elapsed<std::chrono::seconds(4));
+        assert(closed==3&&result.find("LOADER:")==result.npos);
+    }
     for(mode=0;mode<8;mode++){
+        const int prior=closed;
         std::atomic<bool> stop{false};cancel=&stop;offset=0;reply.clear();
         auto result=trofy::read_through_loader(1,stop,1000);
         if(mode==0||mode==6)assert(result.find("LOADER:")==std::string::npos);
+        if(mode==1||mode==4)assert(closed-prior==4);
         if(mode==1)assert(result.find("LOADER:CONNECT")!=std::string::npos);
         if(mode==2||mode==3)assert(result.find("LOADER:INVALID_FRAME")!=std::string::npos);
         if(mode==4)assert(result.find("LOADER:SHORT_RESULT")!=std::string::npos);
         if(mode==5)assert(result.find("LOADER:NOT_READY")!=std::string::npos);
         if(mode==7)assert(result.find("LOADER:UNSUPPORTED_PROTOCOL:RX_4E4F5045")!=std::string::npos);
-        assert(closed==mode+1&&destroyed==mode+1&&terminated==mode+1);
+        assert(closed==destroyed&&closed==terminated&&closed==reuse&&closed==nonblock);
     }
     for(mode=8;mode<14;mode++){
         std::atomic<bool> stop{false};cancel=&stop;offset=0;reply.clear();
@@ -108,9 +125,19 @@ int main(){
         if(mode==8){assert(result[0].error.empty()&&result[0].image.width==2&&result[0].image.height==3);
             assert(result[0].image.argb==std::vector<unsigned>(6,0xff123456));}
         else assert(result[0].image.argb.empty()&&!result[0].error.empty());
-        assert(closed==mode+1&&destroyed==mode+1&&terminated==mode+1);
+        assert(closed==destroyed&&closed==terminated&&closed==reuse&&closed==nonblock);
     }
     mode=14;std::atomic<bool> stop{false};
+    {
+        trofy::ReaderSocket socket;
+        std::unique_lock<std::mutex> gate;
+        std::string stage;
+        assert(socket.start(stop,trofy::ReaderClock::now()+std::chrono::seconds(1),gate,stage));
+        trofy::interrupt_reader_sessions();
+        assert(shutdowns==1);
+    }
+    trofy::interrupt_reader_sessions();
+    assert(shutdowns==1&&closed==destroyed&&closed==terminated);
     auto saved=trofy::read_through_loader(1,stop,1000,{"","preferences","{\"theme\":\"night\"}"});
     assert(saved=="{\"stored\":true}");
     auto invalid=trofy::read_through_loader(1,stop,1000,{"","preferences",std::string(4097,'x')});
@@ -118,6 +145,8 @@ int main(){
     mode=15;
     auto cached=trofy::read_through_loader(1,stop,1000,{"","startup",""});
     assert(cached.find("PPSA00001")!=cached.npos); // Peer closed after sending only the disk snapshot.
+    assert(trofy::take_disk_snapshot(2).empty());
+    assert(trofy::take_disk_snapshot(1)==cached && trofy::take_disk_snapshot(1).empty());
     mode=16;
     const int before=closed;
     auto failed=trofy::read_through_loader(1,stop,1000);

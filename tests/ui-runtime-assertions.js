@@ -282,6 +282,20 @@ if(__case==='gallery'){
  __ps5ReactDispatch('back');frames();check(JSON.parse(__ps5ReactInspect()).some(n=>n.focusKey==='gallery-album-PPSA00001'&&n.focused),'circle from grid returns to albums');
  check(__qa.errors.length===0,'album gallery and cursor navigation have no errors');
 }
+if(__case==="gallery-filtered"){
+ const frames=(n=12)=>{while(n--){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const key=a=>{__ps5ReactDispatch(a);frames();};
+ const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith("memory-"));
+ __ps5ReactFocus("nav-gallery");key("confirm");frames(20);
+ __ps5ReactFocus("gallery-album-PPSA00001");key("right");key("up");key("right");key("confirm");frames(30);
+ check(textExists("Todos 276")&&textExists("Fotos 237")&&textExists("Vídeos 39"),"sticky mixed counts");
+ check(__qa.loaded===64&&tiles().length===9,"eight photos followed by a video-only page fill viewport and two rows");
+ key("down");key("down");key("down");key("down");
+ check(tiles().some(n=>n.focused&&n.focusKey==="memory-PPSA00001-48"),"advance beyond partial photo row");
+ check(__qa.warm.size>0,"lookahead queued");
+ key("back");key("down");
+ check(![...__qa.warm].some(id=>id.startsWith("PPSA00001-")),"game switch cancels stale thumbnails");
+}
 if(__case==="gallery-large"){
  const frames=(n=8)=>{while(n--){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  const key=a=>{__ps5ReactDispatch(a);frames();};

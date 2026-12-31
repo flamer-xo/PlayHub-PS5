@@ -12,10 +12,12 @@
 #include <charconv>
 #include <mutex>
 #include <thread>
+#include <set>
 extern "C" {
 int sceNetInit(void);int sceNetTerm(void);
 int sceNetPoolCreate(const char*,int,int);int sceNetPoolDestroy(int);
 int sceNetSocket(const char*,int,int,int);int sceNetSocketClose(int);
+int sceNetShutdown(int,int);
 int sceNetConnect(int,const void*,std::uint32_t);
 int sceNetSend(int,const void*,std::size_t,int);int sceNetRecv(int,void*,std::size_t,int);
 int sceNetSetsockopt(int,int,int,const void*,std::uint32_t);
@@ -32,20 +34,34 @@ std::mutex broker_mutex;
 std::mutex network_mutex,web_mutex;
 unsigned clients=0,web_profile=0;
 bool owns_network=false;
+std::set<int> active_sockets;
 ReaderSocket web;
 constexpr int no_signal=0x20000; // FreeBSD MSG_NOSIGNAL
 int net_error(){
     auto e=static_cast<unsigned>(*sceNetErrnoLoc());
     return static_cast<int>((e&0xffffff00u)==0x80410100u?e&255:e);
 }
-bool transient(int e){return e==54||e==ECONNRESET||e==EPIPE||e==35||e==EAGAIN;}
+bool would_block(int e){return e==35||e==EAGAIN||e==EWOULDBLOCK;}
+bool transient(int e){
+    return would_block(e)||e==54||e==ECONNRESET||e==EPIPE||e==61||e==ECONNREFUSED||
+           e==60||e==ETIMEDOUT||e==ECONNABORTED;
+}
 struct Address {std::uint8_t length,family;std::uint16_t port;std::uint32_t ip;std::uint16_t vport;std::uint8_t zero[6];};
 std::string failure(const char* code){return std::string("{\"mode\":\"unavailable\",\"games\":[],\"trophies\":[],\"memories\":[],\"diagnostics\":[\"")+code+"\"]}";}
 }
+// Signal EOF to helpers on system focus loss. Owners retain their descriptors
+// until their transfers unwind, preventing a close/reuse race on the render thread.
+void interrupt_reader_sessions(){
+    std::lock_guard lock(network_mutex);
+    for(int socket:active_sockets)(void)sceNetShutdown(socket,2);
+}
 void ReaderSocket::close(){
-    if(fd>=0){sceNetSocketClose(fd);fd=-1;}
+    std::lock_guard lock(network_mutex);
+    if(fd>=0){
+        active_sockets.erase(fd);
+        sceNetSocketClose(fd);fd=-1;
+    }
     if(pool>=0){
-        std::lock_guard<std::mutex> lock(network_mutex);
         sceNetPoolDestroy(pool);pool=-1;
         if(!--clients&&owns_network)sceNetTerm();
     }
@@ -58,7 +74,11 @@ bool ReaderSocket::transfer(void* data,std::size_t size,bool sending,const std::
         int n=sending?sceNetSend(fd,p,chunk,no_signal):sceNetRecv(fd,p,chunk,0);
         if(n<0){
             error=net_error();
-            if(error==EINTR||(!sending&&(error==EAGAIN||error==35||error==ETIMEDOUT||error==60)))continue;
+            if(error==EINTR)continue;
+            if(would_block(error)||error==ETIMEDOUT||error==60){
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
             return false;
         }
         if(!n||static_cast<std::size_t>(n)>chunk){error=n?EIO:ECONNRESET;return false;}
@@ -67,7 +87,9 @@ bool ReaderSocket::transfer(void* data,std::size_t size,bool sending,const std::
     error=0;return true;
 }
 bool ReaderSocket::start(const std::atomic<bool>& cancel,Clock::time_point until,
-                         std::unique_lock<std::mutex>& gate,std::string& stage){
+                         std::unique_lock<std::mutex>& gate,std::string& stage,unsigned* total_attempts){
+    unsigned local_attempts=0;
+    auto& attempts=total_attempts?*total_attempts:local_attempts;
     error=0;
     if(trofy_reader_elf_size<64||trofy_reader_elf_size>6*1024*1024){stage="LOADER:PAYLOAD_SIZE";return false;}
     auto alive=[&]{return !cancel&&Clock::now()<until;};
@@ -77,10 +99,14 @@ bool ReaderSocket::start(const std::atomic<bool>& cancel,Clock::time_point until
         if(!alive())return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    for(unsigned attempt=0;attempt<4&&alive();++attempt){
+    const auto available=std::chrono::duration_cast<std::chrono::milliseconds>(until-Clock::now()).count();
+    const auto unit=std::clamp<long long>((available-500)/7,5,400);
+    while(attempts<4 && alive()){
+        const unsigned attempt=attempts++;
         if(attempt){
             close();
-            for(unsigned i=0;i<(5u<<(attempt-1))&&alive();++i)std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const auto resume=Clock::now()+std::chrono::milliseconds(unit*(1<<(attempt-1)));
+            while(alive() && Clock::now()<resume)std::this_thread::sleep_for(std::chrono::milliseconds(5));
             if(!alive())break;
         }
         {
@@ -92,18 +118,34 @@ bool ReaderSocket::start(const std::atomic<bool>& cancel,Clock::time_point until
         }
         fd=sceNetSocket("trofy-loopback",2,1,6);
         if(fd<0){stage="LOADER:SOCKET";error=net_error();return false;}
+        {
+            std::lock_guard lock(network_mutex);
+            active_sockets.insert(fd);
+        }
         int yes=1;
         (void)sceNetSetsockopt(fd,0xffff,0x0800,&yes,sizeof yes); // SO_NOSIGPIPE
+        (void)sceNetSetsockopt(fd,0xffff,0x0004,&yes,sizeof yes); // SO_REUSEADDR
+        (void)sceNetSetsockopt(fd,0xffff,0x1200,&yes,sizeof yes); // SO_NBIO
         for(int option:{0x1105,0x1106,0x1109}){
             int value=option==0x1109?300000:100000;
             if(sceNetSetsockopt(fd,0xffff,option,&value,sizeof value)<0){stage="LOADER:TIMEOUT_OPTION";error=net_error();return false;}
         }
         Address address{16,2,0x3d23,0x0100007f,0,{}};
-        if(sceNetConnect(fd,&address,sizeof address)<0){stage="LOADER:CONNECT";error=net_error();}
-        else if(!transfer(const_cast<unsigned char*>(trofy_reader_elf),trofy_reader_elf_size,true,cancel,until))stage="LOADER:SEND_ELF";
+        const auto connect_end=std::min(until,Clock::now()+std::chrono::milliseconds(300));
+        do {
+            if(sceNetConnect(fd,&address,sizeof address)==0){error=0;break;}
+            error=net_error();
+            if(error==EISCONN||error==56){error=0;break;}
+            if(error!=EINPROGRESS&&error!=EALREADY&&error!=36&&error!=37)break;
+            error=ETIMEDOUT;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }while(alive()&&Clock::now()<connect_end);
+        const auto ready_end=std::min(until,Clock::now()+std::chrono::milliseconds(900));
+        if(error)stage="LOADER:CONNECT";
+        else if(!transfer(const_cast<unsigned char*>(trofy_reader_elf),trofy_reader_elf_size,true,cancel,ready_end))stage="LOADER:SEND_ELF";
         else{
             char ready[4];
-            if(transfer(ready,sizeof ready,false,cancel,until)){
+            if(transfer(ready,sizeof ready,false,cancel,ready_end)){
                 if(!std::memcmp(ready,reader_ready,4))return true;
                 char code[64];std::snprintf(code,sizeof code,"LOADER:UNSUPPORTED_PROTOCOL:RX_%02X%02X%02X%02X",
                     static_cast<unsigned char>(ready[0]),static_cast<unsigned char>(ready[1]),
@@ -121,7 +163,7 @@ bool ReaderSocket::start(const std::atomic<bool>& cancel,Clock::time_point until
 // change notifications and private Range reads. No additional listener.
 void close_web_session(){
     std::lock_guard<std::mutex> lock(web_mutex);
-    web.close();
+    web.close();web_profile=0;
 }
 void receive_web_events(){
     std::unique_lock<std::mutex> lock(web_mutex,std::try_to_lock);
@@ -130,6 +172,10 @@ void receive_web_events(){
     int n=sceNetRecv(web.fd,&event,1,0x80); // MSG_DONTWAIT
     if(n==1&&(event=='A'||event=='D'))avatar_change=event=='A'?1:-1;
     else if(n==0)web.close();
+    else if(n<0){
+        const int error=net_error();
+        if(error!=EINTR&&!would_block(error))web.close();
+    }
 }
 bool web_range(unsigned profile,const std::string& key,const std::atomic<bool>& cancel,
                std::uint64_t first,std::uint64_t last,std::uint64_t& total,int& status,std::string& body){
@@ -175,13 +221,11 @@ bool web_range(unsigned profile,const std::string& key,const std::atomic<bool>& 
     if(!web.transfer(body.data(),length,false,drain,until))return fail();
     status=206;total=size;return !cancel;
 }
-std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int budget_ms,const PageRequest& page) {
-    auto deadline=Clock::now()+std::chrono::milliseconds(std::min(budget_ms,3000));
-    auto alive=[&]{return !cancel.load()&&Clock::now()<deadline;};
-    if(!alive()||budget_ms<500)return failure("LOADER:DEADLINE");
+static std::string request_catalog(ReaderSocket& net,unsigned& attempts,unsigned profile,std::atomic<bool>& cancel,
+                                   Clock::time_point deadline,const PageRequest& page){
     std::unique_lock<std::mutex> gate;
-    ReaderSocket net;std::string stage;
-    if(!net.start(cancel,deadline,gate,stage))return failure(stage.c_str());
+    std::string stage;
+    if(!net.start(cancel,deadline,gate,stage,&attempts))return failure(stage.c_str());
     auto transfer=[&](void* data,std::size_t size,bool send){return net.transfer(data,size,send,cancel,deadline);};
     auto receive=[&](void* data,std::size_t size){return transfer(data,size,false);};
     auto nonce=static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());if(!nonce)nonce=1;
@@ -223,6 +267,11 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
     if(page.kind=="startup"&&reader_frame(response,"TFC3",profile,nonce,reader_max_bytes)){
         cached.resize(response.amount);
         if(!receive(cached.data(),cached.size()))return failure("LOADER:SHORT_CACHE");
+        {
+            std::lock_guard lock(snapshot_mutex);
+            snapshot_profile=profile;
+            disk_snapshot=cached;
+        }
         if(!receive(&response,sizeof response))return cached;
     }
     if(page.kind=="startup"&&reader_frame(response,"TFI3",profile,nonce,512*512*4+sizeof(ArtWireImage))){
@@ -243,6 +292,7 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
         return cached.empty()?failure("LOADER:INVALID_FRAME"):cached;
     std::string result(response.amount,'\0');
     if(!receive(result.data(),result.size()))return cached.empty()?failure("LOADER:SHORT_RESULT"):cached;
+    if(!cached.empty() && result.find("\"mode\":\"unavailable\"")!=std::string::npos)return cached;
     if(page.kind=="web"){
         std::lock_guard<std::mutex> lock(web_mutex);
         if(web.fd>=0&&web_profile==profile)return result;
@@ -250,6 +300,22 @@ std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int b
         std::swap(net.fd,web.fd);std::swap(net.pool,web.pool);
     }
     return result;
+}
+std::string read_through_loader(unsigned profile,std::atomic<bool>& cancel,int budget_ms,const PageRequest& page){
+    if(cancel||budget_ms<500)return failure("LOADER:DEADLINE");
+    const auto deadline=Clock::now()+std::chrono::milliseconds(std::min(budget_ms,3500));
+    const bool read_only=page.kind.empty()||page.kind=="startup"||page.kind=="media-index"||!page.game.empty();
+    unsigned attempts=0;
+    for(;;){
+        ReaderSocket net;
+        const auto before=attempts;
+        auto result=request_catalog(net,attempts,profile,cancel,deadline,page);
+        // Only retry interrupted idempotent reads. Keep one total deadline and
+        // attempt count across both the handshake and the framed response.
+        if(!read_only||cancel||attempts<=before||attempts>=4||!transient(net.error)||
+           Clock::now()+std::chrono::milliseconds(500)>=deadline||
+           result.find("\"LOADER:")==std::string::npos)return result;
+    }
 }
 std::vector<ArtReply> read_original_batch(unsigned profile,std::atomic<bool>& cancel,int budget_ms,
                                          const std::vector<ArtRequest>& requests,std::size_t pixel_budget){

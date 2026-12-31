@@ -105,6 +105,7 @@ std::size_t receive_budget=0;
 bool batch_is_warming=false,decode_keyframe=false;
 trofy::PageRequest page_request;
 std::string page_reply;
+bool page_yielded=false;
 bool page_pending=false,page_running=false,page_ready=false,page_cancel_requested=false;
 std::string media_index_reply;
 bool media_index_pending=false,media_index_running=false,media_index_ready=false;
@@ -190,7 +191,8 @@ bool recover_on_revisit(Asset& asset){
 }
 void prioritize_visible(const Asset& asset){
     if(!asset.pending||asset.loading||!started)return;
-    if(page_running&&page_request.kind=="media"&&asset.request.kind!="photo")return;
+    if(page_running&&page_request.kind=="media"&&asset.request.kind!="photo"&&
+       (asset.request.kind!="mediaThumb"||page_yielded))return;
     if(page_running||media_index_running){
         canceled=true;
         return;
@@ -330,7 +332,7 @@ JSValue cancel_prefetch(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv)
     if(argc>=1&&JS_IsString(argv[0]))filter_kind=js_string(ctx,argv[0]);
     for(auto it=assets.begin();it!=assets.end();){
         const auto& a=it->second;
-        if(a.warming&&!a.refs&&!a.loading&&a.pending&&a.source.empty()
+        if((a.warming||filter_kind=="mediaThumb")&&!a.refs&&!a.loading&&a.pending&&a.source.empty()
            &&(filter_kind.empty()||a.request.kind==filter_kind)){
             it=assets.erase(it);
         }else{
@@ -430,7 +432,7 @@ JSValue request_page(JSContext* ctx,JSValueConst,int argc,JSValueConst* argv){
     const bool is_cust=game.size()==9&&game.substr(0,4)=="CUST"&&game.find_first_not_of("0123456789",4)==std::string::npos;
     if((kind!="game"&&kind!="media"&&!(kind.size()==11&&kind.substr(0,7)=="trophy:"&&kind.find_first_not_of("0123456789",7)==std::string::npos))||(!is_real&&!is_cust)
        ||cursor.size()>100||cursor.find("..")!=std::string::npos)return JS_FALSE;
-    page_request={game,kind,cursor};page_pending=true;page_cancel_requested=false;
+    page_request={game,kind,cursor};page_yielded=false;page_pending=true;page_cancel_requested=false;
     if(kind=="media"&&started&&batch_is_warming)canceled=true;
     return JS_TRUE;
 }
@@ -644,14 +646,17 @@ void trofy_artwork_tick(){
         const auto& a=item.second;
         return a.warming&&a.pending&&a.request.kind!="cover";
     });
-    const bool visible_photo=std::any_of(assets.begin(),assets.end(),[](const auto& item){
+    // Allow a waiting continuation through after one visible batch. A stream
+    // of new tiles must not exhaust the JS page deadline.
+    const bool visible_capture=std::any_of(assets.begin(),assets.end(),[](const auto& item){
         const auto& a=item.second;
-        return a.refs&&a.pending&&a.request.kind=="photo";
+        return a.refs&&a.pending&&(a.request.kind=="photo"||(!page_yielded&&a.request.kind=="mediaThumb"));
     });
     if(avatar_fetch_pending&&!visible_art){avatar_fetch_pending=false;avatar_fetch_running=true;}
-    else if(page_pending&&((!visible_art&&!overscan)||(page_request.kind=="media"&&!visible_photo))){page_pending=false;page_running=true;}
+    else if(page_pending&&((!visible_art&&!overscan)||(page_request.kind=="media"&&!visible_capture))){page_pending=false;page_running=true;}
     else if(media_index_pending&&!visible_art&&!overscan){media_index_pending=false;media_index_running=true;}
     if(!page_running&&!media_index_running&&!avatar_fetch_running){
+        if(page_pending&&page_request.kind=="media"&&visible_capture)page_yielded=true;
         if(!visible_art&&!library.empty()&&frame>=warm_after&&std::none_of(assets.begin(),assets.end(),[](const auto& e){return e.second.warming&&e.second.request.kind=="cover";}))fill_library();
         std::vector<Asset*> waiting;
         for(auto& [id,asset]:assets){(void)id;if((asset.refs||(asset.warming&&!(gallery&&asset.request.kind=="cover")))&&asset.pending&&!asset.loading)waiting.push_back(&asset);}
@@ -674,7 +679,7 @@ void trofy_artwork_tick(){
             if(decode_keyframe&&!requests.empty())break;
             if(asset->request.kind!=waiting.front()->request.kind)continue;
             const auto& kind=asset->request.kind;
-            const std::size_t max_batch=kind=="photo"||kind=="background"?1u:3u;
+            const std::size_t max_batch=kind=="photo"||kind=="background"||(!want_visible&&kind=="mediaThumb")?1u:3u;
             if(kind=="photo"){
                 // Reserve before the reader allocates the incoming buffer.
                 const auto reserve=32u*trofy::kBudgetMiB;

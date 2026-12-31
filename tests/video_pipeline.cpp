@@ -73,6 +73,33 @@ static void test_uploads(int w,int h) {
     }
 }
 
+static void mapped_frame(int width,int coded,int depth){
+    using namespace trofy;
+    YuvFrame f;
+    f.width=width; f.height=visible_height(width,coded,true); f.bit_depth=depth;
+    assert(f.height==(width==1920?1080:2160));
+    f.stride_y=width+64; f.stride_uv=width/2+32;
+    VideoLayout layout(f);
+    std::vector<unsigned char> data[3];
+    for(int i=0;i<3;++i){
+        int stride=i?f.stride_uv:f.stride_y;
+        data[i].resize(stride*(i?coded/2:coded)*layout.bytes,255);
+        for(int y=0;y<(i?f.height/2:f.height);++y)for(int x=0;x<(i?width/2:width);++x){
+            uint16_t sample=(x+7*y+31*i)&((1<<depth)-1);
+            std::memcpy(data[i].data()+(y*stride+x)*layout.bytes,&sample,layout.bytes);
+        }
+    }
+    f.y=data[0];f.u=data[1];f.v=data[2];
+    assert(layout.size==width*f.height*3*layout.bytes/2);
+    std::vector<uint32_t> words(layout.size/4);
+    layout.write(words.data(),f);
+    const int lanes=4/layout.bytes;
+    for(int i=0;i<3;++i)for(int y=0;y<(i?f.height/2:f.height);++y)for(int x=0;x<(i?width/2:width);++x){
+        auto word=words[(i==2?layout.vOffset:i?layout.uOffset:0)+y*(i?layout.uvPitch:layout.yPitch)+x/lanes];
+        assert(((word>>(x%lanes*layout.bytes*8))&((1u<<depth)-1))==((x+7*y+31*i)&((1u<<depth)-1)));
+    }
+}
+
 static void test_playback() {
     using namespace trofy;
     HudRefresh hud;
@@ -101,7 +128,7 @@ static void test_playback() {
     }
 
     allocations=updates=0;
-    unsigned names[2][3]{};
+    unsigned names[3][3]{};
     PlaneRotation rotation;
     auto frame=[&](int w,int bits,int64_t pts){
         if(!rotation.matches(w,4,bits))std::memset(names,0,sizeof(names));
@@ -122,14 +149,14 @@ static void test_playback() {
     for(int i=0;i<120;i++){
         frame(1920,8,i);
         frame(1920,8,i);
-        assert(rotation.slot==unsigned(i%2));
+        assert(rotation.slot==unsigned(i%3));
     }
-    assert(allocations==6 && updates==354);
+    assert(allocations==9 && updates==351);
     frame(1280,8,119);
     frame(1280,10,119);
-    assert(allocations==12);
+    assert(allocations==15);
     assert(rotation.advance(3840,2160,10,0));
-    assert(rotation.advance(3840,2160,10,17)&&rotation.slot==0);
+    assert(rotation.advance(3840,2160,10,17)&&rotation.slot==1);
 }
 
 struct Reader {
@@ -146,6 +173,7 @@ struct Reader {
 
 int main(){
     test_playback();
+    for(int bits:{8,10}){mapped_frame(1920,1088,bits);mapped_frame(3840,2176,bits);}
     using namespace trofy;
     constexpr UiViewport uhd{3840,2160}, hd{1920,1080};
     static_assert(uhd.x(960)==1920 && uhd.y(540)==1080);
@@ -170,7 +198,8 @@ int main(){
     test_uploads(3840,2160);
     std::ifstream file("native/media_display.hpp");
     std::string gl{std::istreambuf_iterator<char>(file),{}};
-    assert(gl.find("GL_RG8 : GL_R8")!=gl.npos&&gl.find("255.,65280.")!=gl.npos);
+    assert(gl.find("GL_SHADER_STORAGE_BUFFER")!=gl.npos && gl.find("GL_MAP_UNSYNCHRONIZED_BIT")!=gl.npos);
+    assert(gl.find("GL_RG8")==gl.npos && gl.find("GL_R8")==gl.npos);
     assert(gl.find("GL_R16")==gl.npos&&gl.find("GL_TEXTURE_MAX_LEVEL, 0")!=gl.npos);
     assert(gl.find("photo(p).bgr")!=gl.npos);
     assert(visible_height(1920,1088,true)==1080);

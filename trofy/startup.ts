@@ -29,7 +29,7 @@ export const emptySnapshot: Snapshot = {
 };
 interface ReadOnlyBridge {
   readStartup?: () => { name?: string; pending?: boolean; diagnostic?: string; cached?: Snapshot };
-  pollStartup?: () => Snapshot | null;
+  pollStartup?: () => (Snapshot & { refreshPending?: boolean }) | null;
   cancelStartup?: () => void;
   notifyHomeReady?: () => void;
 }
@@ -53,9 +53,9 @@ export async function readStartup(): Promise<Snapshot> {
   };
   if (!profile?.pending || !globalThis.__trofyReadOnly?.pollStartup) return fallback;
   return new Promise((resolve) => {
-    const cached=profile?.cached;
-    const haveCache=cached?.mode==="live"&&Array.isArray(cached.games)&&Array.isArray(cached.trophies)&&Array.isArray(cached.memories);
-    if(haveCache)resolve({...cached,profile:fallback.profile,fromCache:true});
+    let cached=profile?.cached;
+    let haveCache=cached?.mode==="live"&&Array.isArray(cached.games)&&Array.isArray(cached.trophies)&&Array.isArray(cached.memories);
+    if(haveCache&&cached)resolve({...cached,profile:fallback.profile,fromCache:true});
     const finish=(value:Snapshot)=>{if(haveCache){for(const listener of refreshListeners)listener(value);}else resolve(value);};
     const fail=(code:string, diagnostics:readonly string[] = [])=>finish(haveCache?{
       ...cached!,profile:fallback.profile,fromCache:true,partial:true,
@@ -63,13 +63,20 @@ export async function readStartup(): Promise<Snapshot> {
     }:{...fallback,diagnostics:[code]});
     const started = Date.now();
     const poll = () => {
-      let value: Snapshot | null | undefined;
+      let value: (Snapshot & { refreshPending?: boolean }) | null | undefined;
       try { value = globalThis.__trofyReadOnly?.pollStartup?.(); }
       catch {
         globalThis.__trofyReadOnly?.cancelStartup?.();
         fail("READER:POLL_ERROR"); return;
       }
       if (value && Array.isArray(value.games) && Array.isArray(value.trophies) && Array.isArray(value.memories)) {
+        if(value.refreshPending && value.mode==="live"){
+          cached=value;
+          if(!haveCache)resolve({...value,profile:fallback.profile,fromCache:true});
+          haveCache=true;
+          setTimeout(poll,30);
+          return;
+        }
         if (haveCache && value.mode === "unavailable") {
           fail("READER:REFRESH_UNAVAILABLE", value.diagnostics);
           return;

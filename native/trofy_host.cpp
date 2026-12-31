@@ -142,6 +142,9 @@ bool run() {
         if (now <= 0) break;
         const auto count = pad.read(samples);
         const auto input = tracker.update(std::span<const hui::PadSample>(samples,count),now);
+#ifdef TROFY_LOCAL_READER
+        if(input.focus_lost&&input.connected)trofy::interrupt_reader_sessions();
+#endif
         trofy_feedback_tick(input.connected&&!input.focus_lost,static_cast<double>(now-previous)/1000000.0);
         if (input.is_pressed(hui::Action::menu)) break;
         if (const char* dir = direction(input.nav)) { gc.input(now); ok = send(dir); }
@@ -214,6 +217,9 @@ bool run() {
         if (ps5_react_exit_requested()) break;
         // EGL swap interval 1 on the 60 Hz display is the frame clock.
     }
+#ifdef TROFY_LOCAL_READER
+    trofy::interrupt_reader_sessions();
+#endif
     media.release();
     trofy_stop_web_launch();
     trofy::stop_collection();
