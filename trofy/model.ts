@@ -47,9 +47,17 @@ export interface Memory {
   title: string;
   date: string;
   kind: "image" | "video";
+  format?: string;
   artKey?: string;
   trophyIds?: string[];
   durationMs?: number;
+}
+export function isVideoMemory(m: Pick<Memory, "kind" | "id" | "format">): boolean {
+  if (m.kind === "video") return true;
+  const fmt = typeof m.format === "string" ? m.format.toLowerCase() : "";
+  if (fmt === "mp4" || fmt === "webm" || fmt === "mkv" || fmt === "mov") return true;
+  const id = typeof m.id === "string" ? m.id.toLowerCase() : "";
+  return id.endsWith(".mp4") || id.endsWith(".webm") || id.endsWith(".mkv") || id.endsWith(".mov");
 }
 export const games: Game[] = [
   {

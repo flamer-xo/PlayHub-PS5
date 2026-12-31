@@ -562,6 +562,21 @@ void trofy_artwork_tick(){
         if(!a.refs&&!a.loading&&!a.warming&&a.pending&&a.source.empty()&&a.retire<=frame)it=assets.erase(it);
         else ++it;
     }
+    // Keep negative-cache entries bounded so unreadable captures never bloat the map.
+    std::size_t idle_errors=0;
+    for(const auto& [id,a]:assets){(void)id;if(!a.refs&&!a.loading&&!a.pending&&a.source.empty()&&!a.error.empty())++idle_errors;}
+    while(idle_errors>64){
+        auto oldest=assets.end();
+        for(auto it=assets.begin();it!=assets.end();++it){
+            const auto& a=it->second;
+            if(!a.refs&&!a.loading&&!a.pending&&a.source.empty()&&!a.error.empty()){
+                if(oldest==assets.end()||a.touched<oldest->second.touched)oldest=it;
+            }
+        }
+        if(oldest==assets.end())break;
+        assets.erase(oldest);
+        --idle_errors;
+    }
     const int change=trofy::avatar_change.exchange(0);
     if(change){
         if(avatar_fetch_running)canceled=true;
@@ -679,7 +694,8 @@ void trofy_artwork_tick(){
             if(decode_keyframe&&!requests.empty())break;
             if(asset->request.kind!=waiting.front()->request.kind)continue;
             const auto& kind=asset->request.kind;
-            const std::size_t max_batch=kind=="photo"||kind=="background"||(!want_visible&&kind=="mediaThumb")?1u:3u;
+            const std::size_t max_batch=kind=="photo"||kind=="background"||(!want_visible&&kind=="mediaThumb")?1u
+                :(want_visible&&(kind=="cover"||kind=="trophy"))?6u:3u;
             if(kind=="photo"){
                 // Reserve before the reader allocates the incoming buffer.
                 const auto reserve=32u*trofy::kBudgetMiB;

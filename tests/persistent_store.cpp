@@ -42,6 +42,31 @@ int main(int argc,char**argv){assert(argc==2);trofy_store_test_root=argv[1];name
  fs::remove(root/"playhub/00000001/preferences.json.tmp");{std::ofstream broken(root/"playhub/00000001/index.json");broken<<"{\"cacheProfile\":\"wrong-type\",\"games\":[]}";}assert(trofy::cached_catalog(1).empty());
  auto bad=first;bad["games"][0]["minutes"]="bad";assert(!trofy::valid_catalog(bad));
  bad=first;bad["_activity"]={{"PPSA00001",{{"seconds",1e18},{"sessions",1},{"lastPlayed",""}}}};assert(!trofy::valid_catalog(bad));
+ // Persisted recent moments survive full catalog merges and cap at 12 newest,
+ // while single-game media demand pages return ONLY their own captures.
+ trofy::update_catalog(1,first.dump());
+ J idx_payload={{"mediaIndex",{{"PPSA00001",{{"memories",J::array()}}}}}};
+ for(int i=0;i<15;i++){
+     char buf[64];std::snprintf(buf,sizeof buf,"2026-10-18T10:%02d:00Z",i);
+     idx_payload["mediaIndex"]["PPSA00001"]["memories"].push_back({
+         {"id",std::string("photo/NPXS40087/PPSA00001/001/m")+std::to_string(i)+".png"},
+         {"gameId","PPSA00001"},{"title","Shot"},{"kind","image"},{"format","png"},
+         {"date",buf},{"durationMs",0}
+     });
+ }
+ trofy::update_recent_memories(1,idx_payload.dump());
+ auto reloaded=J::parse(trofy::cached_catalog(1));
+ assert(reloaded["memories"].size()==12);
+ assert(reloaded["memories"][0]["date"]=="2026-10-18T10:14:00Z");
+ auto empty_refresh=trofy::merge_catalog(reloaded,first,1);
+ assert(empty_refresh["memories"].size()==12);
+ auto media_page=snapshot(J::array());
+ media_page["mediaCursor"]="";media_page["mediaMore"]=false;media_page["mediaCountsComplete"]=true;
+ media_page["memories"]=J::array({{{"id","photo/NPXS40087/PPSA00002/001/only.png"},{"gameId","PPSA00002"},{"title","Only"},{"kind","image"},{"format","png"},{"date","2026-10-19T10:00:00Z"},{"durationMs",0}}});
+ auto page_reply=J::parse(trofy::update_catalog(1,media_page.dump()));
+ assert(page_reply["memories"].size()==1&&page_reply["memories"][0]["gameId"]=="PPSA00002");
+ auto reloaded2=J::parse(trofy::cached_catalog(1));
+ assert(reloaded2["memories"].size()==12&&reloaded2["memories"][0]["gameId"]=="PPSA00002");
  for(const auto& item:fs::recursive_directory_iterator(root)){if(item.path()==sentinel)continue;assert(item.path().string().find((root/"playhub").string())==0);}
  std::cout<<"PASS: partial refresh preserves history, profile isolation, atomic store, cover quality/budget, path/symlink refusal, corrupt cache fallback\n";
 }

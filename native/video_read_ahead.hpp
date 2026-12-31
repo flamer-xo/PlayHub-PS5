@@ -91,6 +91,14 @@ public:
         const auto base = whence==2 ? length : whence==1 ? cursor : 0;
         const auto next = base + std::clamp(offset,-base,length-base);
         if (next!=cursor) {
+            if (next > cursor && static_cast<size_t>(next - cursor) <= used) {
+                const auto skip = static_cast<size_t>(next - cursor);
+                head = (head + skip) % capacity;
+                cursor = next;
+                used -= skip;
+                changed.notify_one();
+                return cursor;
+            }
             ++generation;
             cursor=next;
             used=head=0;

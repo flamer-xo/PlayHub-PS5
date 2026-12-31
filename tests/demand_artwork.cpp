@@ -165,6 +165,27 @@ int main(){
     trofy_artwork_tick();assert(started&&!page_running&&page_pending&&requests.size()==3);
     for(const auto& r:requests)assert(r.kind=="mediaThumb");
     trofy_stop_artwork();trofy_release_artwork();
+    // Visible cover/trophy batches scale to 6 concurrent workers.
+    for(unsigned i=0;i<8;i++){
+        std::string id="PPSA0000"+std::to_string(i);
+        pending_asset("cover",id.c_str(),1,false);
+    }
+    next_batch=Clock::time_point{};
+    trofy_artwork_tick();
+    assert(started&&requests.size()==6);
+    for(const auto& r:requests)assert(r.kind=="cover");
+    trofy_stop_artwork();trofy_release_artwork();
+    // Idle error-only negative-cache entries stay bounded at 64.
+    for(unsigned i=0;i<90;i++){
+        std::string key="bad_"+std::to_string(i);
+        Asset a;a.request={"mediaThumb",key};a.pending=false;a.error="ART:KEYFRAME";a.touched=++touch;
+        assets.emplace("mediaThumb:"+key,std::move(a));
+    }
+    trofy_artwork_tick();
+    unsigned err_count=0;
+    for(const auto& [id,a]:assets){(void)id;if(!a.error.empty())++err_count;}
+    assert(err_count==64u&&!assets.contains("mediaThumb:bad_0")&&assets.contains("mediaThumb:bad_89"));
+    trofy_release_artwork();
     // 192 MiB fallback arena scales Gallery/icon pools down while still fitting a full 4K photo cleanly.
     mock_arena_bytes=192u*mib;
     assert(active_budget().gallery_bytes==32u*mib&&active_budget().gallery_slots==32u);
@@ -187,5 +208,5 @@ int main(){
     }
     trofy_release_artwork();
     mock_arena_bytes=384u*mib;
-    puts("PASS: dedicated cover pool survives Gallery churn, batch-8 warming, LRU budget, retirement grace, idle reuse, 192 MiB 4K fallback and release");
+    puts("PASS: dedicated cover pool survives Gallery churn, batch-8 warming, LRU budget, retirement grace, idle reuse, 6-wide covers, bounded errors, 192 MiB 4K fallback and release");
 }

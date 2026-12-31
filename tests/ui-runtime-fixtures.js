@@ -154,7 +154,7 @@ globalThis.__trofyCollection = {
       due=Date.now();
       return true;
     }
-    if (kind !== "media" || (cursor&&__case!=="gallery-filtered"&&__case!=="gallery-large"&&__case!=="gallery"&&__case!=="gallery-atomic")) throw Error("Unexpected startup collection");
+    if (kind !== "media" || (cursor&&__case!=="gallery-filtered"&&__case!=="gallery-large"&&__case!=="gallery"&&__case!=="gallery-atomic"&&__case!=="gallery-astrobot")) throw Error("Unexpected startup collection");
     __qa.requests++;
     pendingMeta={kind,game,cursor};
     pending = { ...data, memories: [
@@ -171,6 +171,16 @@ globalThis.__trofyCollection = {
     if(__case==="gallery"){
       pending.memories=Array.from({length:cursor?2:12},(_,i)=>({id:game+"-"+(cursor?"next-"+i:i===0?"one":i===1?"two":i),gameId:game,title:i===1?"Local clip":"Local photo",date:"2026-10-16T09:00:00Z",kind:i===1?"video":"image"}));
       pending.mediaMore=!cursor;pending.mediaCursor=cursor?"":"next";
+    }
+    if(__case==="gallery-astrobot"){
+      const start=cursor?.startsWith("p:")?Number(cursor.slice(2)):Number(cursor||0);
+      const end=Math.min(43,start+12);
+      pending.memories=Array.from({length:end-start},(_,i)=>{
+        const n=start+i;
+        const vid=n>=38;
+        return {id:vid?`video/_QkVidEdt/${game}/clip-${n}.MP4`:`photo/NPXS40087/${game}/001/shot-${n}.png`,gameId:game,title:vid?"Clip":"Shot",date:"2026-10-16T09:00:00Z",kind:vid?"video":"image",format:vid?"mp4":"png"};
+      });
+      Object.assign(pending,{mediaTotal:43,mediaPhotos:38,mediaVideos:5,mediaCountsComplete:true,mediaMore:end<43,mediaCursor:end<43?`p:${end}`:""});
     }
     if(__case==="gallery-filtered"){
       const start=Number(cursor||0),end=Math.min(276,start+16);

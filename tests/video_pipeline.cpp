@@ -266,6 +266,11 @@ int main(){
     assert(visible_height(1920,1088,true)==1080);
     assert(visible_height(1920,1088,false)==1088);
     assert(visible_height(3840,2160,true)==2160);
+    assert(max_queued_frames_for(1920,1080,8)==8u);
+    assert(max_queued_frames_for(1920,1088,8)==8u);
+    assert(max_queued_frames_for(1920,1080,10)==3u);
+    assert(max_queued_frames_for(3840,2160,8)==3u);
+    assert(max_queued_frames_for(3840,2160,10)==3u);
     for(int64_t base:{3163000,5297000}){
         const ClipTimeline clip{base};
         assert(clip.relative(base)==0 && clip.relative(base+5000)==5000);
@@ -287,8 +292,11 @@ int main(){
     }
     assert(ahead.seek(13,0)==13);
     assert(ahead.read(buf.data(),9)==9&&buf[0]==13);
-    assert(ahead.seek(-2,1)==20);
-    assert(ahead.read(buf.data(),2)==2&&buf[1]==21);
+    // Forward seek within the already-buffered read-ahead window hits memory directly.
+    assert(ahead.seek(100,1)==122);
+    assert(ahead.read(buf.data(),4)==4&&buf[0]==122&&buf[3]==125);
+    assert(ahead.seek(-2,1)==124);
+    assert(ahead.read(buf.data(),2)==2&&buf[1]==125);
     assert(ahead.seek(-1,2)==reader.size()-1);
     assert(ahead.read(buf.data(),2)==1&&ahead.read(buf.data(),2)==0);
     ahead.stop();

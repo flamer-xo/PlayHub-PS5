@@ -52,7 +52,7 @@ import {Settings,type SettingsSection} from "./settings";
 import {PinEditorModal} from "./web-settings";
 import {MediaViewer} from "./media-viewer";
 import {visibleCollection} from "./visibility";
-import {ArtworkActivity,visibleArtPending,artworkLimitMiB,prefetchArtwork,useOriginalArtState} from "./original-art";
+import {ArtworkActivity,visibleArtPending,artworkLimitMiB,cancelPrefetchArtwork,prefetchArtwork,useOriginalArtState} from "./original-art";
 import type {ArtKind} from "./original-art";
 import {TrofyMark} from "./brand";
 type OpeningAsset = {kind: ArtKind; id: string};
@@ -251,16 +251,23 @@ function PlayHub() {
       return ()=>clearTimeout(timer);
     }
   },[live,preferences.includeAllProfiles,customMediaSig]);
+  const warmedGamesSig=useRef("");
   useEffect(()=>{
     if(!deferredReady||!live)return;
-    const covers=setTimeout(()=>globalThis.__trofyArtwork?.warmCovers?.(snapshot.games.map(g=>g.id)),16);
+    const ids=snapshot.games.map(g=>g.id);
+    const sig=ids.join(",");
+    const shouldWarm=sig!==warmedGamesSig.current;
+    const covers=shouldWarm?setTimeout(()=>{warmedGamesSig.current=sig;globalThis.__trofyArtwork?.warmCovers?.(ids);},16):undefined;
     const index=setTimeout(startMediaIndex,48);
-    return ()=>{clearTimeout(covers);clearTimeout(index);};
+    return ()=>{if(covers!==undefined)clearTimeout(covers);clearTimeout(index);};
   },[deferredReady,live,rawSnapshot]);
   const homeFocus=/^(?:horizon-tile|switch-tile|xmb-home|wall-home|compact-home)-(\d+)$/.exec(focusedKey??"");
   void homeFocus;
   function go(next: Page, options?: { settingsSection?: SettingsSection; silent?: boolean }) {
-    if(next!==page&&!options?.silent)playIfQuiet(preferences.sound);
+    if(next!==page){
+      cancelPrefetchArtwork();
+      if(!options?.silent)playIfQuiet(preferences.sound);
+    }
     if(next!=="games")setRecovering(false);
     if(next==="settings"){
       if(options?.settingsSection)setSettingsSection(options.settingsSection);

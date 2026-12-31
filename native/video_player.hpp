@@ -169,6 +169,10 @@ constexpr Presentation presentation(int64_t pts, int64_t clock) {
 }
 constexpr bool skip_nonref(int64_t pts,int64_t clock) { return clock-pts>150; }
 
+constexpr std::size_t max_queued_frames_for(int width, int height, int bit_depth) {
+    return (int64_t(width) * height > 1920 * 1088 || bit_depth > 8) ? 3u : 8u;
+}
+
 struct VideoProgress {
     int64_t position_ms = 0;
     int64_t duration_ms = 0;
@@ -181,6 +185,7 @@ struct VideoDiagnostics {
     std::string audio_status="aud:none";
     StageAverage decode;
     int actual_fps=0, target_fps=0;
+    int active_thread_type=0, has_b_frames=0;
     int64_t sync_ms=0;
     int64_t decoded_video_frames = 0;
     int64_t decoded_audio_samples = 0;
@@ -373,6 +378,42 @@ inline bool crop_video(AVFrame* frame, const AVCodecParameters& stream) {
     frame->width &= ~1;
     frame->height=visible_height(frame->width,frame->height,stream.codec_id==AV_CODEC_ID_VP9) & ~1;
     return frame->width>0 && frame->height>0;
+}
+
+inline double resolve_frame_rate(AVFormatContext* fmt, AVStream* vs) {
+    auto valid_fps = [](AVRational q) -> double {
+        if (q.num <= 0 || q.den <= 0) return 0.0;
+        const double fps = av_q2d(q);
+        return (fps >= 1.0 && fps <= 240.0) ? fps : 0.0;
+    };
+    if (!vs) return 0.0;
+    double fps = valid_fps(vs->avg_frame_rate);
+    if (fps <= 0.0) fps = valid_fps(vs->r_frame_rate);
+    if (fps <= 0.0 && fmt) fps = valid_fps(av_guess_frame_rate(fmt, vs, nullptr));
+    return fps;
+}
+
+inline int64_t compute_clip_origin_ms(const AVFormatContext* fmt, int vidx, int aidx) {
+    int64_t v_start = AV_NOPTS_VALUE;
+    int64_t a_start = AV_NOPTS_VALUE;
+    if (vidx >= 0 && fmt->streams[vidx]->start_time != AV_NOPTS_VALUE) {
+        const auto* vs = fmt->streams[vidx];
+        v_start = av_rescale_q(vs->start_time, vs->time_base, {1, 1000});
+    }
+    if (aidx >= 0 && fmt->streams[aidx]->start_time != AV_NOPTS_VALUE) {
+        const auto* as = fmt->streams[aidx];
+        a_start = av_rescale_q(as->start_time, as->time_base, {1, 1000});
+    }
+    // MP4 edit-list / AAC priming: if video starts at 0 and audio has only a
+    // short negative priming lead-in, anchor at video 0:00 instead of shifting
+    // the whole video timeline forward.
+    if (v_start != AV_NOPTS_VALUE && a_start != AV_NOPTS_VALUE) {
+        if (v_start == 0 && a_start < 0 && a_start >= -120) return 0;
+        return std::min(v_start, a_start);
+    }
+    if (fmt->start_time != AV_NOPTS_VALUE) return fmt->start_time / 1000;
+    if (v_start != AV_NOPTS_VALUE) return v_start;
+    return a_start;
 }
 
 // Convert one decoded YUV frame (8/10/12-bit planar, NV12, P010LE, or any swscale format)
@@ -585,7 +626,7 @@ inline bool extract_video_keyframe_io(CustomVideoIO io, OriginalImage& out, unsi
 #endif
 
 class NativeVideoPlayer {
-    static constexpr std::size_t kMaxQueuedFrames = 3;
+    static constexpr std::size_t kMaxQueuedFrames = 8;
     static constexpr std::size_t kAudioGrainFrames = 1024;
     static constexpr std::size_t kAudioRingSamples = 48000 * 2 * 2; // 2 seconds stereo S16LE
 
@@ -624,7 +665,7 @@ class NativeVideoPlayer {
     int presented_=0;
     VideoReadAhead<VideoStreamClient> ahead_{stream_,closing_};
     std::array<YuvFrame,kMaxQueuedFrames> frame_queue_{};
-    std::size_t head_=0,queued_=0;
+    std::size_t head_=0,queued_=0,active_max_queued_=3;
     bool seeking_=false,video_ready_=false;
     std::chrono::steady_clock::time_point audio_tick_{};
     YuvFrame& frame_at(std::size_t offset){
@@ -787,9 +828,10 @@ class NativeVideoPlayer {
         // Frame threading buffers several packets before the first
         // picture. Do not spend that startup/seek latency on the audio clock.
         if(seeking_)return false;
-        // Bound the initial picture wait to 128 ms of buffered PCM. A delayed
-        // first frame must never indefinitely suppress already decoded audio.
-        if(!video_ready_ && audio_count_<6*need)return false;
+        // Bound the initial picture wait to ~341 ms of buffered PCM so H.264
+        // frame-threading + B-frame reordering finishes preroll before the
+        // audio clock advances, without indefinitely suppressing audio.
+        if(!video_ready_ && audio_count_<16*need)return false;
         if (audio_count_ < need) {
             audio_empty_=true;
             return false;
@@ -1005,9 +1047,12 @@ class NativeVideoPlayer {
             return;
         }
         // PS5 8-core Zen 2: multi-threaded frame + slice decode.
-        // Limit simultaneous UHD references without reducing the visible raster.
-        vctx->thread_count = int64_t(vpar->width)*vpar->height>1920*1088 ? 2 : 6;
+        // Keep VP9 at 6 threads (proven 60/60 fps on PS5), H.264/HEVC <=1080p at 4
+        // for lower DPB/thread memory and faster startup preroll, and UHD at 2.
+        const bool is_uhd = int64_t(vpar->width) * vpar->height > 1920 * 1088;
+        vctx->thread_count = is_uhd ? 2 : (vpar->codec_id == AV_CODEC_ID_VP9 ? 6 : 4);
         vctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+        vctx->pkt_timebase = fmt->streams[vidx]->time_base;
         rc = avcodec_open2(vctx, vdec, nullptr);
         if (rc < 0) {
             set_error(ff_err_str((std::string("avcodec_open2(") + vdec->name + ")").c_str(), rc));
@@ -1015,10 +1060,15 @@ class NativeVideoPlayer {
             running_.store(false);
             return;
         }
+        const double source_fps = resolve_frame_rate(fmt, fmt->streams[vidx]);
+        const int64_t default_step_ms = source_fps > 0.0
+            ? std::max<int64_t>(1, static_cast<int64_t>(std::llround(1000.0 / source_fps)))
+            : 17;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            auto rate=av_guess_frame_rate(fmt,fmt->streams[vidx],nullptr);
-            if(rate.den>0)diag_.target_fps=static_cast<int>(std::round(av_q2d(rate)));
+            if (source_fps > 0.0) diag_.target_fps = static_cast<int>(std::round(source_fps));
+            diag_.active_thread_type = vctx->active_thread_type;
+            diag_.has_b_frames = vctx->has_b_frames;
             diag_.video_codec = vdec->name ? vdec->name : "";
         }
 
@@ -1067,29 +1117,25 @@ class NativeVideoPlayer {
         bool was_paused = false;
         auto pause_begin = start_clock;
         // The container origin survives seeks. The presentation epoch does not.
-        int64_t origin = fmt->start_time == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : fmt->start_time/1000;
-        if (origin == AV_NOPTS_VALUE) {
-            for (int index : {vidx,aidx}) {
-                if (index<0) continue;
-                const auto* stream=fmt->streams[index];
-                if (stream->start_time==AV_NOPTS_VALUE) continue;
-                const auto ms=av_rescale_q(stream->start_time,stream->time_base,{1,1000});
-                if (origin==AV_NOPTS_VALUE || ms<origin) origin=ms;
-            }
-        }
-        ClipTimeline timeline{origin};
-        auto relative_pts = [&](const AVFrame* frame, AVRational tb) -> int64_t {
+        ClipTimeline timeline{compute_clip_origin_ms(fmt, vidx, aidx)};
+        auto relative_pts = [&](const AVFrame* frame, AVRational tb, int64_t fallback_ms) -> int64_t {
             const auto pts=frame->best_effort_timestamp!=AV_NOPTS_VALUE ? frame->best_effort_timestamp : frame->pts;
-            if (pts==AV_NOPTS_VALUE) return position_ms_.load();
+            if (pts==AV_NOPTS_VALUE) return fallback_ms;
             const auto ms=av_rescale_q(pts,tb,{1,1000});
             if (timeline.base_ms==AV_NOPTS_VALUE) timeline.base_ms=ms;
             return timeline.relative(ms);
         };
         int64_t discard_before=0;
         int64_t wall_epoch_ms = 0;
+        int64_t last_video_pts_ms = 0;
+        int64_t last_step_ms = default_step_ms;
+        bool has_last_video_pts = false;
         bool got_first_pts = false;
         bool eof = false;
         bool audio_anchored=false;
+        bool skip_nonref_active = false;
+        int late_video_frames = 0;
+        int64_t preroll_started_ms = 0;
         int16_t* resample_buf=nullptr;
         unsigned resample_capacity=0;
 
@@ -1111,15 +1157,34 @@ class NativeVideoPlayer {
             decode_ms+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
             return result;
         };
-        auto drain_video = [&] {
+        auto drain_video = [&](bool force_evict = false) {
             while (!closing_) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!force_evict && queued_ >= active_max_queued_ && !eof) {
+                        const auto now = position_ms_.load();
+                        if (presentation(frame_at(0).pts_ms, now) != Presentation::Drop) return;
+                    }
+                    if (eof && queued_ >= active_max_queued_) return;
+                }
                 const auto begin=Clock::now();
                 const int result=avcodec_receive_frame(vctx,vframe);
                 decode_ms+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
                 if(result!=0)return;
+                if (vframe->flags & AV_FRAME_FLAG_DISCARD) continue;
                 YuvFrame yf;
-                yf.pts_ms=relative_pts(vframe,vtb);
-                if (yf.pts_ms<discard_before) continue;
+                const int64_t fallback_pts = has_last_video_pts ? (last_video_pts_ms + last_step_ms) : position_ms_.load();
+                yf.pts_ms = relative_pts(vframe, vtb, fallback_pts);
+                if (yf.pts_ms < discard_before) continue;
+                if (has_last_video_pts && yf.pts_ms <= last_video_pts_ms) {
+                    yf.pts_ms = last_video_pts_ms + 1;
+                }
+                if (vframe->duration > 0) {
+                    const auto dur_ms = av_rescale_q(vframe->duration, vtb, {1, 1000});
+                    if (dur_ms >= 4 && dur_ms <= 250) last_step_ms = dur_ms;
+                }
+                last_video_pts_ms = yf.pts_ms;
+                has_last_video_pts = true;
                 const int transfer=take_yuv_frame(vframe,yf,sws,*vpar);
                 if(transfer<0){
                     set_error("video frame",AVUNERROR(transfer));
@@ -1127,32 +1192,61 @@ class NativeVideoPlayer {
                     return;
                 }
                 {
+                    const auto max_q = max_queued_frames_for(yf.width, yf.height, yf.bit_depth);
+                    const auto preroll_need = std::min<std::size_t>(
+                        max_q,
+                        std::max<std::size_t>(2, 1 + static_cast<std::size_t>(std::max(0, vctx->has_b_frames))));
                     if (!got_first_pts) {
                         got_first_pts = true;
                         wall_epoch_ms = yf.pts_ms;
+                        preroll_started_ms = yf.pts_ms;
                         if(!audio_anchored)audio_base_pts_ms_.store(yf.pts_ms);
                         if(!audio_active_)position_ms_=yf.pts_ms;
                         start_clock = std::chrono::steady_clock::now();
                         paused_offset_ms = 0;
                     }
                     std::lock_guard<std::mutex> lock(mutex_);
-                    video_ready_=true;
+                    active_max_queued_ = max_q;
                     diag_.decode.sample(decode_ms);
                     decode_ms=0;
                     diag_.decoded_video_frames++;
+                    diag_.has_b_frames = vctx->has_b_frames;
                     diag_.width = yf.width;
                     diag_.height = yf.height;
                     diag_.bit_depth = yf.bit_depth;
                     diag_.colorspace = yf.colorspace;
                     diag_.transfer = yf.transfer;
                     const auto now=position_ms_.load();
-                    vctx->skip_frame=skip_nonref(yf.pts_ms,now)?AVDISCARD_NONREF:AVDISCARD_DEFAULT;
-                    if (presentation(yf.pts_ms,now)==Presentation::Drop) continue;
-                    if(queued_==kMaxQueuedFrames)pop_frame();
+                    const int64_t lag_ms = now - yf.pts_ms;
+                    const bool past_startup = video_ready_ && (yf.pts_ms - preroll_started_ms >= 1000);
+                    if (past_startup) {
+                        if (is_uhd) {
+                            skip_nonref_active = skip_nonref(yf.pts_ms, now);
+                        } else if (lag_ms > 250) {
+                            if (++late_video_frames >= 6) skip_nonref_active = true;
+                        } else {
+                            late_video_frames = 0;
+                            if (lag_ms <= 80) skip_nonref_active = false;
+                        }
+                    } else {
+                        late_video_frames = 0;
+                        skip_nonref_active = false;
+                    }
+                    vctx->skip_frame = skip_nonref_active ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+                    if (video_ready_ && presentation(yf.pts_ms,now)==Presentation::Drop) continue;
+                    if(queued_>=active_max_queued_)pop_frame();
                     frame_at(queued_++)=std::move(yf);
+                    if (!video_ready_ && queued_ >= preroll_need) {
+                        video_ready_ = true;
+                        if (!audio_anchored) {
+                            wall_epoch_ms = frame_at(0).pts_ms;
+                            start_clock = std::chrono::steady_clock::now();
+                            paused_offset_ms = 0;
+                        }
+                    }
                     // EOF can release several frame-threaded pictures at once.
                     // Leave the rest in FFmpeg until presentation frees a slot.
-                    if(eof && queued_==kMaxQueuedFrames)return;
+                    if(eof && queued_>=active_max_queued_)return;
                 }
             }
         };
@@ -1160,7 +1254,8 @@ class NativeVideoPlayer {
         auto drain_audio = [&] {
             if (!actx || !swr) return;
             while (avcodec_receive_frame(actx, aframe) == 0 && !closing_.load()) {
-                const auto pts=relative_pts(aframe,atb);
+                if (aframe->flags & AV_FRAME_FLAG_DISCARD) continue;
+                const auto pts=relative_pts(aframe,atb,position_ms_.load());
                 if (pts<discard_before) continue;
                 if (!audio_anchored) {
                     audio_anchored=true;
@@ -1206,6 +1301,12 @@ class NativeVideoPlayer {
                 av_frame_unref(vframe);
                 av_frame_unref(aframe);
                 vctx->skip_frame=AVDISCARD_DEFAULT;
+                skip_nonref_active = false;
+                late_video_frames = 0;
+                has_last_video_pts = false;
+                last_video_pts_ms = seek_ms;
+                last_step_ms = default_step_ms;
+                preroll_started_ms = seek_ms;
                 avcodec_flush_buffers(vctx);
                 if (actx) avcodec_flush_buffers(actx);
                 if (swr) {
@@ -1257,13 +1358,14 @@ class NativeVideoPlayer {
             // Always update playback clock even when the video queue is full or at EOF.
             update_clock();
 
-            std::size_t qlen = 0;
+            std::size_t qlen = 0, qmax = 3;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 qlen = queued_;
+                qmax = active_max_queued_;
             }
             // A full video queue must not prevent demuxing the next audio packet.
-            bool wait_for_video=qlen>=kMaxQueuedFrames;
+            bool wait_for_video=qlen>=qmax;
 #ifndef TROFY_HOST_VIDEO_TEST
             if(audio_active_ && audio_empty_ && !eof)wait_for_video=false;
 #endif
@@ -1290,6 +1392,10 @@ class NativeVideoPlayer {
                 eof = true;
                 (void)send_video(nullptr);
                 drain_video();
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (queued_) video_ready_ = true;
+                }
                 if (has_audio && actx && swr) {
                     (void)avcodec_send_packet(actx, nullptr);
                     drain_audio();
@@ -1306,10 +1412,10 @@ class NativeVideoPlayer {
 
             if (pkt->stream_index == vidx) {
                 int sr = send_video(pkt);
-                drain_video();
+                drain_video(sr == AVERROR(EAGAIN));
                 if (sr == AVERROR(EAGAIN)) {
                     (void)send_video(pkt);
-                    drain_video();
+                    drain_video(true);
                 }
             } else if (has_audio && pkt->stream_index == aidx && actx && swr) {
                 int sr = avcodec_send_packet(actx, pkt);
@@ -1462,6 +1568,7 @@ public:
         stream_.close();
         release_audio();
         clear_queues();
+        active_max_queued_ = 3;
         running_.store(false);
         paused_.store(false);
     }

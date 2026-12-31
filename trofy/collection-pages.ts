@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { PageCache } from "./page-cache";
-import type { Memory } from "./model";
+import { isVideoMemory, type Memory } from "./model";
 import type { Snapshot } from "./startup";
 export interface CollectionPage extends Snapshot {
   mediaCursor?: string;
@@ -16,6 +16,7 @@ export interface MediaIndexEntry {
   videos: number;
   memories: Memory[];
   mediaMore: boolean;
+  mediaCursor?: string;
   countsComplete: boolean;
 }
 interface MediaIndexPayload {
@@ -189,6 +190,19 @@ export function getIndexedMediaMemories(gameId: string): Memory[] | undefined {
   if (entry.total > 0 && entry.memories.length === 0) return undefined;
   return entry.memories;
 }
+export function getRecentIndexedMemories(visibleIds: Set<string>, limit: number): Memory[] {
+  if (!mediaIndexReady || limit <= 0) return [];
+  const rows: Memory[] = [];
+  for (const [gid, entry] of mediaIndex) {
+    if (!visibleIds.has(gid) || !entry.memories.length) continue;
+    for (const m of entry.memories) {
+      rows.push(m);
+      if (rows.length >= limit * 4) break;
+    }
+    if (rows.length >= 64) break;
+  }
+  return rows;
+}
 function getIndexedMediaPage(gameId: string): CollectionPage | undefined {
   if (!mediaIndexReady || !/^(PPSA|CUSA|CUST)\d{5}$/.test(gameId)) return undefined;
   const entry = mediaIndex.get(gameId);
@@ -203,7 +217,7 @@ function getIndexedMediaPage(gameId: string): CollectionPage | undefined {
     games: [],
     trophies: [],
     memories: entry.memories,
-    mediaCursor: "",
+    mediaCursor: entry.mediaCursor ?? "",
     mediaMore: entry.mediaMore,
     mediaTotal: entry.total,
     mediaPhotos: entry.photos,
@@ -360,7 +374,7 @@ function mergeUniqueMemories(current: Memory[], incoming: Memory[], gameId: stri
 
 function countByKind(rows: Memory[]): { total: number; photos: number; videos: number } {
   let photos = 0, videos = 0;
-  for (const m of rows) { if (m.kind === "video") videos++; else photos++; }
+  for (const m of rows) { if (isVideoMemory(m)) videos++; else photos++; }
   return { total: rows.length, photos, videos };
 }
 
@@ -446,6 +460,8 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
       accumulated = mergeUniqueMemories([], cachedFirst.memories, gameId);
       const firstComplete = !cachedFirst.mediaMore && cachedFirst.mediaCountsComplete !== false;
       const c = rememberCounts(cachedFirst, firstComplete);
+      nextCursor = cachedFirst.mediaCursor ?? "";
+      const hasContinuation = Boolean(cachedFirst.mediaMore && nextCursor);
       setState({
         gameId,
         memories: accumulated,
@@ -454,16 +470,19 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
         videos: c ? c.videos : 0,
         countsComplete: Boolean(c),
         complete: firstComplete,
-        loading: Boolean(cachedFirst.mediaMore && cachedFirst.mediaCursor),
+        loading: hasContinuation,
         error: false,
-        hasMore: Boolean(cachedFirst.mediaMore),
+        hasMore: hasContinuation,
       });
       if (firstComplete) return;
-      nextCursor = cachedFirst.mediaCursor ?? "";
       seenCursors.add("");
       if (!nextCursor) return;
     } else if (indexedEntry && indexedEntry.memories.length) {
       accumulated = mergeUniqueMemories([], indexedEntry.memories, gameId);
+      if (indexedEntry.mediaCursor) {
+        nextCursor = indexedEntry.mediaCursor;
+        seenCursors.add("");
+      }
       setState({
         gameId,
         memories: accumulated,
@@ -496,6 +515,7 @@ export function useGameMediaLibrary(gameId: string, enabled: boolean): GameMedia
       nextCursor = cursor;
       seenCursors.add(cursor);
       pageCount++;
+      setState(prev => prev.gameId !== gameId ? prev : { ...prev, loading: true, requestNext: undefined });
       const refKey = `media:${gameId}:${cursor}`;
       references.set(refKey, (references.get(refKey) ?? 0) + 1);
       load("media", gameId, cursor, () => isCurrent() && (references.get(refKey) ?? 0) > 0).then(

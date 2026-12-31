@@ -560,6 +560,37 @@ int main(int argc, char** argv) {
     if (argc >= 6 && argv[5][0]) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
+    if (argc >= 7 && argv[6][0]) {
+        trofy::NativeVideoPlayer hp;
+        const int initial = nonzero_grains;
+        assert(hp.open(1, argv[6]));
+        int64_t prev_pts = -1;
+        int frames_seen = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline && hp.running()) {
+            trofy::YuvFrame f;
+            if (hp.next_frame(f)) {
+                assert(f.width == 1920 && f.height == 1080);
+                if (frames_seen == 0) assert(f.pts_ms >= 0 && f.pts_ms < 500);
+                assert(f.pts_ms > prev_pts);
+                prev_pts = f.pts_ms;
+                ++frames_seen;
+            }
+            const auto d = hp.diagnostics();
+            if (frames_seen >= 8 && d.audio_status == "aud:ok" && nonzero_grains > initial) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto d = hp.diagnostics();
+        assert(frames_seen >= 8);
+        assert((d.active_thread_type & FF_THREAD_FRAME) != 0);
+        assert(d.has_b_frames > 0);
+        assert(d.target_fps >= 59 && d.target_fps <= 60);
+        assert(d.audio_status == "aud:ok");
+        assert(hp.progress().error.empty());
+        hp.shutdown();
+        std::printf("PASS [H264-1080p60-High-BFrames-MP4]: frames=%d target_fps=%d bframes=%d thread_type=%d aud=%s\n",
+                    frames_seen, d.target_fps, d.has_b_frames, d.active_thread_type, d.audio_status.c_str());
+    }
 
     {
         auto expect_audio_err=[&](const char* expected, bool released_before_status){
@@ -598,7 +629,7 @@ int main(int argc, char** argv) {
         assert(saw_drain && !audio_owned);
         std::puts("PASS: stage-tagged AudioOut errors, busy/port-full retry, drain, and UI handoff");
     }
-    // Block AudioOut while the decoder fills all three slots. Neither
+    // Block AudioOut while the decoder fills the frame ring. Neither
     // presentation nor seek invalidation may wait on the device write.
     {
         trofy::NativeVideoPlayer player;
@@ -609,7 +640,10 @@ int main(int argc, char** argv) {
             assert(std::chrono::steady_clock::now()<deadline);
             ::usleep(1000);
         }
-        assert(player.diagnostics().decoded_video_frames==3);
+        const auto max_q=static_cast<int64_t>(trofy::max_queued_frames_for(320,180,8));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const auto filled=player.diagnostics().decoded_video_frames;
+        assert(filled>=3 && filled<=max_q);
         trofy::YuvFrame frame;
         assert(player.next_frame(frame));
         player.command("pause");

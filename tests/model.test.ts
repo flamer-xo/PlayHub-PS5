@@ -70,3 +70,14 @@ test("formatPlaytime supports Days & Months human mode and Exact mode cleanly", 
   assert.equal(formatPlaytime(50 * 60 + 37, "exact"), "50 h 37 min");
   assert.equal(formatPlaytime(45, "exact"), "45 min");
 });
+test("isVideoMemory unifies photo/video classification across kind, format, and case-insensitive extensions", async () => {
+  const { isVideoMemory } = await import("../trofy/model.ts");
+  assert.equal(isVideoMemory({ id: "video/NPXS40087/PPSA00001/001/clip.mp4", kind: "video" }), true);
+  assert.equal(isVideoMemory({ id: "video/_QkVidEdt/ASTRO BOT/Trophy Clip.MP4", kind: "image" }), true);
+  assert.equal(isVideoMemory({ id: "video/NPXS40087/PPSA00001/001/clip.WEBM", kind: "image" }), true);
+  assert.equal(isVideoMemory({ id: "video/custom/clip.bin", kind: "image", format: "MP4" }), true);
+  assert.equal(isVideoMemory({ id: "video/custom/clip.mkv", kind: "image" }), true);
+  assert.equal(isVideoMemory({ id: "photo/NPXS40087/PPSA00001/001/shot.jxr", kind: "image", format: "jxr" }), false);
+  assert.equal(isVideoMemory({ id: "photo/NPXS40087/PPSA00001/001/shot.PNG", kind: "image", format: "png" }), false);
+  assert.equal(isVideoMemory({ id: "photo/NPXS40087/PPSA00001/001/shot.jpg", kind: "image" }), false);
+});

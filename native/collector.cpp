@@ -426,14 +426,33 @@ std::string media_extension_if_valid(const std::string& category,const std::stri
     if(dot==std::string::npos||dot==0||dot+1>=filename.size())return {};
     auto ext=lower_ascii_str(filename.substr(dot+1));
     const bool is_img=(ext=="jxr"||ext=="png"||ext=="jpg"||ext=="jpeg");
-    const bool is_vid=(ext=="webm"||ext=="mp4");
+    const bool is_vid=(ext=="webm"||ext=="mp4"||ext=="mkv"||ext=="mov");
     if(allow_any_media&&(is_img||is_vid))return ext;
     if(category=="photo"&&is_img)return ext;
     if(category=="video"&&is_vid)return ext;
     return {};
 }
 bool media_ext_is_video(const std::string& ext){
-    return ext=="mp4"||ext=="webm";
+    auto low=lower_ascii_str(ext);
+    return low=="mp4"||low=="webm"||low=="mkv"||low=="mov";
+}
+bool media_item_is_video(const Json& item){
+    if(text(item,"kind",8)=="video")return true;
+    if(media_ext_is_video(text(item,"format",8)))return true;
+    auto id=text(item,"id",capture_key_limit);
+    auto dot=id.rfind('.');
+    return dot!=std::string::npos&&dot+1<id.size()&&media_ext_is_video(id.substr(dot+1));
+}
+std::string find_meta_media_ext(const std::vector<std::string>& entries,const std::string& base,const std::string& category){
+    auto prefix=base+".";
+    for(const auto& name:entries){
+        if(name.size()<=prefix.size()||name.compare(0,prefix.size(),prefix)!=0)continue;
+        auto raw_ext=name.substr(prefix.size());
+        auto low=lower_ascii_str(raw_ext);
+        if(category=="photo"&&(low=="jxr"||low=="png"||low=="jpg"||low=="jpeg"))return raw_ext;
+        if(category=="video"&&(low=="webm"||low=="mp4"||low=="mkv"||low=="mov"))return raw_ext;
+    }
+    return {};
 }
 std::string capture_title_from_filename(const std::string& filename,const std::string& category){
     auto dot=filename.rfind('.');
@@ -645,15 +664,31 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
     std::set<std::string> wanted_ids;
     std::map<std::string,std::string> norm_titles;
     std::map<std::string,std::string> explicit_links=extra_explicit_links;
-    struct Candidate {std::string id,category,shard,base,path,position;};
+    bool unified_page=false;
+    std::size_t unified_offset=0;
+    std::string filter_kind;
+    if(after.starts_with("p:")){
+        auto num=after.substr(2);
+        if(num.empty()||num.find_first_not_of("0123456789")!=std::string::npos)return;
+        unified_page=true;
+        unified_offset=static_cast<std::size_t>(std::strtoull(num.c_str(),nullptr,10));
+    }else if(after.starts_with("f:video:")||after.starts_with("f:photo:")){
+        const bool is_vid=after.starts_with("f:video:");
+        auto num=after.substr(8);
+        if(num.empty()||num.find_first_not_of("0123456789")!=std::string::npos)return;
+        unified_page=true;
+        filter_kind=is_vid?"video":"photo";
+        unified_offset=static_cast<std::size_t>(std::strtoull(num.c_str(),nullptr,10));
+    }
+    struct Candidate {std::string id,category,shard,base,path,position,matched_ext;};
     std::vector<Candidate> candidates;
-    // On first-page demand count beyond the returned window, keeping the
-    // cursor of the actual page. Never mark a timed-out scan complete.
+    // On single-game demand (first page or unified continuation/filter page),
+    // collect Layer 1 + Layer 2 together so counts, sorting, filtering and
+    // pagination ALWAYS share one exact source of truth and never drop Layer-2 videos/photos.
     const auto window=limit;
-    const bool count_all=trophy_filter.empty()&&after.empty()&&snapshot["games"].size()==1;
+    const bool count_all=trophy_filter.empty()&&snapshot["games"].size()==1&&(after.empty()||unified_page);
     if(count_all)limit=std::max<std::size_t>(limit,8192);
-    std::string window_cursor;
-    // Layer 1: Enumerate .meta entries across NPXS40087 (preserving exact pagination).
+    // Layer 1: Enumerate .meta entries across NPXS40087 (case-insensitive extensions).
     for(const auto& game:snapshot["games"]){
       auto id=game["id"].get<std::string>();
       wanted_ids.insert(id);
@@ -669,11 +704,13 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
         auto directory=roots.media+"/"+category+"/NPXS40087/"+id;
         for(const auto& shard:direct_entries(directory,context,scanned,partial,scan_limit)){
           if(shard.size()!=3||shard.find_first_not_of("0123456789abcdef")!=std::string::npos)continue;
-          for(const auto& filename:direct_entries(directory+"/"+shard,context,scanned,partial,scan_limit)){
+          auto shard_entries=direct_entries(directory+"/"+shard,context,scanned,partial,scan_limit);
+          for(const auto& filename:shard_entries){
             if(filename.size()!=29||filename.substr(24)!=".meta"||!capture_base(filename.substr(0,24)))continue;
             auto base=filename.substr(0,24),position=base+"/"+category+"/"+shard;
-            if(!after.empty()&&position>=after)continue;
-            candidates.push_back({id,category,shard,base,directory+"/"+shard+"/"+base,position});
+            if(!after.empty()&&!unified_page&&position>=after)continue;
+            auto matched_ext=find_meta_media_ext(shard_entries,base,category);
+            candidates.push_back({id,category,shard,base,directory+"/"+shard+"/"+base,position,std::move(matched_ext)});
           }
           if(!context.alive()||scanned>scan_limit)break;
         }
@@ -714,15 +751,24 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             }
             std::string suffix;
             struct stat media_st{};
-            auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
-            for(const auto& extension:extensions){File media(path+"."+extension,category=="photo"?capture_source_limit:8*1024*1024*1024ULL);
-                if(media.fd>=0&&media.original.st_size>0){suffix=extension;media_st=media.original;break;}}
+            const uint64_t media_cap=category=="photo"?capture_source_limit:8*1024*1024*1024ULL;
+            if(!candidate.matched_ext.empty()){
+                File media(path+"."+candidate.matched_ext,media_cap);
+                if(media.fd>=0&&media.original.st_size>0){suffix=candidate.matched_ext;media_st=media.original;}
+            }
+            if(suffix.empty()){
+                auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg","JXR","PNG","JPG","JPEG"}:std::vector<std::string>{"webm","mp4","WEBM","MP4","mkv","mov"};
+                for(const auto& extension:extensions){File media(path+"."+extension,media_cap);
+                    if(media.fd>=0&&media.original.st_size>0){suffix=extension;media_st=media.original;break;}}
+            }
             if(suffix.empty()){skipped++;return;}
+            auto low_suffix=lower_ascii_str(suffix);
+            const bool is_vid=media_ext_is_video(low_suffix);
             if(date_str.empty())date_str=capture_date_from_stat(media_st,base+"."+suffix);
             auto key=category+"/NPXS40087/"+id+"/"+shard+"/"+base+"."+suffix;
             seen_keys.insert(key);
-            Json item={{"id",key},{"gameId",id},{"title",category=="photo"?"Captura de tela":"Clipe de jogo"},
-                       {"kind",category=="photo"?"image":"video"},{"format",suffix},{"hdr",suffix=="jxr"},
+            Json item={{"id",key},{"gameId",id},{"title",is_vid?"Clipe de jogo":"Captura de tela"},
+                       {"kind",is_vid?"video":"image"},{"format",low_suffix},{"hdr",low_suffix=="jxr"},
                        {"date",std::move(date_str)},{"durationMs",duration_ms},{"trophyIds",Json::array()}};
             File ext(path+".ext",8192);auto extra=ext.read(0,ext.fd>=0?ext.original.st_size:0,context);
             auto links=parse(extra);auto bound=bindings.find(id);
@@ -740,14 +786,13 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
             snapshot["memories"].push_back(std::move(item));
         };
         process();
-        if(count_all&&snapshot["memories"].size()==window&&before<window)window_cursor=candidate.position;
         if(!context.alive()){if(snapshot["memories"].size()>before)cursor=candidate.position;partial=true;break;}
         cursor=candidate.position;
     }
-    // Layer 2 (when not filtering by a specific trophy & room remains on first page):
+    // Layer 2 (when not filtering by a specific trophy & room remains on first or unified page):
     // Query av_content.db read-only and scan ALL top-level capture namespaces
     // (explicitly covering _QkVidEdt, NPXS40087, and NPXS20001) recursively.
-    if(trophy_filter.empty()&&after.empty()&&!more&&snapshot["memories"].size()<limit&&context.alive()){
+    if(trophy_filter.empty()&&(after.empty()||unified_page)&&!more&&snapshot["memories"].size()<limit&&context.alive()){
         scan_av_content_db(roots,profile,all_profiles,wanted_ids,norm_titles,explicit_links,context,seen_keys,snapshot["memories"],limit);
         if(snapshot["memories"].size()<limit&&context.alive()){
             std::vector<DirectMediaCandidate> direct_items;
@@ -802,31 +847,50 @@ void collect_captures(const Roots& roots,unsigned profile,const Context& parent,
                 if(!seen_keys.insert(item.key).second)continue;
                 snapshot["memories"].push_back({
                     {"id",std::move(item.key)},{"gameId",std::move(item.game_id)},{"title",std::move(item.title)},
-                    {"kind",item.category=="photo"?"image":"video"},{"format",std::move(item.format)},{"hdr",item.format=="jxr"},
+                    {"kind",media_ext_is_video(item.format)?"video":"image"},{"format",std::move(item.format)},{"hdr",item.format=="jxr"},
                     {"date",std::move(item.date)},{"durationMs",0},{"trophyIds",Json::array()}
                 });
             }
         }
     }
     auto& items=snapshot["memories"];
+    std::sort(items.begin(),items.end(),[](const Json& a,const Json& b){
+        auto ad=a.value("date",""),bd=b.value("date","");
+        return ad==bd?a.value("id","")>b.value("id",""):ad>bd;
+    });
     if(count_all){
         const bool complete=!partial&&!more&&context.alive()&&items.size()<limit;
         snapshot["mediaCountsComplete"]=complete;
         if(complete){
             trofy::MediaCounts counts;
-            for(const auto& item:items)counts.add(item.value("kind","")=="video");
+            for(const auto& item:items)counts.add(media_item_is_video(item));
             snapshot["mediaTotal"]=counts.total;
             snapshot["mediaPhotos"]=counts.photos;
             snapshot["mediaVideos"]=counts.videos;
         }
+        if(!filter_kind.empty()){
+            Json filtered=Json::array();
+            const bool want_video=(filter_kind=="video");
+            for(auto& item:items){
+                if(media_item_is_video(item)==want_video)filtered.push_back(std::move(item));
+            }
+            items=std::move(filtered);
+        }
+        if(unified_offset>0){
+            if(unified_offset>=items.size())items.clear();
+            else items.erase(items.begin(),items.begin()+unified_offset);
+        }
         if(items.size()>window){
             items.erase(items.begin()+window,items.end());
-            if(!window_cursor.empty()){cursor=window_cursor;more=true;}
+            cursor=(filter_kind.empty()?std::string("p:"):("f:"+filter_kind+":"))+std::to_string(unified_offset+window);
+            more=true;
+        }else if(!partial){
+            cursor.clear();
+            more=false;
         }
     }
     if(partial&&cursor!=after)more=true;
     snapshot["mediaCursor"]=cursor;snapshot["mediaMore"]=more;
-    std::sort(items.begin(),items.end(),[](const Json& a,const Json& b){return a["date"]>b["date"];});
     snapshot["diagnostics"].push_back("MEDIA:OK:"+std::to_string(snapshot["memories"].size())+":SKIP:"+std::to_string(skipped)
         +":FORMAT:"+std::to_string(format)+(all_profiles?":ALL":":OWN")+(partial?":PARTIAL":":DONE"));
     if(partial)snapshot["partial"]=true;
@@ -2874,18 +2938,27 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                     for(const auto& shard:direct_entries(dir,context,game_scanned,game_partial,2048)){
                         if(!context.alive()){index_partial=true;break;}
                         if(shard.size()!=3||shard.find_first_not_of("0123456789abcdef")!=std::string::npos)continue;
-                        for(const auto& filename:direct_entries(dir+"/"+shard,context,game_scanned,game_partial,4096)){
+                        auto shard_entries=direct_entries(dir+"/"+shard,context,game_scanned,game_partial,4096);
+                        for(const auto& filename:shard_entries){
                             if(!context.alive()||all_memories.size()>=8192){index_partial=true;break;}
                             if(filename.size()!=29||filename.substr(24)!=".meta"||!capture_base(filename.substr(0,24)))continue;
                             auto base=filename.substr(0,24);
                             auto path=dir+"/"+shard+"/"+base;
                             if(!all_profiles&&!capture_owner(path+".dat",profile,context))continue;
                             std::string suffix;
-                            auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg"}:std::vector<std::string>{"webm","mp4"};
+                            const uint64_t media_cap=category=="photo"?capture_source_limit:8*1024*1024*1024ULL;
                             struct stat media_st{};
-                            for(const auto& ext:extensions){
-                                File media(path+"."+ext,category=="photo"?capture_source_limit:8*1024*1024*1024ULL);
-                                if(media.fd>=0&&media.original.st_size>0){suffix=ext;media_st=media.original;break;}
+                            auto matched_ext=find_meta_media_ext(shard_entries,base,category);
+                            if(!matched_ext.empty()){
+                                File media(path+"."+matched_ext,media_cap);
+                                if(media.fd>=0&&media.original.st_size>0){suffix=matched_ext;media_st=media.original;}
+                            }
+                            if(suffix.empty()){
+                                auto extensions=category=="photo"?std::vector<std::string>{"jxr","png","jpg","jpeg","JXR","PNG","JPG","JPEG"}:std::vector<std::string>{"webm","mp4","WEBM","MP4","mkv","mov"};
+                                for(const auto& ext:extensions){
+                                    File media(path+"."+ext,media_cap);
+                                    if(media.fd>=0&&media.original.st_size>0){suffix=ext;media_st=media.original;break;}
+                                }
                             }
                             if(suffix.empty())continue;
                             auto key=category+"/NPXS40087/"+id+"/"+shard+"/"+base+"."+suffix;
@@ -2908,9 +2981,11 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                                 seen_keys.erase(key);continue;
                             }
                             if(date.empty())date=capture_date_from_stat(media_st,base+"."+suffix);
+                            auto low_suffix=lower_ascii_str(suffix);
+                            const bool is_vid=media_ext_is_video(low_suffix);
                             all_memories.push_back({
-                                {"id",std::move(key)},{"gameId",id},{"title",category=="photo"?"Captura de tela":"Clipe de jogo"},
-                                {"kind",category=="photo"?"image":"video"},{"format",std::move(suffix)},{"hdr",false},
+                                {"id",std::move(key)},{"gameId",id},{"title",is_vid?"Clipe de jogo":"Captura de tela"},
+                                {"kind",is_vid?"video":"image"},{"format",std::move(low_suffix)},{"hdr",false},
                                 {"date",std::move(date)},{"durationMs",duration},{"trophyIds",Json::array()}
                             });
                         }
@@ -2965,7 +3040,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
                 if(!seen_keys.insert(item.key).second)continue;
                 all_memories.push_back({
                     {"id",std::move(item.key)},{"gameId",std::move(item.game_id)},{"title",std::move(item.title)},
-                    {"kind",item.category=="photo"?"image":"video"},{"format",item.format},{"hdr",item.format=="jxr"},
+                    {"kind",media_ext_is_video(item.format)?"video":"image"},{"format",item.format},{"hdr",item.format=="jxr"},
                     {"date",std::move(item.date)},{"durationMs",0},{"trophyIds",Json::array()}
                 });
             }
@@ -2989,7 +3064,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
             if(target_gid.empty()||mid.empty())return;
             auto& b=buckets[target_gid];
             if(!b.seen.insert(mid).second)return;
-            b.add(text(item,"kind",8)=="video");
+            b.add(media_item_is_video(item));
             b.items.push_back(std::move(item));
         };
         for(auto& mem:all_memories){
@@ -3023,7 +3098,7 @@ std::string collect(const Roots& roots,unsigned profile,std::atomic<bool>& cance
             }
             const bool more=slice.size()<b.total;
             total_items+=b.total;
-            index_obj[gid]={{"total",b.total},{"photos",b.photos},{"videos",b.videos},{"memories",std::move(slice)},{"mediaMore",more},{"countsComplete",!index_partial}};
+            index_obj[gid]={{"total",b.total},{"photos",b.photos},{"videos",b.videos},{"memories",std::move(slice)},{"mediaMore",more},{"mediaCursor",more?("p:"+std::to_string(slice.size())):""},{"countsComplete",!index_partial}};
         }
         Json resp={
             {"mode","live"},{"games",Json::array()},{"trophies",Json::array()},{"memories",Json::array()},

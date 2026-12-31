@@ -221,6 +221,38 @@ def main(binary):
             answer,status=run(binary,copy,struct.pack('<4sIQII',b'TFA3',1,12345,len(body),0),body)
             assert status==0 and struct.unpack('<IIII',answer[24:40])==(0,1,1,0)
             assert answer[40:]==b'\x00\x00\xff\xff'
+        # Mixed-media ASTRO BOT fixture: 38 Layer-1 .meta photos + 5 Layer-2 trophy .MP4 videos
+        # Verify counts match (43/38/5), pagination NEVER drops the 5 videos, and f:video:0 returns all 5 immediately.
+        with tempfile.TemporaryDirectory() as mix_dir:
+            copy=Path(mix_dir)/"copy";shutil.copytree(root,copy)
+            pdir=copy/"av_contents/photo/NPXS40087/PPSA00001/001";pdir.mkdir(parents=True)
+            for number in range(38):
+                base=f"20261020_12{number//60:02}{number%60:02}_{number:08}"
+                data=bytearray(1024);struct.pack_into("<II",data,0,0x13590001,1)
+                (pdir/(base+".dat")).write_bytes(data)
+                (pdir/(base+".meta")).write_text(json.dumps({"appVerTitleId":"PPSA00001","segmentInfo":{"start":1792497600000+number*1000,"end":1792497600000+number*1000}}))
+                (pdir/(base+".png")).write_bytes(red)
+            vdir=copy/"av_contents/video/_QkVidEdt/PPSA00001";vdir.mkdir(parents=True)
+            for v in range(5):
+                (vdir/f"20261010_01010{v}_trophy.MP4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            cursor=b"";seen=[];vid_seen=[]
+            for _ in range(5):
+                query=struct.pack("<II10s102s",2400,2,b"PPSA00001",cursor)
+                answer,status=run(binary,copy,struct.pack("<4sIQII",b"TFD3",1,12345,len(query),0),query)
+                page=json.loads(answer[24:]);assert status==0
+                if not cursor:
+                    assert page["mediaCountsComplete"] and (page["mediaTotal"],page["mediaPhotos"],page["mediaVideos"])==(43,38,5), page
+                for m in page["memories"]:
+                    seen.append(m["id"])
+                    if m["kind"]=="video": vid_seen.append(m["id"])
+                if not page["mediaMore"]: break
+                cursor=page["mediaCursor"].encode()
+            assert len(seen)==43 and len(set(seen))==43 and len(vid_seen)==5, (len(seen),len(vid_seen))
+            fq=struct.pack("<II10s102s",2400,2,b"PPSA00001",b"f:video:0")
+            fa,fs=run(binary,copy,struct.pack("<4sIQII",b"TFD3",1,12345,len(fq),0),fq)
+            fpage=json.loads(fa[24:]);assert fs==0 and not fpage["mediaMore"]
+            assert (fpage["mediaTotal"],fpage["mediaPhotos"],fpage["mediaVideos"])==(43,38,5)
+            assert len(fpage["memories"])==5 and all(m["kind"]=="video" for m in fpage["memories"])
         # A request which cannot fit the original must fail without sending
         # a resized substitute, allocating beyond budget or accepting paths.
         small=struct.pack('<IIII',1,2000,1,0)+struct.pack('<I160s',1,b'PPSA00001')

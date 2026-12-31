@@ -11,7 +11,7 @@ import {language} from "./i18n";
 import { useOriginalArt, useOriginalArtState } from "./original-art";
 import { art } from "./art";
 import { perimeterPath } from "./visual-geometry";
-import type { Game, Memory, Tier, Trophy } from "./model";
+import { isVideoMemory, type Game, type Memory, type Tier, type Trophy } from "./model";
 import { hours, percent, complete, gameHours, trophyCount, playedDate } from "./model";
 import { tvThemes, type ThemePalette } from "./themes";
 import { cardRadius } from "./ui-config";
@@ -546,13 +546,14 @@ export function MemoryTile({
   navigation?: Record<string,string>;
   onFocus?: ()=>void;
 }) {
+  const isVideo = isVideoMemory(memory);
   const image = useOriginalArtState("mediaThumb", memory.id, !memory.artKey);
   const source = image.source ?? art[memory.artKey as keyof typeof art];
   return (
     <Button
       p={p}
       onPress={onPress}
-      label={`${memory.kind === "video" ? "Abrir prévia do vídeo" : "Abrir imagem"}: ${memory.title}`}
+      label={`${isVideo ? "Abrir prévia do vídeo" : "Abrir imagem"}: ${memory.title}`}
       focusKey={`memory-${memory.id}`}
       {...navigation}
       onFocus={onFocus}
@@ -567,13 +568,13 @@ export function MemoryTile({
       <View style={{ width: width - 8, height, borderRadius: 10, overflow: "hidden", backgroundColor: p.soft }}>
         {source ? <Image source={source} resizeMode="cover" style={{ width: width - 8, height }} />
           : <View style={{ width: width - 8, height, alignItems: "center", justifyContent: "center", gap: 6 }}><Icon name="image" size={30} color={p.muted} /><Label size={13} color={p.muted}>{image.pending ? "Carregando prévia" : "Prévia indisponível"}</Label></View>}
-        {memory.kind === "video" ? <Box x={10} y={height - 34} w={110} h={26} c="#112236E8" style={{ borderRadius: 5, flexDirection: "row", alignItems: "center", gap: 5, paddingLeft: 7 }}><Icon name="play" size={15} color="#FFFFFF" /><Label size={12} color="#FFFFFF">Prévia do clipe</Label></Box> : null}
+        {isVideo ? <Box x={10} y={height - 34} w={110} h={26} c="#112236E8" style={{ borderRadius: 5, flexDirection: "row", alignItems: "center", gap: 5, paddingLeft: 7 }}><Icon name="play" size={15} color="#FFFFFF" /><Label size={12} color="#FFFFFF">Prévia do clipe</Label></Box> : null}
       </View>
       <Label translate={false} size={16} color={p.ink} lines={1}>
         {captureTitle(memory.title)}
       </Label>
       <Label size={13} color={p.muted} lines={1}>
-        {playedDate(memory.date)} · {memory.kind === "video" ? "Prévia de vídeo" : "Imagem"}
+        {playedDate(memory.date)} · {isVideo ? "Prévia de vídeo" : "Imagem"}
       </Label>
     </Button>
   );
@@ -591,7 +592,7 @@ export function GameBackdrop({ game, p, cachedSource }: { game: Game; p: Colors;
 }
 
 export function MemoryImage({ memory, width, height }: { memory: Memory; width: number; height: number }) {
-  const kind = memory.kind === "video" ? "mediaThumb" : "photo";
+  const kind = isVideoMemory(memory) ? "mediaThumb" : "photo";
   const original = useOriginalArtState(kind, memory.id, !memory.artKey);
   const thumbFallback = !original.source && !memory.artKey && kind === "photo" ? (() => {
     try { return globalThis.__trofyArtwork?.peek?.("mediaThumb", memory.id)?.source; } catch { return undefined; }

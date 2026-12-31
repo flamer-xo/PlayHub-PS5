@@ -296,6 +296,17 @@ if(__case==="gallery-filtered"){
  key("back");key("down");
  check(![...__qa.warm].some(id=>id.startsWith("PPSA00001-")),"game switch cancels stale thumbnails");
 }
+if(__case==="gallery-astrobot"){
+ const frames=(n=12)=>{while(n--){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
+ const tiles=()=>JSON.parse(__ps5ReactInspect()).filter(n=>n.focusKey?.startsWith("memory-"));
+ __ps5ReactFocus("nav-gallery");__ps5ReactDispatch("confirm");frames(20);
+ check(textExists("Todos 43")&&textExists("Fotos 38")&&textExists("Vídeos 5"),"ASTRO BOT counts show 43/38/5");
+ __ps5ReactDispatch("triangle");frames(20);
+ __ps5ReactDispatch("triangle");frames(40);
+ check(!textExists("Nenhum vídeo para este jogo."),"Videos filter never renders false empty state when count is 5");
+ check(tiles().length===5&&tiles().every(n=>n.focusKey.includes(".MP4")),"Videos filter auto-fetches and displays all 5 videos from later pages");
+ check(__qa.errors.length===0,"gallery-astrobot has zero UI errors");
+}
 if(__case==="gallery-large"){
  const frames=(n=8)=>{while(n--){NativeUI.tick(16);__ps5ReactFrame(16);NativeUI.commit();}};
  const key=a=>{__ps5ReactDispatch(a);frames();};

@@ -556,7 +556,9 @@ int main(int argc,char** argv){
     auto data=trofy::collect(roots,request.profile,canceled,budget,page);
 #ifdef TROFY_DISK_HELPER
     if(sceUserServiceGetForegroundUser(&current)||static_cast<unsigned>(current)!=request.profile||!trofy_payload_connected())return 1;
-    if(page.kind!="media-index"){
+    if(page.kind=="media-index"){
+        if(disk)trofy::update_recent_memories(request.profile,data);
+    }else{
         if(disk)data=trofy::update_catalog(request.profile,data);
         auto snapshot=trofy::parse_catalog(trofy::public_catalog(data));
         if(trofy::valid_catalog(snapshot)){
