@@ -275,7 +275,7 @@ if(__case==="gallery-polish"||layoutStress){
     prefetchPhoto(key){__qa.cachedPhotos.add(key);},
     video(key){__qa.videos.push(key);return true;},
     playing(){return true;},
-    progress(){return {positionMs:5000,durationMs:29000,paused:false,playing:true};},
+    progress(){return __qa.progress ?? {positionMs:5000,durationMs:29000,paused:false,playing:true};},
     control(action){if(action==="dismiss"){__qa.photo="";__qa.dismissed=true;}else __qa.commands.push(action);}
   };
 }

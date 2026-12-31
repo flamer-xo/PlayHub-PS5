@@ -670,6 +670,24 @@ if(__case==="gallery-polish"){
  __qa.commands=[];
  focus("memory-PPSA00001-3.mp4");press("confirm");check(!__qa.hud,"MP4 opens with HUD OFF");press("confirm");press("confirm");press("left");press("right");press("square");press("back");
  check(__qa.videos.includes("PPSA00001-3.mp4")&&__qa.commands.join(",")==="pause,resume,rewind,forward,stop","MP4 native controls and cleanup");
+ // Verify instant coalesced +/-10s seek UI updates and zero snap-back on stale seeking progress.
+ __qa.progress={positionMs:5000,durationMs:45000,paused:false,playing:true,seeking:true};
+ focus("memory-PPSA00001-3.mp4");press("confirm");press("square");frames(12);
+ check(textExists("0:05 / 0:45"),"initial MP4 timestamp renders on HUD");
+ press("right");check(textExists("0:15 / 0:45"),"single +10s seek updates timestamp immediately");
+ press("right");press("right");check(textExists("0:35 / 0:45"),"rapid +10s x3 coalesces to +30s");
+ press("right");check(textExists("0:45 / 0:45"),"+10s seek clamps to clip duration");
+ press("left");check(textExists("0:35 / 0:45"),"-10s seek updates immediately from coalesced target");
+ frames(20);
+ check(textExists("0:35 / 0:45"),"stale pre-seek progress while seeking never snaps back");
+ __qa.progress={positionMs:35000,durationMs:45000,paused:false,playing:true,seeking:false};
+ frames(20);
+ check(textExists("0:35 / 0:45"),"hands back cleanly once seeking completes");
+ __qa.progress={positionMs:36000,durationMs:45000,paused:false,playing:true,seeking:false};
+ frames(20);
+ check(textExists("0:36 / 0:45"),"live clock advances after seek settles");
+ __qa.progress=null;
+ press("back");
  check(!__qa.errors.length,"polished gallery runs without errors");
 }
 if(layoutStress){

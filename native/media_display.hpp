@@ -474,15 +474,25 @@ void main(){
             JS_SetPropertyStr(ctx, obj, "durationMs", JS_NewInt64(ctx, info.duration_ms));
             JS_SetPropertyStr(ctx, obj, "paused", JS_NewBool(ctx, info.paused));
             JS_SetPropertyStr(ctx, obj, "playing", JS_NewBool(ctx, info.playing));
+            JS_SetPropertyStr(ctx, obj, "seeking", JS_NewBool(ctx, info.seeking));
             const auto d=self.player_.diagnostics();
             auto telemetry=d.video_codec+" · "+std::to_string(d.width)+"×"+std::to_string(d.height)
                 +" · "+std::to_string(d.actual_fps)+"/"+std::to_string(d.target_fps)
                 +" fps · "+std::to_string(d.sync_ms)+" ms";
-            char stages[160]{};
-            std::snprintf(stages,sizeof(stages)," · dec %.1fms · upl %.1fms · ui %.1fms · loop %.1fms",
-                          d.decode.ms,self.upload_.ms,self.ui_.ms,self.loop_.ms);
+            char stages[256]{};
+            std::snprintf(stages,sizeof(stages),
+                " · dec %.1fms · upl %.1fms · ui %.1fms · loop %.1fms",
+                d.decode.ms,self.upload_.ms,self.ui_.ms,self.loop_.ms);
             telemetry+=stages;
             telemetry+=" · "+d.audio_status;
+            char detail[192]{};
+            std::snprintf(detail,sizeof(detail),
+                " · thr:%d/%d d:%.1f io:%.1f sk:%llu drp:%llu fmt:%s",
+                d.active_thread_type,d.thread_count,d.decode.ms,d.io_read.ms,
+                static_cast<unsigned long long>(d.avio_seeks),
+                static_cast<unsigned long long>(d.dropped_frames),
+                d.pix_fmt.empty()?"?":d.pix_fmt.c_str());
+            telemetry+=detail;
             JS_SetPropertyStr(ctx,obj,"telemetry",JS_NewString(ctx,telemetry.c_str()));
             if (!info.error.empty()) JS_SetPropertyStr(ctx, obj, "error", JS_NewString(ctx, info.error.c_str()));
             return obj;

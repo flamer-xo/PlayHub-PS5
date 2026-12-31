@@ -560,10 +560,10 @@ int main(int argc, char** argv) {
     if (argc >= 6 && argv[5][0]) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
-    if (argc >= 7 && argv[6][0]) {
+    auto verify_h264_high = [&](const char* name, const char* key, int min_fps, int max_fps, const char* expected_pix_fmt) {
         trofy::NativeVideoPlayer hp;
         const int initial = nonzero_grains;
-        assert(hp.open(1, argv[6]));
+        assert(hp.open(1, key));
         int64_t prev_pts = -1;
         int frames_seen = 0;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -572,6 +572,9 @@ int main(int argc, char** argv) {
             if (hp.next_frame(f)) {
                 assert(f.width == 1920 && f.height == 1080);
                 if (frames_seen == 0) assert(f.pts_ms >= 0 && f.pts_ms < 500);
+                if (expected_pix_fmt && std::strcmp(expected_pix_fmt, "yuvj420p") == 0) {
+                    assert(f.full_range);
+                }
                 assert(f.pts_ms > prev_pts);
                 prev_pts = f.pts_ms;
                 ++frames_seen;
@@ -583,13 +586,45 @@ int main(int argc, char** argv) {
         const auto d = hp.diagnostics();
         assert(frames_seen >= 8);
         assert((d.active_thread_type & FF_THREAD_FRAME) != 0);
+        assert(d.thread_count == 4);
         assert(d.has_b_frames > 0);
-        assert(d.target_fps >= 59 && d.target_fps <= 60);
+        assert(d.target_fps >= min_fps && d.target_fps <= max_fps);
         assert(d.audio_status == "aud:ok");
+        assert(!d.pix_fmt.empty());
+        if (expected_pix_fmt) assert(d.pix_fmt == expected_pix_fmt);
         assert(hp.progress().error.empty());
+        // Verify instant coalesced +/-10s seeks never snap back to pre-seek frames.
+        const auto before_seek = hp.progress();
+        const int64_t dur = before_seek.duration_ms;
+        if (dur >= 35000) {
+            hp.command("forward");
+            hp.command("forward");
+            hp.command("forward");
+            const auto after_3 = hp.progress();
+            assert(after_3.seeking);
+            assert(after_3.position_ms == trofy::clip_time(before_seek.position_ms + 30000, dur));
+            hp.command("rewind");
+            const auto after_rev = hp.progress();
+            assert(after_rev.seeking);
+            assert(after_rev.position_ms == trofy::clip_time(after_3.position_ms - 10000, dur));
+        } else {
+            hp.seek_ms(1200);
+            const auto after_s = hp.progress();
+            assert(after_s.seeking && after_s.position_ms == trofy::clip_time(1200, dur));
+        }
         hp.shutdown();
-        std::printf("PASS [H264-1080p60-High-BFrames-MP4]: frames=%d target_fps=%d bframes=%d thread_type=%d aud=%s\n",
-                    frames_seen, d.target_fps, d.has_b_frames, d.active_thread_type, d.audio_status.c_str());
+        std::printf("PASS [%s]: frames=%d target_fps=%d bframes=%d thr=%d/%d sk=%llu drp=%llu fmt=%s aud=%s\n",
+                    name, frames_seen, d.target_fps, d.has_b_frames,
+                    d.active_thread_type, d.thread_count,
+                    static_cast<unsigned long long>(d.avio_seeks),
+                    static_cast<unsigned long long>(d.dropped_frames),
+                    d.pix_fmt.c_str(), d.audio_status.c_str());
+    };
+    if (argc >= 7 && argv[6][0]) {
+        verify_h264_high("H264-1080p60-High-BFrames-MP4", argv[6], 59, 60, "yuv420p");
+    }
+    if (argc >= 8 && argv[7][0]) {
+        verify_h264_high("H264-1080p30-High-BFrames-YUVJ420P-MP4", argv[7], 29, 31, "yuvj420p");
     }
 
     {
@@ -648,6 +683,7 @@ int main(int argc, char** argv) {
         assert(player.next_frame(frame));
         player.command("pause");
         player.seek_ms(1000);
+        assert(player.progress().position_ms == 1000 && player.progress().seeking);
         assert(!player.next_frame(frame));
         hold_audio=false;
         player.shutdown();

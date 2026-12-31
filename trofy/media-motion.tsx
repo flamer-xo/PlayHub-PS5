@@ -8,7 +8,7 @@ declare global {
     video(key:string):boolean;
     control(action:"pause"|"resume"|"rewind"|"forward"|"stop"|"dismiss"):void;
     playing():boolean;
-    progress?():{positionMs:number;durationMs:number;paused:boolean;playing:boolean;error?:string};
+    progress?():{positionMs:number;durationMs:number;paused:boolean;playing:boolean;seeking?:boolean;telemetry?:string;error?:string};
   } | undefined;
 }
 

@@ -161,9 +161,12 @@ static void test_playback() {
 
 struct Reader {
     int64_t pos=0;
+    std::atomic<int> read_calls{0};
+    std::atomic<int> seek_calls{0};
     int64_t size() const { return 6*1024*1024; }
-    int64_t seek(int64_t n,int) { return pos=n; }
+    int64_t seek(int64_t n,int) { seek_calls.fetch_add(1); return pos=n; }
     int read(unsigned char* dst,int n,const std::atomic<bool>&) {
+        read_calls.fetch_add(1);
         n=std::min<int64_t>(size()-pos,n);
         for(int i=0;i<n;i++)dst[i]=(pos+i)%251;
         pos+=n;
@@ -209,6 +212,8 @@ int main(){
     const auto pq_pos=gl.find("if(transfer==1)");
     assert(pq_pos!=gl.npos);
     assert(gl.find("bt2020ToBt709(lin)",pq_pos)<gl.find("toneMapFilmic(lin)",pq_pos));
+    assert(gl.find("\"seeking\"")!=gl.npos);
+    assert(gl.find("thr:%d/%d d:%.1f io:%.1f sk:%llu drp:%llu fmt:%s")!=gl.npos);
 
     std::ifstream player_file("native/video_player.hpp");
     std::string player_src{std::istreambuf_iterator<char>(player_file),{}};
@@ -299,5 +304,21 @@ int main(){
     assert(ahead.read(buf.data(),2)==2&&buf[1]==125);
     assert(ahead.seek(-1,2)==reader.size()-1);
     assert(ahead.read(buf.data(),2)==1&&ahead.read(buf.data(),2)==0);
+    // Simulate non-interleaved MP4 video/audio chunk ping-pong between 256 KiB and 4.5 MiB.
+    const int64_t off_a = 256 * 1024;
+    const int64_t off_b = 4 * 1024 * 1024 + 512 * 1024;
+    assert(ahead.seek(off_a, 0) == off_a && ahead.read(buf.data(), 1024) == 1024 && buf[0] == (off_a % 251));
+    assert(ahead.seek(off_b, 0) == off_b && ahead.read(buf.data(), 1024) == 1024 && buf[0] == (off_b % 251));
+    const int reads_after_warm = reader.read_calls.load();
+    const int seeks_after_warm = reader.seek_calls.load();
+    for (int i = 0; i < 20; ++i) {
+        const int64_t target = (i % 2 == 0) ? off_a : off_b;
+        assert(ahead.seek(target, 0) == target);
+        assert(ahead.read(buf.data(), 4096) == 4096);
+        assert(buf[0] == (target % 251) && buf[4095] == ((target + 4095) % 251));
+    }
+    assert(reader.read_calls.load() == reads_after_warm);
+    assert(reader.seek_calls.load() == seeks_after_warm);
+    assert(ahead.cache_hits() > 0);
     ahead.stop();
 }

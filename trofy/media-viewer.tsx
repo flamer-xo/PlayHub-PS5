@@ -77,6 +77,9 @@ export function MediaViewer({
   const [videoError, setVideoError] = useState("");
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(active.durationMs ?? 0);
+  const positionRef = useRef(0);
+  const durationRef = useRef(active.durationMs ?? 0);
+  const pendingSeekRef = useRef<{ targetMs: number; expiresAt: number } | null>(null);
 
   const video = active.kind === "video";
   const playableVideo = video && /\.(mp4|webm)$/i.test(active.id);
@@ -131,6 +134,9 @@ export function MediaViewer({
     setPaused(false);
     setVideoError("");
     setTelemetry("");
+    pendingSeekRef.current = null;
+    positionRef.current = 0;
+    durationRef.current = active.durationMs ?? 0;
     setPositionMs(0);
     setDurationMs(active.durationMs ?? 0);
     if (!playableVideo || !display?.video(active.id)) {
@@ -146,17 +152,36 @@ export function MediaViewer({
     function poll() {
       const info = display?.progress?.();
       if (info) {
-        setTelemetry((info as { telemetry?: string }).telemetry ?? "");
-        setPositionMs(info.positionMs);
-        if (info.durationMs > 0) setDurationMs(info.durationMs);
+        setTelemetry(info.telemetry ?? "");
+        if (info.durationMs > 0) {
+          durationRef.current = info.durationMs;
+          setDurationMs(info.durationMs);
+        }
+        const pending = pendingSeekRef.current;
+        if (pending) {
+          const settled =
+            info.seeking === false ||
+            (info.seeking === undefined && Math.abs(info.positionMs - pending.targetMs) <= 2000) ||
+            Date.now() >= pending.expiresAt;
+          if (settled) {
+            pendingSeekRef.current = null;
+            positionRef.current = info.positionMs;
+            setPositionMs(info.positionMs);
+          }
+        } else {
+          positionRef.current = info.positionMs;
+          setPositionMs(info.positionMs);
+        }
         if (info.error) setVideoError(info.error);
         if (!info.playing) {
+          pendingSeekRef.current = null;
           setPlaying(false);
           setPaused(false);
           display?.control("stop");
           return;
         }
       } else if (!display?.playing()) {
+        pendingSeekRef.current = null;
         setPlaying(false);
         setPaused(false);
         display?.control("stop");
@@ -167,6 +192,7 @@ export function MediaViewer({
     timer = setTimeout(poll, 150);
     return () => {
       clearTimeout(timer);
+      pendingSeekRef.current = null;
       display.control("stop");
     };
   }, [active.id, playableVideo, display]);
@@ -194,6 +220,14 @@ export function MediaViewer({
     if (event.type !== "move" || !(event.direction === "left" || event.direction === "right")) return;
     const left = event.direction === "left";
     if (playing) {
+      const dur = durationRef.current || (active.durationMs ?? 0);
+      const pending = pendingSeekRef.current;
+      const base = pending && Date.now() < pending.expiresAt ? pending.targetMs : positionRef.current;
+      const raw = base + (left ? -10000 : 10000);
+      const target = Math.max(0, dur > 0 ? Math.min(dur, raw) : raw);
+      pendingSeekRef.current = { targetMs: target, expiresAt: Date.now() + 2500 };
+      positionRef.current = target;
+      setPositionMs(target);
       display?.control(left ? "rewind" : "forward");
     } else {
       step(left ? -1 : 1);
@@ -269,7 +303,7 @@ export function MediaViewer({
                 <Label translate={false} size={24} bold color="#FFFFFF" lines={1} style={{ width: 1160 }}>
                   {captureTitle(active.title)}
                 </Label>
-                {playing && telemetry ? <Label translate={false} color="#FFFFFF" size={16} lines={1}>{telemetry}</Label> : null}
+                {playing && telemetry ? <Label translate={false} color="#FFFFFF" size={13} lines={1} style={{ width: 1160 }}>{telemetry}</Label> : null}
               </Box>
               <Box x={1260} y={0} w={260} h={92} style={{ justifyContent: "center", alignItems: "flex-end" }}>
                 <Label translate={false} size={18} bold color="#FFFFFF" lines={1} style={{ width: 260, textAlign: "right" }}>
