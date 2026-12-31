@@ -1,7 +1,6 @@
 // End-to-end host verification for NativeVideoPlayer, VideoStreamClient, key validation,
 // 8-bit VP9+Opus WebM, 10-bit VP9 Profile 2 BT.2020 PQ+Opus WebM, H.264+AAC MP4, and HEVC+AAC MP4.
 // Uses POSIX open/fstat/lseek/read (64-bit off_t) behind the exact same TFV1 VideoStreamClient API.
-#define TROFY_HOST_VIDEO_TEST 1
 #define TROFY_LOCAL_READER 1
 
 #include "../native/video_player.hpp"
@@ -55,7 +54,39 @@ std::mutex g_mock_mu;
 std::map<int, MockConn> g_conns;
 } // namespace
 
+// Exercise the production AudioOut worker with a blocking, grain-paced device.
+static std::atomic<bool> hold_audio{false},in_output{false},audio_owned{false};
+static const auto render_thread=std::this_thread::get_id();
+void trofy_clip_audio(bool active){ assert(audio_owned.exchange(active)!=active); }
+static int audio_init(){return 0;}
+static int audio_open(int,int,int,unsigned grain,unsigned rate,unsigned){
+    assert(grain==1024 && rate==48000);
+    return 1;
+}
+static int audio_output(int,const void* data){
+    assert(data && std::this_thread::get_id()!=render_thread);
+    in_output=true;
+    const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+    while(hold_audio){
+        assert(std::chrono::steady_clock::now()<limit);
+        ::usleep(1000);
+    }
+    ::usleep(21333);
+    in_output=false;
+    return 0;
+}
+static int audio_close(int){assert(!in_output);return 0;}
 extern "C" {
+int sceKernelLoadStartModule(const char*,std::size_t,const void*,unsigned,const void*,int*){return 1;}
+int sceKernelStopUnloadModule(int,std::size_t,const void*,unsigned,const void*,int*){return 0;}
+int sceKernelDlsym(int,const char* name,void** fn){
+    if(!std::strcmp(name,"sceAudioOutInit"))*fn=reinterpret_cast<void*>(audio_init);
+    else if(!std::strcmp(name,"sceAudioOutOpen"))*fn=reinterpret_cast<void*>(audio_open);
+    else if(!std::strcmp(name,"sceAudioOutOutput"))*fn=reinterpret_cast<void*>(audio_output);
+    else if(!std::strcmp(name,"sceAudioOutClose"))*fn=reinterpret_cast<void*>(audio_close);
+    else return -1;
+    return 0;
+}
 extern const unsigned char trofy_reader_elf[64] = {0x7f, 'E', 'L', 'F'};
 extern const unsigned long trofy_reader_elf_size = 64;
 
@@ -306,6 +337,7 @@ static void test_clip(const std::string& label, const std::string& key, int expe
                      label.c_str(), static_cast<long long>(diag.decoded_audio_samples), diag.audio_codec.c_str());
         std::abort();
     }
+    assert(diag.decode.initialized && diag.decode.ms>=0);
     assert(first_frame.pts_ms>=0 && first_frame.pts_ms<500 && prog.position_ms<1000);
     assert(first_frame.width > 0 && first_frame.height > 0);
     assert(first_frame.bit_depth == expected_bits);
@@ -336,12 +368,20 @@ static void test_clip(const std::string& label, const std::string& key, int expe
         assert(player.paused());
         player.command("resume");
         assert(!player.paused());
+        for(int i=0;i<12;++i){
+            player.command("forward");
+            player.command("rewind");
+        }
         player.seek_ms(1000);
         const auto seek_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
         bool post_seek = false;
         while (std::chrono::steady_clock::now() < seek_deadline && player.running()) {
             trofy::YuvFrame sf;
-            if (player.next_frame(sf) && sf.pts_ms>=1000 && sf.pts_ms<1400) { post_seek = true; break; }
+            if (player.next_frame(sf)) {
+                assert(sf.pts_ms>=1000 && sf.pts_ms<1400);
+                post_seek = true;
+                break;
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         assert(post_seek);
@@ -481,6 +521,27 @@ int main(int argc, char** argv) {
         test_clip("HEVC-AAC-MP4", argv[5], 8, -1, 0, true);
     }
 
+    // Block AudioOut while the decoder fills all three slots. Neither
+    // presentation nor seek invalidation may wait on the device write.
+    {
+        trofy::NativeVideoPlayer player;
+        hold_audio=true;
+        assert(player.open(1,argv[4]));
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(4);
+        while(!in_output || player.diagnostics().decoded_video_frames<3){
+            assert(std::chrono::steady_clock::now()<deadline);
+            ::usleep(1000);
+        }
+        assert(player.diagnostics().decoded_video_frames==3);
+        trofy::YuvFrame frame;
+        assert(player.next_frame(frame));
+        player.command("pause");
+        player.seek_ms(1000);
+        assert(!player.next_frame(frame));
+        hold_audio=false;
+        player.shutdown();
+        assert(!in_output && !audio_owned);
+    }
     assert(saw_video_thread);
     // Rapid switching stress test across all clips.
     {
@@ -492,6 +553,8 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
             assert(rapid.open(1, argv[4]));
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            rapid.command("forward");
+            rapid.command("rewind");
             rapid.shutdown();
             assert(!rapid.running());
         }

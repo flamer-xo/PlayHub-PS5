@@ -287,7 +287,7 @@ void trofy_stop_web_launch() {
 }
 bool ps5_react_exit_requested() { return exit_requested; }
 void ps5_react_set_gamepad(const GamepadState& value) { state = value; }
-bool ps5_react_frame(JSContext* ctx, double elapsed_ms) {
+void trofy_platform_tick(double elapsed_ms) {
 #ifdef TROFY_LOCAL_READER
     trofy::receive_web_events();
 #endif
@@ -295,9 +295,11 @@ bool ps5_react_frame(JSContext* ctx, double elapsed_ms) {
     if(startup_user!=-1&&profile_elapsed>=500){
         profile_elapsed=0;int current=-1;
         if(sceUserServiceGetForegroundUser(&current)||current!=startup_user){
-            exit_requested=true;trofy::cancel_collection();return true;
+            exit_requested=true;trofy::cancel_collection();return;
         }
     }
+}
+bool ps5_react_frame(JSContext* ctx, double elapsed_ms) {
     JSValue global = JS_GetGlobalObject(ctx);
 #ifdef TROFY_LOCAL_READER
     if(trofy::avatar_updated){

@@ -11,6 +11,7 @@
 #include "media_upload.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,7 @@ void main(){
     static constexpr const char* fragment = R"(#version 410 core
 in vec2 uv;
 out vec4 color;
-uniform sampler2D imagePlane, uPlane, vPlane;
+uniform sampler2D imagePlane, uPlane, vPlane, hudPlane;
 uniform int mode, bitDepth, colorSpace, transfer;
 uniform float seconds, alpha;
 uniform vec2 fit, surface, hudBounds;
@@ -100,7 +101,15 @@ vec3 bt2020ToBt709(vec3 c){
 void main(){
     if(mode==0){color=vec4(launch(texture(imagePlane,uv).bgr),alpha);return;}
     // Leave exact logical HUD safe bars (top 92px, bottom 116px on 1600x900) visible over media.
-    if(hud&&(uv.y<hudBounds.x||uv.y>hudBounds.y))discard;
+    if(hud&&(uv.y<hudBounds.x||uv.y>hudBounds.y)){
+        if(mode==2)discard;
+        // The two opaque software bars share a compact texture. Composite
+        // them in the video draw, skipping YUV conversion underneath.
+        float row=uv.y*900.;
+        row=row<92. ? clamp(row,.5,91.5) : clamp(row-692.,92.5,207.5);
+        color=vec4(texture(hudPlane,vec2(uv.x,row/208.)).bgr,1.);
+        return;
+    }
     vec2 p=(uv-.5)/fit+.5;
     if(any(lessThan(p,vec2(0.)))||any(greaterThan(p,vec2(1.)))){color=vec4(0.,0.,0.,1.);return;}
     if(mode==2){color=vec4(photo(p).bgr,1.);return;}
@@ -161,7 +170,16 @@ void main(){
     static constexpr std::size_t kMaxCachedPhotos = 1;
 
     GLuint program_ = 0, vao_ = 0, launch_ = 0;
-    GLuint y_tex_ = 0, u_tex_ = 0, v_tex_ = 0;
+    struct Planes { GLuint y=0,u=0,v=0; };
+    Planes planes_[2]{};
+    PlaneRotation rotation_;
+    GLuint hudTex_=0;
+    HudRefresh refresh_;
+    StageAverage upload_,ui_,loop_;
+    void releasePlanes(){
+        for(auto& slot:planes_){ drop(slot.y); drop(slot.u); drop(slot.v); }
+        rotation_={};
+    }
     std::vector<CachedTexture> photo_cache_;
     std::uint64_t cache_tick_ = 0;
 
@@ -250,6 +268,10 @@ void main(){
         activePhotoKey_.clear();
     }
 
+    struct Locations {
+        GLint mode,bitDepth,colorSpace,transfer,alpha,seconds,hud,hudBounds,fullRange,bt709,fit;
+    } locations_{};
+
     GLint uniform(const char* name) { return glGetUniformLocation(program_, name); }
 
     void paint(GLuint texture, int mode, float opacity, float seconds = 0) {
@@ -257,29 +279,27 @@ void main(){
         glViewport(0, 0, width_, height_);
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_SCISSOR_TEST);
-        glEnable(GL_BLEND);
+        if(mode==5)glDisable(GL_BLEND);
+        else glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(program_);
         glBindVertexArray(vao_);
-        glUniform1i(uniform("imagePlane"), 0);
-        glUniform1i(uniform("uPlane"), 1);
-        glUniform1i(uniform("vPlane"), 2);
-        glUniform1i(uniform("mode"), mode);
-        glUniform1i(uniform("bitDepth"), bitDepth_);
-        glUniform1i(uniform("colorSpace"), colorSpace_);
-        glUniform1i(uniform("transfer"), transfer_);
-        glUniform1f(uniform("alpha"), opacity);
-        glUniform1f(uniform("seconds"), seconds);
-        glUniform1i(uniform("hud"), hud_);
-        glUniform2f(uniform("hudBounds"),UiViewport::design_y(92)/UiViewport::height,
+        glUniform1i(locations_.mode, mode);
+        glUniform1i(locations_.bitDepth, bitDepth_);
+        glUniform1i(locations_.colorSpace, colorSpace_);
+        glUniform1i(locations_.transfer, transfer_);
+        glUniform1f(locations_.alpha, opacity);
+        glUniform1f(locations_.seconds, seconds);
+        glUniform1i(locations_.hud, hud_ && (mode!=5 || hudTex_));
+        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D,hudTex_);
+        glUniform2f(locations_.hudBounds,UiViewport::design_y(92)/UiViewport::height,
                     UiViewport::design_y(784)/UiViewport::height);
-        glUniform1i(uniform("fullRange"), fullRange_);
-        glUniform1i(uniform("bt709"), bt709_);
+        glUniform1i(locations_.fullRange, fullRange_);
+        glUniform1i(locations_.bt709, bt709_);
         const float ratio = mediaH_ ? float(mediaW_) * height_ / (float(mediaH_) * width_) : 1.f;
-        glUniform2f(uniform("surface"), float(width_), float(height_));
-        glUniform2f(uniform("fit"), std::min(1.f, ratio), std::min(1.f, 1.f / ratio));
-        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, v_tex_);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, u_tex_);
+        glUniform2f(locations_.fit, std::min(1.f, ratio), std::min(1.f, 1.f / ratio));
+        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, planes_[rotation_.slot].v);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, planes_[rotation_.slot].u);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texture);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glDisable(GL_BLEND);
@@ -318,10 +338,10 @@ void main(){
         if (!player_.next_frame(frame)) return;
         const int cw = frame.width / 2, ch = frame.height / 2;
         const bool hi_bit = (frame.bit_depth > 8);
-        const bool prev_hi_bit = (bitDepth_ > 8);
-        if (static_cast<int>(mediaW_) != frame.width || static_cast<int>(mediaH_) != frame.height || hi_bit != prev_hi_bit) {
-            drop(y_tex_); drop(u_tex_); drop(v_tex_);
-        }
+        if(!rotation_.matches(frame.width,frame.height,frame.bit_depth))releasePlanes();
+        if(!rotation_.advance(frame.width,frame.height,frame.bit_depth,frame.pts_ms))return;
+        auto& slot=planes_[rotation_.slot];
+        const auto start=now();
         fullRange_ = frame.full_range;
         bt709_ = frame.bt709;
         bitDepth_ = frame.bit_depth;
@@ -335,20 +355,22 @@ void main(){
         auto plane = [&](GLenum unit, GLuint& tex, auto data, int w, int h, int stride) {
             const auto* pixels = pack_plane(packed_, data, w, h, stride, hi_bit ? 2 : 1);
             glActiveTexture(unit);
-            const bool allocate = !tex;
-            bind(tex);
-            upload_rows(w, h, format, pixels, allocate ? storage : 0);
+            upload_plane(tex,bind,w,h,format,storage,pixels);
         };
-        plane(GL_TEXTURE0, y_tex_, frame.y, frame.width, frame.height, frame.stride_y);
-        plane(GL_TEXTURE1, u_tex_, frame.u, cw, ch, frame.stride_uv);
-        plane(GL_TEXTURE2, v_tex_, frame.v, cw, ch, frame.stride_uv);
+        plane(GL_TEXTURE0, slot.y, frame.y, frame.width, frame.height, frame.stride_y);
+        plane(GL_TEXTURE1, slot.u, frame.u, cw, ch, frame.stride_uv);
+        plane(GL_TEXTURE2, slot.v, frame.v, cw, ch, frame.stride_uv);
         glActiveTexture(GL_TEXTURE0);
+        upload_.sample((now()-start)/1000.0);
     }
 
     void stopVideo() {
         player_.shutdown();
         std::vector<unsigned char>().swap(packed_);
-        drop(y_tex_); drop(u_tex_); drop(v_tex_);
+        releasePlanes();
+        drop(hudTex_);
+        refresh_={};
+        upload_={}; ui_={}; loop_={};
         bitDepth_ = 8;
         colorSpace_ = 1;
         transfer_ = 0;
@@ -377,6 +399,10 @@ void main(){
             auto telemetry=d.video_codec+" · "+std::to_string(d.width)+"×"+std::to_string(d.height)
                 +" · "+std::to_string(d.actual_fps)+"/"+std::to_string(d.target_fps)
                 +" fps · "+std::to_string(d.sync_ms)+" ms";
+            char stages[160]{};
+            std::snprintf(stages,sizeof(stages)," · dec %.1fms · upl %.1fms · ui %.1fms · loop %.1fms",
+                          d.decode.ms,self.upload_.ms,self.ui_.ms,self.loop_.ms);
+            telemetry+=stages;
             JS_SetPropertyStr(ctx,obj,"telemetry",JS_NewString(ctx,telemetry.c_str()));
             if (!info.error.empty()) JS_SetPropertyStr(ctx, obj, "error", JS_NewString(ctx, info.error.c_str()));
             return obj;
@@ -403,6 +429,7 @@ void main(){
             } else if (value == "stop") {
                 self.stopVideo();
             } else {
+                if(value=="rewind" || value=="forward")self.rotation_.pts=-1;
                 self.player_.command(value);
             }
             return JS_UNDEFINED;
@@ -439,6 +466,17 @@ public:
         GLint linked = 0;
         glGetProgramiv(program_, GL_LINK_STATUS, &linked);
         if (!linked) return false;
+        glUseProgram(program_);
+        glUniform1i(uniform("imagePlane"), 0);
+        glUniform1i(uniform("uPlane"), 1);
+        glUniform1i(uniform("vPlane"), 2);
+        glUniform1i(uniform("hudPlane"),3);
+        glUniform2f(uniform("surface"), float(width_), float(height_));
+        locations_={
+            uniform("mode"),uniform("bitDepth"),uniform("colorSpace"),uniform("transfer"),
+            uniform("alpha"),uniform("seconds"),uniform("hud"),uniform("hudBounds"),
+            uniform("fullRange"),uniform("bt709"),uniform("fit")
+        };
         glGenVertexArrays(1, &vao_);
         OriginalImage image;
         if (!original_raster({launch_png, launch_png + launch_png_size}, image)) return false;
@@ -468,6 +506,33 @@ public:
         paint(launch_, 0, 1, float(now() - boot_.start) / 1000000.f);
     }
 
+    bool playingVideo() const { return !launch_ && player_.running(); }
+    bool refreshHud(bool changed,int64_t time) {
+        return refresh_.due(hud_,changed,time);
+    }
+    void cacheHud(const std::uint32_t* pixels) {
+        glActiveTexture(GL_TEXTURE0);
+        const bool allocate=!hudTex_;
+        bind(hudTex_);
+        if(allocate)upload_rows(1600,208,GL_RGBA,nullptr,GL_RGBA8);
+        upload_rows(1600,92,GL_RGBA,pixels);
+        upload_rows(1600,116,GL_RGBA,pixels+784*1600,0,92);
+    }
+    void drawVideo(double ui_ms) {
+        // Report cost per HUD update. Idle frames would dilute it to
+        // almost zero by the time the next one-second poll reads it.
+        if(ui_ms>0)ui_.sample(ui_ms);
+        videoFrame();
+        const auto y=planes_[rotation_.slot].y;
+        if(y)paint(y,5,1);
+        else {
+            glDisable(GL_SCISSOR_TEST);
+            glClearColor(0,0,0,1);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+    }
+    void recordLoop(double ms){ loop_.sample(ms); }
+
     void draw(bool ready) {
         const auto clock = now();
         if (launch_) {
@@ -477,9 +542,7 @@ public:
             return;
         }
         preuploadReadyPhotos();
-        if (player_.running()) videoFrame();
-        if (player_.running() && y_tex_) paint(y_tex_, 5, 1);
-        else if (activePhotoTex_) paint(activePhotoTex_, 2, 1);
+        if (activePhotoTex_) paint(activePhotoTex_, 2, 1);
     }
 
     void release() {
