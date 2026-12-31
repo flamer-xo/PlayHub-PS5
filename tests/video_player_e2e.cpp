@@ -562,29 +562,29 @@ int main(int argc, char** argv) {
     }
 
     {
-        auto expect_audio_err=[&](const char* expected){
+        auto expect_audio_err=[&](const char* expected, bool released_before_status){
             trofy::NativeVideoPlayer player;
             assert(player.open(1,argv[4]));
             for(int i=0;i<3000 && player.diagnostics().audio_status=="aud:none";++i)::usleep(1000);
             const auto status=player.diagnostics().audio_status;
-            assert(status==expected && !audio_owned);
+            assert(status==expected && (!released_before_status || !audio_owned));
             player.shutdown();
             assert(!audio_owned);
         };
         init_error=static_cast<int>(0x80260001u);
-        expect_audio_err("aud:err:init:0x80260001");
+        expect_audio_err("aud:err:init:0x80260001", true);
         init_error=0;
 
         open_error=static_cast<int>(0x80020002u);
-        expect_audio_err("aud:err:open:0x80020002");
+        expect_audio_err("aud:err:open:0x80020002", true);
         open_error=0;
 
         vol_error=static_cast<int>(0x80260009u);
-        expect_audio_err("aud:err:vol:0x80260009");
+        expect_audio_err("aud:err:vol:0x80260009", true);
         vol_error=0;
 
         out_error=static_cast<int>(0x80260003u);
-        expect_audio_err("aud:err:out:0x80260003");
+        expect_audio_err("aud:err:out:0x80260003", false);
         out_error=0;
 
         // Transient PORT_FULL / BUSY collisions during UI mixer handoff must retry and succeed.

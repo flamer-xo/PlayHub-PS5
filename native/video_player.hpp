@@ -677,8 +677,8 @@ class NativeVideoPlayer {
 
     bool init_audio() {
         auto fail=[&](AudioStage stage,int code){
+            release_audio(false);
             set_audio_error(stage,code);
-            release_audio();
             return false;
         };
         // libSceAudioOut is directly linked alongside hui::ps5::AudioOut (UI SFX).
@@ -712,11 +712,11 @@ class NativeVideoPlayer {
         return true;
     }
 
-    void release_audio() {
+    void release_audio(bool drain = true) {
         audio_active_.store(false);
         if(audio_started_){pthread_join(audio_thread_,nullptr);audio_started_=false;}
         if(audio_port_>=0){
-            if(!audio_error_.load(std::memory_order_acquire))
+            if(drain && !audio_error_.load(std::memory_order_acquire))
                 (void)sceAudioOutOutput(audio_port_,nullptr); // drain queued grain
             (void)sceAudioOutClose(audio_port_);
             audio_port_=-1;
