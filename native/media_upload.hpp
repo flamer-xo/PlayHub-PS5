@@ -21,6 +21,15 @@ inline void upload_rows(int w, int h, GLenum format, const void* pixels,
     if (format != GL_RGBA) glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+// A new name has no storage. Subsequent writes preserve its allocation.
+template<class Bind>
+inline void upload_plane(unsigned& texture,Bind bind,int w,int h,GLenum format,
+                         GLenum storage,const void* pixels) {
+    const bool allocate=!texture;
+    bind(texture);
+    upload_rows(w,h,format,pixels,allocate ? storage : 0);
+}
+
 // Little-endian ARGB words arrive as BGRA bytes. Swizzle in the shader
 // so a 4K capture needs one upload and no CPU staging allocation.
 inline void upload_photo(const std::uint32_t* argb, int w, int h) {

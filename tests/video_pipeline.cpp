@@ -12,7 +12,7 @@ enum : GLenum { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS
     GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_ALIGNMENT, GL_TEXTURE_2D, GL_RGBA, GL_RED,
     GL_RG, GL_RGBA8, GL_R8, GL_RG8, GL_UNSIGNED_BYTE };
 static int unpack[5];
-static int width, height, covered;
+static int width, height, covered, allocations, updates;
 static GLenum layout;
 static void dirty() {
     unpack[0]=1600; unpack[1]=9; unpack[2]=7; unpack[3]=900; unpack[4]=8;
@@ -37,11 +37,13 @@ static void check_rows(int y,int w,int h,GLenum format,const void* data) {
     covered+=h;
 }
 static void glTexImage2D(GLenum,int,GLenum storage,int w,int h,int,GLenum format,GLenum,const void* data) {
+    ++allocations;
     assert(storage==(format==GL_RGBA?GL_RGBA8:format==GL_RG?GL_RG8:GL_R8));
     width=w; height=h; layout=format; covered=0;
     check_rows(0,w,h,format,data);
 }
 static void glTexSubImage2D(GLenum,int,int,int y,int w,int h,GLenum format,GLenum,const void* data) {
+    ++updates;
     check_rows(y,w,h,format,data);
 }
 #include "../native/media_upload.hpp"
@@ -71,6 +73,65 @@ static void test_uploads(int w,int h) {
     }
 }
 
+static void test_playback() {
+    using namespace trofy;
+    HudRefresh hud;
+    for(int i=0;i<180;i++)assert(!hud.due(false,i==5,i*16667));
+    assert(hud.due(true,false,3000000));
+    for(int i=1;i<60;i++)assert(!hud.due(true,false,3000000+i*16666));
+    assert(hud.due(true,false,4000000));
+    assert(hud.due(true,true,4000001));
+    assert(!hud.due(false,true,4000002));
+    assert(hud.due(true,false,4000003));
+    // AudioOut's blocking writes must not quantize video to 46.875 Hz.
+    for(int i=0;i<600;i++){
+        const int64_t us=i*1000000LL/60;
+        const auto samples=us*48000/1000000/1024*1024;
+        const auto ms=audio_clock(samples*1000/48000,us-samples*1000000/48000);
+        assert(std::abs(ms-us/1000)<=1);
+    }
+    assert(audio_clock(100,500000)==121);
+    assert(prefer_next(0,17,39) && prefer_next(17,33,39));
+    assert(!prefer_next(33,50,39));
+    // Repeatedly cross the midpoint without losing any of the 60 pictures.
+    for(int i=0;i<60;++i){
+        const int pts=(i*1000+30)/60;
+        const int next=((i+1)*1000+30)/60;
+        assert(!prefer_next(pts,next,pts+7+i%4));
+    }
+
+    allocations=updates=0;
+    unsigned names[2][3]{};
+    PlaneRotation rotation;
+    auto frame=[&](int w,int bits,int64_t pts){
+        if(!rotation.matches(w,4,bits))std::memset(names,0,sizeof(names));
+        if(!rotation.advance(w,4,bits,pts))return;
+        for(int i=0;i<3;i++){
+            width=i?w/2:w;
+            height=i?2:4;
+            layout=bits==8?GL_RED:GL_RG;
+            covered=0;
+            dirty();
+            std::vector<unsigned char> bytes(width*height*(bits==8?1:2),207);
+            for(int row=0;row<height;++row)bytes[row*width*(bits==8?1:2)]=row;
+            upload_plane(names[rotation.slot][i],[](unsigned& tex){tex=1;},
+                         width,height,layout,bits==8?GL_R8:GL_RG8,bytes.data());
+            assert(covered==height&&unpack[4]==4);
+        }
+    };
+    for(int i=0;i<120;i++){
+        frame(1920,8,i);
+        frame(1920,8,i);
+        assert(rotation.slot==unsigned(i%2));
+    }
+    assert(allocations==6 && updates==354);
+    frame(1280,8,119);
+    frame(1280,10,119);
+    assert(allocations==12);
+    assert(rotation.advance(3840,2160,10,0));
+    assert(rotation.advance(3840,2160,10,17)&&rotation.slot==0);
+}
+
 struct Reader {
     int64_t pos=0;
     int64_t size() const { return 6*1024*1024; }
@@ -84,6 +145,7 @@ struct Reader {
 };
 
 int main(){
+    test_playback();
     using namespace trofy;
     constexpr UiViewport uhd{3840,2160}, hd{1920,1080};
     static_assert(uhd.x(960)==1920 && uhd.y(540)==1080);

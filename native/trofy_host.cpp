@@ -24,6 +24,7 @@
 #include <pthread.h>
 void trofy_stop_web_launch();
 bool trofy_home_ready();
+void trofy_platform_tick(double elapsed_ms);
 extern "C" {
 #include "er_runtime.h"
 #include "er_scene.h"
@@ -130,16 +131,22 @@ bool run() {
     }
     std::int64_t previous=hui::sys::monotonic_us();
     GcScheduler gc(hui::sys::monotonic_us);
+    bool videoLast=false;
     while (ok) {
+        bool dispatched=false;
+        auto send=[&](const char* action){
+            dispatched=true;
+            return dispatch(action);
+        };
         const std::int64_t now = hui::sys::monotonic_us();
         if (now <= 0) break;
         const auto count = pad.read(samples);
         const auto input = tracker.update(std::span<const hui::PadSample>(samples,count),now);
         trofy_feedback_tick(input.connected&&!input.focus_lost,static_cast<double>(now-previous)/1000000.0);
         if (input.is_pressed(hui::Action::menu)) break;
-        if (const char* dir = direction(input.nav)) { gc.input(now); ok = dispatch(dir); }
+        if (const char* dir = direction(input.nav)) { gc.input(now); ok = send(dir); }
         for (const auto& [button, action] : actions)
-            if (ok && input.is_pressed(button)) { gc.input(now); ok = dispatch(action); }
+            if (ok && input.is_pressed(button)) { gc.input(now); ok = send(action); }
         const bool usable=input.connected&&!input.focus_lost;
         const bool square_enabled=trofy_square_hold_enabled();
         bool square_usable=usable&&square_enabled&&input.nav==hui::Direction::none;
@@ -157,29 +164,52 @@ bool run() {
             ?static_cast<int>((square_elapsed-TrofySquarePress::progress_delay_us)*20/(TrofySquarePress::hold_us-TrofySquarePress::progress_delay_us))*5:-1;
         if(ok&&visible_progress!=square_progress){
             const auto action=visible_progress<0?std::string("square-cancel"):"square-progress-"+std::to_string(visible_progress);
-            ok=dispatch(action.c_str());
+            ok=send(action.c_str());
             square_progress=visible_progress;
         }
-        if(ok&&input.is_pressed(hui::Action::west)&&!square_enabled){gc.input(now);ok=dispatch("square");}
-        if(ok&&square_event!=TrofySquarePress::none){gc.input(now);ok=dispatch(square_event==TrofySquarePress::hold?"square-hold":"square");}
+        if(ok&&input.is_pressed(hui::Action::west)&&!square_enabled){gc.input(now);ok=send("square");}
+        if(ok&&square_event!=TrofySquarePress::none){gc.input(now);ok=send(square_event==TrofySquarePress::hold?"square-hold":"square");}
         const bool l=left_trigger.step(input.is_held(hui::Action::jump_prev),input.is_pressed(hui::Action::jump_prev),usable,now);
         const bool r=right_trigger.step(input.is_held(hui::Action::jump_next),input.is_pressed(hui::Action::jump_next),usable,now);
-        if(ok&&l!=r){gc.input(now);ok=dispatch(r?"r2":"l2");}
+        if(ok&&l!=r){gc.input(now);ok=send(r?"r2":"l2");}
         if (!ok) break;
-        trofy_artwork_tick();
-        trofy::store_tick();
-        er_runtime_pump();
-        ok = ps5_react_frame(er_runtime_context(), static_cast<double>(std::clamp<std::int64_t>((now-previous)/1000,0,50)));
-        if(trofy_take_text_repaint())er_force_full_repaint();
-        er_commit();
-        if (*er_runtime_last_error()) { ok = false; break; }
-        ok = ok && presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),
-                                  viewport.x(viewport.width),viewport.y(viewport.height));
+        const auto elapsed=std::clamp<std::int64_t>((now-previous)/1000,0,50);
+        // Keep foreground-user checks and native events live even when
+        // QuickJS, software rasterization and the UI presenter are idle.
+        trofy_platform_tick(elapsed);
+        const bool playing=media.playingVideo();
+        const bool dirty=playing && media.refreshHud(dispatched,now);
+        const bool pump=!playing || dispatched || dirty;
+        const auto uiStart=hui::sys::monotonic_us();
+        if(pump){
+            if(!playing){
+                trofy_artwork_tick();
+                trofy::store_tick();
+            }
+            er_runtime_pump();
+            ok=ps5_react_frame(er_runtime_context(),static_cast<double>(elapsed));
+            if(!playing || dirty){
+                if(trofy_take_text_repaint() || (!playing && videoLast))er_force_full_repaint();
+                er_commit();
+            }
+            if (!ok || *er_runtime_last_error()) { ok=false; break; }
+        }
+        if(playing){
+            if(dirty)media.cacheHud(er_software_framebuffer());
+            media.drawVideo(dirty ? (hui::sys::monotonic_us()-uiStart)/1000.0 : 0);
+        }else{
+            ok=presenter.draw(er_software_framebuffer(),damage_tracker_rects(),damage_tracker_moves(),
+                              viewport.x(viewport.width),viewport.y(viewport.height));
+            if(ok)media.draw(trofy_home_ready());
+        }
         damage_tracker_clear();
-        if(ok)media.draw(trofy_home_ready());
         ok = ok && display.swap();
-        (void)gc.frame(JS_GetRuntime(er_runtime_context()),now);
-        embedded_renderer_tick(static_cast<std::uint32_t>(std::clamp<std::int64_t>((now-previous)/1000,0,50)));
+        if(pump){
+            (void)gc.frame(JS_GetRuntime(er_runtime_context()),now);
+            embedded_renderer_tick(static_cast<std::uint32_t>(elapsed));
+        }
+        if(playing)media.recordLoop((hui::sys::monotonic_us()-now)/1000.0);
+        videoLast=playing;
         previous = now;
         if (ps5_react_exit_requested()) break;
         // EGL swap interval 1 on the 60 Hz display is the frame clock.
